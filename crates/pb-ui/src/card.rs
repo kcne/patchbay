@@ -28,9 +28,9 @@ use crate::store::{Refusal, Step, Store};
 pub(crate) struct Answering {
     /// The note typed for each ask.
     drafts: HashMap<AskId, String>,
-    /// Answers sent that the daemon has not confirmed or refused, with their
-    /// ask; the asks are out of every queue until then.
-    sent: HashMap<AskId, (AskView, AskAnswer)>,
+    /// Answers sent that the daemon has not confirmed or refused; their asks
+    /// are out of every queue until then.
+    sent: HashMap<AskId, Sent>,
     /// The daemon's refusals, kept with their ask while it is open.
     refused: HashMap<AskId, Refusal>,
     /// Refused asks that had closed by the time the refusal came, waiting
@@ -44,10 +44,9 @@ pub(crate) struct Answering {
     comments: HashMap<(PatchId, RunKey), Comments>,
     /// The comments each answer in flight carries.
     carrying: HashMap<AskId, ((PatchId, RunKey), Comments)>,
-    /// How many refusals have come back, and the last one: the ask, and the
-    /// form its card goes to.
+    /// How many refusals have come back, and the last one.
     returns: u64,
-    back: Option<(AskId, Option<Form>)>,
+    back: Option<Back>,
     /// How many answers were refused, the asks that closed meanwhile
     /// included, and the last one's ask and reason.
     refusals: u64,
@@ -56,6 +55,21 @@ pub(crate) struct Answering {
     /// agent is answering until its next stop, so Approve and Changes wait,
     /// on every surface.
     questions: HashMap<AskId, Question>,
+}
+
+/// An answer on its way, with its ask and the surface that sent it.
+struct Sent {
+    ask: AskView,
+    answer: AskAnswer,
+    by: String,
+}
+
+/// A refused answer whose ask is still open.
+struct Back {
+    ask: AskId,
+    /// The form the card of the surface that sent it goes to.
+    form: Option<Form>,
+    by: String,
 }
 
 /// A question sent to the agent of a reviewed run, with the review's
@@ -88,17 +102,21 @@ impl Answering {
             }
         }
         for (ask, refusal) in store.take_refusals() {
-            self.carrying.remove(&ask);
-            if let Some((view, sent)) = self.sent.remove(&ask) {
+            let carried = self.carrying.remove(&ask).is_some();
+            if let Some(sent) = self.sent.remove(&ask) {
                 self.refusals += 1;
                 self.last_refusal = Some((ask, refusal.why.clone()));
+                // Line comments are kept as comments, not in the note.
+                if let Some(text) = sent.answer.text.filter(|_| !carried) {
+                    self.keep_text(ask, &text);
+                }
                 // Closed before the refusal came (answered elsewhere): the
                 // person still hears their answer did not take.
                 if !open.contains(&ask) {
-                    self.lost.push(view);
+                    self.lost.push(sent.ask);
                     continue;
                 }
-                let close = match (refusal.unfinished, sent.action) {
+                let form = match (refusal.unfinished, sent.answer.action) {
                     (
                         true,
                         Some(AnswerAction::Close {
@@ -109,7 +127,11 @@ impl Answering {
                     _ => None,
                 };
                 self.returns += 1;
-                self.back = Some((ask, close));
+                self.back = Some(Back {
+                    ask,
+                    form,
+                    by: sent.by,
+                });
             }
             self.refused.insert(ask, refusal);
         }
@@ -117,8 +139,22 @@ impl Answering {
         // its ask closes first: a refusal may still follow.
         self.refused.retain(|id, _| open.contains(id));
         let held: Vec<AskId> = self.held.values().copied().collect();
+        let lost: Vec<AskId> = self.lost.iter().map(|ask| ask.id).collect();
         self.drafts
-            .retain(|id, _| open.contains(id) || held.contains(id));
+            .retain(|id, _| open.contains(id) || held.contains(id) || lost.contains(id));
+    }
+
+    /// Puts a refused answer's text back in its ask's draft. A dialog's text
+    /// was never in it, and goes after the note that is.
+    fn keep_text(&mut self, ask: AskId, text: &str) {
+        let draft = self.drafts.entry(ask).or_default();
+        if draft.contains(text) {
+            return;
+        }
+        if !draft.is_empty() {
+            draft.push('\n');
+        }
+        draft.push_str(text);
     }
 
     /// The person sent the agent of `ask`'s run a question.
@@ -162,10 +198,25 @@ impl Answering {
         self.questions.len() != before
     }
 
-    /// The refusal that came back since `seen` refusals, and the count now.
-    pub(crate) fn returned_since(&self, seen: u64) -> (u64, Option<(AskId, Option<Form>)>) {
-        let back = (self.returns != seen).then(|| self.back.clone()).flatten();
+    /// The refusal that came back since `seen` refusals, with the form it
+    /// opens on the surface `who`, and the count now. Only the surface that
+    /// sent a delete asks to confirm it: anywhere else a ⏎ would delete what
+    /// the person may have just backed out of.
+    pub(crate) fn returned_since(
+        &self,
+        seen: u64,
+        who: &str,
+    ) -> (u64, Option<(AskId, Option<Form>)>) {
+        let back = self.back_since(seen).map(|back| {
+            let form = back.form.clone();
+            let form = form.map(|form| if back.by == who { form } else { Form::Close });
+            (back.ask, form)
+        });
         (self.returns, back)
+    }
+
+    fn back_since(&self, seen: u64) -> Option<&Back> {
+        self.back.as_ref().filter(|_| self.returns != seen)
     }
 
     /// The last answer refused since `seen` refusals, with why, and the count now.
@@ -184,9 +235,15 @@ impl Answering {
         };
     }
 
-    /// An answer goes out: the ask leaves every queue until the daemon takes it.
-    pub(crate) fn send(&mut self, ask: &AskView, answer: &AskAnswer) {
-        self.sent.insert(ask.id, (ask.clone(), answer.clone()));
+    /// The surface `who` sends an answer: the ask leaves every queue until the
+    /// daemon takes it.
+    pub(crate) fn send(&mut self, who: &str, ask: &AskView, answer: &AskAnswer) {
+        let sent = Sent {
+            ask: ask.clone(),
+            answer: answer.clone(),
+            by: who.to_string(),
+        };
+        self.sent.insert(ask.id, sent);
         self.refused.remove(&ask.id);
     }
 
@@ -272,26 +329,29 @@ impl Returns {
     ) -> bool {
         let on = on.filter(|on| queue.iter().any(|ask| ask.id == *on));
         let back = answering
-            .returned_since(self.seen)
-            .1
-            .map(|(ask, _)| ask)
+            .back_since(self.seen)
+            .map(|back| back.ask)
             .filter(|back| queue.iter().any(|ask| ask.id == *back) && Some(*back) != on);
         let writing = on.is_some_and(|on| {
             self.typing || self.stays_on == Some(on) || !answering.draft(on).is_empty()
         });
         let waits = (lost || back.is_some()) && writing && !self.due;
+        // The ask left by itself, answered from the menu: what waited comes up
+        // under the person's keys all the same.
+        self.due |= self.stays_on.is_some() && !waits;
         self.stays_on = on.filter(|_| waits);
         waits
     }
 
-    /// The refused ask the card goes back to, and the form it opens.
+    /// The refused ask the card of `who` goes back to, and the form it opens.
     pub(crate) fn take(
         &mut self,
         answering: &Answering,
+        who: &str,
         on: Option<AskId>,
     ) -> Option<(AskId, Option<Form>)> {
         let due = std::mem::take(&mut self.due);
-        let (returns, back) = answering.returned_since(self.seen);
+        let (returns, back) = answering.returned_since(self.seen, who);
         self.seen = returns;
         back.map(|(ask, form)| {
             let form = match form {
@@ -329,7 +389,7 @@ impl Returns {
     /// What the card says while a refusal waits.
     pub(crate) fn said(&self, answering: &Answering, store: &Store) -> Option<String> {
         self.stays_on?;
-        let back = answering.returned_since(self.seen).1.map(|(ask, _)| ask);
+        let back = answering.back_since(self.seen).map(|back| back.ask);
         let patch = store
             .queue(None)
             .into_iter()

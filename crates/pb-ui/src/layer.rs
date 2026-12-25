@@ -234,7 +234,7 @@ impl AskLayer {
             cx.notify();
             return;
         }
-        match self.returns.take(self.answering.read(cx), self.at) {
+        match self.returns.take(self.answering.read(cx), "layer", self.at) {
             // A refused answer: back to its ask, with the reason.
             Some((ask, close)) if queue.iter().any(|open| open.id == ask) => {
                 self.move_to(Some(ask));
@@ -440,7 +440,7 @@ impl CardHost for AskLayer {
             }
             Did::Send(answer) => {
                 self.answering.update(cx, |answering, cx| {
-                    answering.send(&ask, &answer);
+                    answering.send("layer", &ask, &answer);
                     cx.notify();
                 });
                 cx.emit(LayerEvent::Answer(answer));

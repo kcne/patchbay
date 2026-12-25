@@ -219,7 +219,7 @@ impl ReviewPage {
             _watching: watching,
         };
         page.ask = page.open_ask(cx);
-        page.seen_returns = page.answering.read(cx).returned_since(0).0;
+        page.seen_returns = page.answering.read(cx).returned_since(0, "review").0;
         if page
             .ask
             .as_ref()
@@ -364,7 +364,10 @@ impl ReviewPage {
             self.form = Form::Main;
         }
         // A refused close with delete comes back to its second question.
-        let (returns, back) = self.answering.read(cx).returned_since(self.seen_returns);
+        let (returns, back) = self
+            .answering
+            .read(cx)
+            .returned_since(self.seen_returns, "review");
         self.seen_returns = returns;
         if let Some((back, Some(form))) = back
             && ask.as_ref().is_some_and(|ask| ask.id == back)
@@ -902,7 +905,7 @@ impl CardHost for ReviewPage {
                     if carries {
                         answering.carry(ask.id, review);
                     }
-                    answering.send(&ask, &answer);
+                    answering.send("review", &ask, &answer);
                     cx.notify();
                 });
                 cx.emit(ReviewEvent::Answer(answer));

@@ -384,8 +384,8 @@ pub struct AskRail {
     /// The patch this card is for, when not the picked one: `Some(None)` is
     /// every patch.
     pin: Option<Option<PatchId>>,
-    /// The name this card holds its draft under.
-    pub(crate) holds: String,
+    /// The name this card holds its draft and sends its answers under.
+    holds: String,
     /// Its widget is not in the dock.
     removed: bool,
     /// The drafts and answers in flight, shared with the ask queue layer.
@@ -419,14 +419,15 @@ impl EventEmitter<RailEvent> for AskRail {}
 impl AskRail {
     pub fn new(store: Entity<Store>, cx: &mut Context<'_, Self>) -> Self {
         let answering = cx.new(|_| Answering::default());
-        Self::with_answering(store, answering, cx)
+        Self::with_answering(store, answering, "rail", cx)
     }
 
     /// A card whose drafts and answers in flight are `answering`'s, shared
-    /// with another surface.
+    /// with another surface; `holds` is its name there.
     pub(crate) fn with_answering(
         store: Entity<Store>,
         answering: Entity<Answering>,
+        holds: &str,
         cx: &mut Context<'_, Self>,
     ) -> Self {
         cx.observe(&store, |rail, _, cx| rail.sync(cx)).detach();
@@ -442,10 +443,10 @@ impl AskRail {
             place: 0,
             form: Form::Main,
             pin: None,
-            holds: "rail".to_string(),
+            holds: holds.to_string(),
             removed: false,
+            returns: Returns::from_now(answering.read(cx)),
             answering,
-            returns: Returns::default(),
             error: None,
             theme: None,
             now: epoch_second(),
@@ -555,7 +556,10 @@ impl AskRail {
             cx.notify();
             return;
         }
-        match self.returns.take(self.answering.read(cx), self.at) {
+        match self
+            .returns
+            .take(self.answering.read(cx), &self.holds, self.at)
+        {
             // A refused answer: the card goes back to its ask, with the reason.
             Some((ask, close)) if queue.iter().any(|open| open.id == ask) => {
                 self.move_to(Some(ask), cx);
@@ -778,7 +782,7 @@ impl AskRail {
     /// After the person's own key in the draft box: the card takes the keys
     /// if the box went away. Only then: when it goes by itself, a key typed
     /// for the note must not answer anything.
-    fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn keep_keys(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if self.draft_focus.is_focused(window) && !self.has_draft_box() {
             self.focus_card(window, cx);
         }
@@ -848,6 +852,11 @@ impl AskRail {
         else {
             return false;
         };
+        // The notice still offers the refused text to copy.
+        if !self.removed {
+            self.answering
+                .update(cx, |answering, _| answering.hold(&self.holds, Some(ask.id)));
+        }
         self.gone = Some(Gone {
             ask,
             notice: "Answered elsewhere".into(),
@@ -876,7 +885,7 @@ impl AskRail {
             Did::Send(answer) => {
                 // The answer leaves the queue at once; a refusal brings it back.
                 self.answering.update(cx, |answering, cx| {
-                    answering.send(&ask, &answer);
+                    answering.send(&self.holds, &ask, &answer);
                     cx.notify();
                 });
                 cx.emit(RailEvent::Answer(answer));
