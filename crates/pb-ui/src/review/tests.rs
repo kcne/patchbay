@@ -1310,3 +1310,24 @@ fn a_delete_refused_on_the_page_is_armed_there_and_not_on_the_rail(cx: &mut Test
         assert_eq!(confirmed, usize::from(on_page));
     }
 }
+
+#[gpui::test]
+#[ignore = "qa: enter held on the review page confirms a refused delete"]
+fn enter_held_through_a_refused_delete_does_not_confirm_it(cx: &mut TestAppContext) {
+    let (rig, cx) = judging(cx);
+    cx.simulate_keystrokes("c 3 enter");
+    assert_eq!(answers(&rig).len(), 1, "the delete went out");
+    let refused = Heard::Answered {
+        ask: next_ask().id,
+        result: Err(crate::store::Refusal {
+            why: "unfinished work".into(),
+            unfinished: true,
+        }),
+    };
+    tell(&rig, refused, cx);
+
+    crate::rail::tests::hold_enter(cx);
+
+    let confirmed = answers(&rig).iter().filter(|sent| sent.confirm).count();
+    assert_eq!(confirmed, 0);
+}
