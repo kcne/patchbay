@@ -398,6 +398,23 @@
           ]
         },
         {
+          "description": "Gives the patch its title (D53). Result: `PatchSummary`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "patch.rename"
+            },
+            "params": {
+              "$ref": "#/$defs/PatchRename"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ]
+        },
+        {
           "description": "The open asks. Result: `AskList`.",
           "type": "object",
           "properties": {
@@ -805,6 +822,23 @@
       },
       "required": [
         "patch"
+      ]
+    },
+    "PatchRename": {
+      "description": "`patch.rename` params.",
+      "type": "object",
+      "properties": {
+        "patch": {
+          "$ref": "#/$defs/PatchId"
+        },
+        "title": {
+          "description": "One line of 1 to 80 characters, trimmed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "patch",
+        "title"
       ]
     },
     "AskAnswer": {
@@ -1293,6 +1327,13 @@
         },
         "branch": {
           "type": "string"
+        },
+        "title": {
+          "description": "The patch title (D53), once someone gave one; until then a client\nshows the brief's first line.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "step": {
           "description": "The step the patch is in.",
@@ -2304,6 +2345,23 @@
           },
           "required": [
             "name"
+          ]
+        },
+        {
+          "description": "A Conductor acted on `patch`, which isn't its own.",
+          "type": "object",
+          "properties": {
+            "patch": {
+              "$ref": "#/$defs/PatchId"
+            },
+            "name": {
+              "type": "string",
+              "const": "other_patch"
+            }
+          },
+          "required": [
+            "name",
+            "patch"
           ]
         },
         {
