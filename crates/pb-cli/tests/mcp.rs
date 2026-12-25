@@ -989,3 +989,55 @@ fn qa_a_conductor_follows_up_into_a_named_workflow_and_reads_a_recording() {
     assert_eq!(recording["cut"], false, "{recording}");
     done(&result);
 }
+
+#[test]
+fn a_conductors_shell_takes_no_acting_command() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let verbs: [&[&str]; 8] = [
+        &["start", "add a --json flag"],
+        &["answer", "check", "rerun"],
+        &["pause", "check"],
+        &["resume", "check"],
+        &["forget", "check"],
+        &["rename", "check", "Other words"],
+        &["attach", "check"],
+        &["daemon", "restart"],
+    ];
+
+    for args in verbs {
+        let output = or_panic(
+            fixture
+                .command(args)
+                .env("PATCHBAY_CONDUCTOR", &patch)
+                .stdin(Stdio::null())
+                .output(),
+            "patchbay",
+        );
+
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(error.contains("MCP tools"), "{args:?}: {error}");
+    }
+    let listed = or_panic(
+        fixture
+            .command(&["status"])
+            .env("PATCHBAY_CONDUCTOR", &patch)
+            .output(),
+        "patchbay status",
+    );
+    assert!(listed.status.success(), "reading stays open");
+}
+
+#[test]
+fn a_refused_follow_up_says_the_person_can_start_it() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+
+    let result = host.tool_result("follow_up", json!({"text": "more"}));
+
+    let text = error_text(&result);
+    let theirs = format!("patchbay answer {patch} followup");
+    assert!(text.contains(&theirs), "{text}");
+}
