@@ -1312,7 +1312,6 @@ fn a_delete_refused_on_the_page_is_armed_there_and_not_on_the_rail(cx: &mut Test
 }
 
 #[gpui::test]
-#[ignore = "qa: enter held on the review page confirms a refused delete"]
 fn enter_held_through_a_refused_delete_does_not_confirm_it(cx: &mut TestAppContext) {
     let (rig, cx) = judging(cx);
     cx.simulate_keystrokes("c 3 enter");
@@ -1330,4 +1329,93 @@ fn enter_held_through_a_refused_delete_does_not_confirm_it(cx: &mut TestAppConte
 
     let confirmed = answers(&rig).iter().filter(|sent| sent.confirm).count();
     assert_eq!(confirmed, 0);
+}
+
+fn refused_delete() -> Heard {
+    Heard::Answered {
+        ask: next_ask().id,
+        result: Err(crate::store::Refusal {
+            why: "unfinished work".into(),
+            unfinished: true,
+        }),
+    }
+}
+
+fn focus_rail(rig: &Rig, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| {
+        let rail = rig.shell.read(cx).rail.clone();
+        rail.update(cx, |rail, cx| rail.focus_card(window, cx));
+    });
+    cx.run_until_parked();
+}
+
+fn focus_page(rig: &Rig, cx: &mut VisualTestContext) {
+    let page = page(rig, cx).expect("the review page is open");
+    cx.update(|window, cx| window.focus(&page.read(cx).focus_handle(cx), cx));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_delete_declined_on_the_page_or_the_rail_is_not_armed_on_the_other(cx: &mut TestAppContext) {
+    for from_page in [true, false] {
+        let (rig, cx) = judging(cx);
+        let (sender, other): (fn(&Rig, &mut VisualTestContext), _) = if from_page {
+            (focus_page, focus_rail as fn(&Rig, &mut VisualTestContext))
+        } else {
+            (focus_rail, focus_page as fn(&Rig, &mut VisualTestContext))
+        };
+        sender(&rig, cx);
+        cx.simulate_keystrokes("c 3 enter");
+        assert_eq!(answers(&rig).len(), 1, "the delete went out");
+        tell(&rig, refused_delete(), cx);
+        other(&rig, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+
+        sender(&rig, cx);
+        cx.simulate_keystrokes("enter");
+
+        let confirmed = answers(&rig).iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 0, "sent from the page: {from_page}");
+    }
+}
+
+#[gpui::test]
+fn closing_the_page_on_a_refused_delete_disarms_the_rail(cx: &mut TestAppContext) {
+    let (rig, cx) = judging(cx);
+    focus_rail(&rig, cx);
+    cx.simulate_keystrokes("c 3 enter");
+    assert_eq!(answers(&rig).len(), 1, "the delete went out");
+    tell(&rig, refused_delete(), cx);
+    cx.update(|_, cx| rig.shell.update(cx, |shell, cx| shell.close_review(cx)));
+    cx.run_until_parked();
+
+    focus_rail(&rig, cx);
+    cx.simulate_keystrokes("enter");
+
+    let confirmed = answers(&rig).iter().filter(|sent| sent.confirm).count();
+    assert_eq!(confirmed, 0);
+}
+
+#[gpui::test]
+fn enter_held_from_an_approval_does_not_answer_the_next_ask(cx: &mut TestAppContext) {
+    for keys in ["enter", "tab o k enter"] {
+        let (rig, cx) = reviewing(cx, "its diff");
+        cx.simulate_keystrokes(keys);
+        assert_eq!(answers(&rig).len(), 1, "{keys}: the review is answered");
+        let next = ask_with(
+            2,
+            1,
+            "next",
+            json!({"run": "p1/build#1", "why": "ended(ok)"}),
+        );
+        tell(&rig, Heard::Asks(vec![next]), cx);
+        assert!(cx.debug_bounds("review-key-Continue").is_some());
+
+        crate::rail::tests::hold_enter(cx);
+        assert_eq!(answers(&rig), [], "{keys}");
+
+        cx.simulate_keystrokes("enter");
+        assert_eq!(answers(&rig).len(), 1, "{keys}: a new press answers");
+    }
 }
