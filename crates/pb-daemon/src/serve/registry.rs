@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use anyhow::Context;
 use pb_core::{
-    AskId, Branch, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey, TerminalId,
+    AskId, Branch, By, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey, TerminalId,
     TerminalKind, Via,
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
     AskView, Cleanup, DiffView, Empty, ErrorData, PatchClose, PatchDiff, PatchInterrupt,
-    PatchStart, PatchSummary, PatchView, RpcError, RunState, StepKind, Stuck, TerminalClose,
-    TerminalInput, TerminalOpen, TerminalOpenedResult, TerminalResize, Topic, code,
+    PatchRename, PatchStart, PatchSummary, PatchView, RpcError, RunState, StepKind, Stuck,
+    TerminalClose, TerminalInput, TerminalOpen, TerminalOpenedResult, TerminalResize, Topic, code,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -26,11 +26,13 @@ use tokio::time::MissedTickBehavior;
 use tracing::{debug, error, info_span, warn};
 use uuid::Uuid;
 
-use super::actor::{self, Actors, Command, Reply};
+use super::actor::{self, Actors, Command, Rename, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
+use super::conductor;
 use super::rows::Shape;
 use super::shell_tabs::TabCommand;
 use super::terminals::RunOf;
+use super::tokens::Caller;
 use super::tokens::Tokens;
 use super::{diff, opening, rows, terminals};
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
@@ -84,7 +86,7 @@ pub(super) enum Inbox {
     /// A client answers an ask.
     Answer(Answer, AnswerReply),
     /// A client interrupts a patch's live agent runs.
-    Interrupt(PatchInterrupt, Via, AnswerReply),
+    Interrupt(PatchInterrupt, (By, Via), AnswerReply),
     /// The actor answered a client's answer to `ask`: whether it was recorded.
     Answered(AskId, bool),
     /// A client subscribes to snapshot topics; refused whole when a
@@ -118,12 +120,14 @@ pub(super) enum Inbox {
     Forget(PatchId, oneshot::Sender<Result<Empty, RpcError>>),
     /// A client sends a finished phase its next message.
     Proceed(PatchId, Proceeding, Reply),
+    /// A client names a patch.
+    Rename(PatchRename, By, Reply),
     /// A headless run's terminal started: its hooks go to `1`.
-    IssueToken(RunToken, std::sync::mpsc::Sender<HookCall>),
+    IssueToken(RunToken, Option<PatchId>, std::sync::mpsc::Sender<HookCall>),
     /// A terminal ended: its token stays known, its hooks are allowed.
     RetireToken(RunToken),
     /// A connection says it is a worker with this token: whether it is one of ours.
-    KnowsToken(RunToken, oneshot::Sender<bool>),
+    Caller(RunToken, oneshot::Sender<Option<Caller>>),
     /// A worker's hook. No token, or one never issued, is `unknown_run`.
     Hook(
         Option<RunToken>,
@@ -346,6 +350,7 @@ enum Deferred {
     Close(PatchClose, Via, Reply),
     Reopen(Reply),
     Proceed(Proceeding, Reply),
+    Rename(PatchId, Rename),
     Answer(Answer, AnswerReply),
     Terminal(TabCommand),
 }
@@ -526,10 +531,12 @@ pub(super) async fn keep(
             }
             Inbox::Answer(answer, reply) => registry.answer(answer, reply),
             Inbox::Answered(ask, recorded) => registry.answered(ask, recorded),
-            Inbox::IssueToken(token, calls) => registry.tokens.issue(token, calls),
+            Inbox::IssueToken(token, conductor, calls) => {
+                registry.tokens.issue(token, conductor, calls);
+            }
             Inbox::RetireToken(token) => registry.tokens.retire(&token),
-            Inbox::KnowsToken(token, reply) => {
-                let _ = reply.send(registry.tokens.knows(&token));
+            Inbox::Caller(token, reply) => {
+                let _ = reply.send(registry.tokens.caller(&token));
             }
             Inbox::Hook(token, params, reply) => {
                 registry.tokens.hook(token.as_ref(), params, reply);
@@ -545,7 +552,8 @@ pub(super) async fn keep(
                 registry.unsubscribe(connection, &topics);
                 let _ = reply.send(());
             }
-            Inbox::Interrupt(params, via, reply) => registry.interrupt(params, via, reply),
+            Inbox::Interrupt(params, actor, reply) => registry.interrupt(params, actor, reply),
+            Inbox::Rename(params, by, reply) => registry.rename(params, by, reply),
             Inbox::Pause(patch, reply) => registry.pause(patch, reply),
             Inbox::Resume(patch, reply) => registry.resume(patch, reply),
             Inbox::Close(params, via, reply) => registry.close(params, via, reply),
@@ -725,7 +733,7 @@ impl Registry {
 
     /// Hands an interrupt to the patch's actor, whose live run takes it; one
     /// with nothing to interrupt is refused at once.
-    fn interrupt(&mut self, params: PatchInterrupt, via: Via, reply: AnswerReply) {
+    fn interrupt(&mut self, params: PatchInterrupt, (by, via): (By, Via), reply: AnswerReply) {
         if self.stopping {
             return drop(reply.send(Err(shutting_down())));
         }
@@ -734,6 +742,7 @@ impl Registry {
         }
         let interrupt = LiveInterrupt {
             run: params.run,
+            by,
             via,
             reply,
         };
@@ -1002,6 +1011,34 @@ impl Registry {
                 }
             }
             None => self.spawn_actor(patch, Some(Command::Reopen(reply)), None),
+        }
+    }
+
+    /// Gives a patch its title: its actor, started if it has none, records it,
+    /// whether or not a run is live.
+    fn rename(&mut self, params: PatchRename, by: By, reply: Reply) {
+        if self.stopping {
+            return refuse(reply, shutting_down());
+        }
+        let PatchRename { patch, title } = params;
+        match self.row(patch) {
+            Err(error) => return refuse(reply, error),
+            Ok(summary) if summary.status == PatchStatus::Closed => {
+                return refuse(reply, refused(PatchError::PatchClosed.to_string()));
+            }
+            Ok(_) => {}
+        }
+        let rename = Rename { title, by, reply };
+        match self.live.get(&patch) {
+            Some(live) if live.pausing => self.defer(patch, Deferred::Rename(patch, rename)),
+            Some(live) => {
+                if let Err(mpsc::error::SendError(Command::Rename(rename))) =
+                    live.commands.send(Command::Rename(rename))
+                {
+                    self.defer(patch, Deferred::Rename(patch, rename));
+                }
+            }
+            None => self.spawn_actor(patch, Some(Command::Rename(rename)), None),
         }
     }
 
@@ -1365,6 +1402,11 @@ impl Registry {
         let Some(patch) = self.patch_of(ask) else {
             return drop(reply.send(Err(ask_closed(ask))));
         };
+        if let Some(own) = answer.conductor
+            && let Err(error) = conductor::on_own(patch, own)
+        {
+            return drop(reply.send(Err(error)));
+        }
         if let Some(answering) = self.answering.get_mut(&ask) {
             answering.waiting.push((answer, reply));
             return;
@@ -1457,6 +1499,9 @@ impl Registry {
                 Deferred::Close(params, via, reply) => self.close(params, via, reply),
                 Deferred::Reopen(reply) => self.reopen(patch, reply),
                 Deferred::Proceed(proceeding, reply) => self.proceed(patch, proceeding, reply),
+                Deferred::Rename(patch, Rename { title, by, reply }) => {
+                    self.rename(PatchRename { patch, title }, by, reply);
+                }
                 Deferred::Answer(answer, reply) => self.forward(patch, answer, reply),
                 Deferred::Terminal(command) => self.send_terminal(patch, command),
             }
@@ -1999,6 +2044,8 @@ mod tests {
 
     fn continue_on(ask: AskId) -> Answer {
         Answer {
+            by: pb_core::By::Person,
+            conductor: None,
             params: pb_proto::AskAnswer {
                 ask,
                 choice: None,

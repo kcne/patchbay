@@ -4,7 +4,7 @@ use std::collections::{HashMap, VecDeque};
 use std::future::{pending, poll_fn};
 use std::task::Poll;
 
-use pb_core::{PatchId, RunKey, TerminalId};
+use pb_core::{By, PatchId, RunKey, TerminalId, Via};
 use pb_proto::{
     AnswerAction, AskList, AskView, Empty, ErrorData, ErrorResponse, Event, EventBody, Frame,
     Handoff, InitializeResult, Line, Method, Notification, PROTOCOL_VERSION, PatchList,
@@ -16,9 +16,10 @@ use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use super::asks::{Answer, Proceeding, refused, via};
+use super::conductor;
 use super::opening;
 use super::registry::{ConnectionId, Inbox, Subscriber};
-use super::tokens::unknown_run;
+use super::tokens::{Caller, unknown_run};
 use crate::hooks::RunToken;
 use crate::recording::{Followed, Following, RecordingError, Recordings};
 
@@ -29,6 +30,8 @@ struct Session {
     client: Option<String>,
     /// The terminal's token, when `initialize` said this is a run's worker.
     token: Option<RunToken>,
+    /// The patch whose Conductor this connection is, when the token was one's.
+    conductor: Option<PatchId>,
     subscriptions: Subscriptions,
 }
 
@@ -206,6 +209,7 @@ pub(super) async fn serve(
         id: ConnectionId::next(),
         client: None,
         token: None,
+        conductor: None,
         subscriptions: Subscriptions::default(),
     };
     // Lines that came in while a call was waiting.
@@ -298,6 +302,24 @@ async fn answer(
     pb_proto::to_line(&line).ok()
 }
 
+impl Session {
+    /// Who acts through this connection.
+    fn by(&self) -> By {
+        match self.conductor {
+            Some(_) => By::Conductor,
+            None => By::Person,
+        }
+    }
+
+    /// The surface it acts through; a Conductor's is always MCP.
+    fn via(&self) -> Via {
+        match self.conductor {
+            Some(_) => Via::Mcp,
+            None => via(self.client.as_deref()),
+        }
+    }
+}
+
 /// Sends `patch` its next message and answers with the patch's row.
 async fn proceed(
     inbox: &mpsc::UnboundedSender<Inbox>,
@@ -319,6 +341,9 @@ async fn call(
     session: &mut Session,
 ) -> Result<Response, RpcError> {
     let Request { id, method } = request;
+    if let Some(own) = session.conductor {
+        conductor::permit(&method, own)?;
+    }
     match method {
         Method::Initialize(params) => {
             check_version(&params.protocol_version)?;
@@ -326,10 +351,12 @@ async fn call(
                 let token = RunToken::new(token);
                 let (send, receive) = oneshot::channel();
                 inbox
-                    .send(Inbox::KnowsToken(token.clone(), send))
+                    .send(Inbox::Caller(token.clone(), send))
                     .map_err(|_| internal())?;
-                if !receive.await.map_err(|_| internal())? {
-                    return Err(unknown_run());
+                match receive.await.map_err(|_| internal())? {
+                    Some(Caller::Run) => {}
+                    Some(Caller::Conductor(patch)) => session.conductor = Some(patch),
+                    None => return Err(unknown_run()),
                 }
                 session.token = Some(token);
             }
@@ -398,7 +425,9 @@ async fn call(
             let (send, receive) = oneshot::channel();
             let answer = Answer {
                 params,
-                via: via(session.client.as_deref()),
+                via: session.via(),
+                by: session.by(),
+                conductor: session.conductor,
             };
             inbox
                 .send(Inbox::Answer(answer, send))
@@ -406,12 +435,19 @@ async fn call(
             receive.await.map_err(|_| internal())??;
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
-        Method::PatchRename(_) => todo!(),
+        Method::PatchRename(params) => {
+            let (send, receive) = oneshot::channel();
+            inbox
+                .send(Inbox::Rename(params, session.by(), send))
+                .map_err(|_| internal())?;
+            let summary = receive.await.map_err(|_| internal())??;
+            Response::new(id, &summary).map_err(|_| internal())
+        }
         Method::PatchInterrupt(params) => {
             let (send, receive) = oneshot::channel();
-            let via = via(session.client.as_deref());
+            let actor = (session.by(), session.via());
             inbox
-                .send(Inbox::Interrupt(params, via, send))
+                .send(Inbox::Interrupt(params, actor, send))
                 .map_err(|_| internal())?;
             receive.await.map_err(|_| internal())??;
             Response::new(id, &Empty {}).map_err(|_| internal())
@@ -427,7 +463,7 @@ async fn call(
         Method::PatchClose(params) => {
             let (send, receive) = oneshot::channel();
             inbox
-                .send(Inbox::Close(params, via(session.client.as_deref()), send))
+                .send(Inbox::Close(params, session.via(), send))
                 .map_err(|_| internal())?;
             let summary = receive.await.map_err(|_| internal())??;
             Response::new(id, &summary).map_err(|_| internal())
@@ -436,7 +472,8 @@ async fn call(
             let proceeding = Proceeding {
                 action: AnswerAction::Continue,
                 text: params.text,
-                via: via(session.client.as_deref()),
+                via: session.via(),
+                by: session.by(),
             };
             proceed(inbox, id, params.patch, proceeding).await
         }
@@ -446,7 +483,8 @@ async fn call(
                     workflow: params.workflow,
                 },
                 text: params.text,
-                via: via(session.client.as_deref()),
+                via: session.via(),
+                by: session.by(),
             };
             proceed(inbox, id, params.patch, proceeding).await
         }

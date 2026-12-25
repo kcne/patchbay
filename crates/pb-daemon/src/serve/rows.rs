@@ -24,7 +24,7 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
         repo: folded.repo.display().to_string(),
         workdir: folded.workdir.display().to_string(),
         branch: folded.branch.as_str().to_string(),
-        title: None,
+        title: folded.title.clone(),
         step: current.map(|run| run.step.clone()),
         run_state: current.and_then(|run| run_state(run.phase)),
         open_asks: u32::try_from(folded.open_asks).unwrap_or(u32::MAX),

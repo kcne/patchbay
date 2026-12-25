@@ -50,7 +50,12 @@ const QUICK_END: Duration = Duration::from_secs(10);
 const TAKEN_WITHIN: Duration = Duration::from_secs(30);
 
 /// What a run's environment says, which the Conductor's never does.
-const RUN_VARIABLES: [&str; 3] = ["PATCHBAY_TOKEN", "PATCHBAY_RUN", "PATCHBAY_HANDOFF"];
+const RUN_VARIABLES: [&str; 4] = [
+    "PATCHBAY_TOKEN",
+    "PATCHBAY_RUN",
+    "PATCHBAY_HANDOFF",
+    "PATCHBAY_CONDUCTOR",
+];
 
 /// What a patch's actor needs to keep its Conductor.
 pub(crate) struct ConductorTools<'a> {
@@ -496,7 +501,7 @@ impl<'a> Conductor<'a> {
             claude: &self.tools.claude,
             settings: &settings,
             socket: Some(&self.tools.hooks.socket),
-            patchbay: None,
+            patchbay: patchbay_binary().as_deref(),
         });
         let mut env: Vec<(String, String)> = self
             .tools
@@ -520,6 +525,11 @@ impl<'a> Conductor<'a> {
         let (sender, events) = channel();
         let token = self.issue_token(sender.clone());
         env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
+        // Says the token is a Conductor's, and of which patch (D53).
+        env.push((
+            "PATCHBAY_CONDUCTOR".to_string(),
+            self.tools.patch.to_string(),
+        ));
 
         let terminal = ledger.ids.terminal();
         let now = ledger.clock.now();
@@ -638,7 +648,10 @@ impl<'a> Conductor<'a> {
                 wake();
             }
         });
-        self.tools.hooks.tokens.issue(calls)
+        self.tools
+            .hooks
+            .tokens
+            .issue_conductor(self.tools.patch, calls)
     }
 
     /// Records the terminal's output until its program ends.

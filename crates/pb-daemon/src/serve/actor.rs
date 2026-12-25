@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context;
+use jiff::Timestamp;
 use pb_core::{
     Action, AskKind, By, Cleanup, CloseReason, Decider, Driver, Patch, PatchCommand, PatchError,
     PatchEvent, PatchId, PatchState, PatchStatus, Resolution, RunKey, Via,
@@ -90,6 +91,8 @@ pub(super) enum Command {
     Reopen(Reply),
     /// Record the next message of a finished phase, answer, and carry on.
     Proceed(Proceeding, Reply),
+    /// Record the patch title and answer, a live run or not.
+    Rename(Rename),
     /// Open or close one of the patch's own terminals.
     Terminal(TabCommand),
     /// The Conductor's hook or exit arrived, which the actor doesn't wait on
@@ -99,6 +102,23 @@ pub(super) enum Command {
     CheckLanded,
     /// The daemon is stopping: end, as a signal ends a run.
     Stop,
+}
+
+/// A client's `patch.rename` of this actor's patch.
+pub(super) struct Rename {
+    pub(super) title: String,
+    pub(super) by: By,
+    pub(super) reply: Reply,
+}
+
+impl Rename {
+    fn command(&self, now: Timestamp) -> PatchCommand {
+        PatchCommand::Rename {
+            title: self.title.clone(),
+            by: self.by,
+            now,
+        }
+    }
 }
 
 /// The commands waiting for a patch's actor: those the receiver holds, and
@@ -191,6 +211,7 @@ impl LiveCommands for Live<'_, '_> {
                 acts: params.action.is_some() || params.review.is_some(),
                 choice: params.choice,
                 text: params.text,
+                by: answer.by,
                 via: answer.via,
             });
             match recorded {
@@ -241,6 +262,9 @@ impl LiveCommands for Live<'_, '_> {
         for command in commands.by_ref() {
             match command {
                 Command::Terminal(command) => done = self.tabs.handle(&mut ledger, command),
+                // A title touches no run, so a live one never makes it wait:
+                // the Conductor gives it during its first turn.
+                Command::Rename(rename) => done = rename_live(self.patch, &mut ledger, rename),
                 other => kept.push(other),
             }
             if done.is_err() {
@@ -266,6 +290,29 @@ impl LiveCommands for Live<'_, '_> {
             self.asks_changed(ledger.carried.open_asks());
         }
         Ok(changed)
+    }
+}
+
+/// Records `rename` beside a live run and answers it with the patch's row.
+fn rename_live(patch: PatchId, ledger: &mut Ledger<'_>, rename: Rename) -> anyhow::Result<()> {
+    let cmd = rename.command(ledger.clock.now());
+    let answered = match ledger.record(cmd) {
+        Ok(Ok(())) => row(patch, ledger.carried),
+        Ok(Err(refused)) => {
+            let _ = rename.reply.send(Err(asks::refused(refused.to_string())));
+            return Ok(());
+        }
+        Err(error) => Err(error),
+    };
+    match answered {
+        Ok(summary) => {
+            let _ = rename.reply.send(Ok(summary));
+            Ok(())
+        }
+        Err(error) => {
+            let _ = rename.reply.send(Err(failed(&format!("{error:#}"))));
+            Err(error)
+        }
     }
 }
 
@@ -323,6 +370,9 @@ fn fail(command: Command, error: &str) {
         | Command::Reopen(reply)
         | Command::Proceed(_, reply) => {
             let _ = reply.send(Err(failed(error)));
+        }
+        Command::Rename(rename) => {
+            let _ = rename.reply.send(Err(failed(error)));
         }
         Command::Answer(_, reply) => {
             let _ = reply.send(Err(failed(error)));
@@ -762,6 +812,11 @@ fn answer(
                 settle(patch, carried, inbox, reopened, reply, &mut commands)?;
                 continue;
             }
+            Command::Rename(rename) => {
+                let renamed = record_command(carried, log, world, &rename.command(now));
+                settle(patch, carried, inbox, renamed, rename.reply, &mut commands)?;
+                continue;
+            }
             Command::Proceed(proceeding, reply) => {
                 let proceeded = record_proceed(carried, log, world, proceeding);
                 settle(patch, carried, inbox, proceeded, reply, &mut commands)?;
@@ -941,6 +996,8 @@ fn record_close(
                 confirm: params.confirm,
             },
             via,
+            by: By::Person,
+            conductor: None,
         };
         return record_answer(carried, log, world, answer);
     }
@@ -967,7 +1024,12 @@ fn record_proceed(
     world: &mut World<'_>,
     proceeding: Proceeding,
 ) -> Result<(), Rejected> {
-    let Proceeding { action, text, via } = proceeding;
+    let Proceeding {
+        action,
+        text,
+        via,
+        by,
+    } = proceeding;
     let action = asks::action(action, carried, world.home)?;
     let followup_warnings = match &action {
         Action::FollowUp {
@@ -980,7 +1042,7 @@ fn record_proceed(
         // text can still be the Follow up.
         text: Some(text).filter(|text| !text.trim().is_empty()),
         action,
-        by: By::Person,
+        by,
         via,
         now: world.clock.now(),
     };
@@ -1045,7 +1107,9 @@ fn record_answer(
     world: &mut World<'_>,
     answer: Answer,
 ) -> Result<(), Rejected> {
-    let Answer { params, via } = answer;
+    let Answer {
+        params, via, by, ..
+    } = answer;
     let action = params
         .action
         .map(|action| asks::action(action, carried, world.home))
@@ -1068,6 +1132,7 @@ fn record_answer(
             action,
             review,
             via,
+            by,
         },
     );
     let events = carried.decide(&cmd).map_err(|error| match error {
@@ -1532,6 +1597,8 @@ mod tests {
 
     fn bare(ask: AskId) -> Answer {
         Answer {
+            by: By::Person,
+            conductor: None,
             params: pb_proto::AskAnswer {
                 ask,
                 choice: None,
