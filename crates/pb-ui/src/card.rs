@@ -237,6 +237,116 @@ impl Answering {
     }
 }
 
+/// The refusals a surface has taken in. One that comes while the person has a
+/// note going waits until their card leaves that ask: moving the card would
+/// send the rest of the note, or the key that sends it, to another ask.
+#[derive(Default)]
+pub(crate) struct Returns {
+    /// How many refusals the surface has seen come back.
+    seen: u64,
+    /// The draft box has the focus.
+    pub(crate) typing: bool,
+    /// The ask the card stays on although a refusal came.
+    stays_on: Option<AskId>,
+    /// The person just left that ask: what waited comes up now.
+    due: bool,
+}
+
+impl Returns {
+    /// Starts after every refusal `answering` has had.
+    pub(crate) fn from_now(answering: &Answering) -> Self {
+        Self {
+            seen: answering.returns,
+            ..Self::default()
+        }
+    }
+
+    /// Whether what came back waits, with the card on `on`. `queue` is the
+    /// asks the surface shows; `lost` says a refused ask closed meanwhile.
+    pub(crate) fn wait(
+        &mut self,
+        answering: &Answering,
+        queue: &[AskView],
+        on: Option<AskId>,
+        lost: bool,
+    ) -> bool {
+        let on = on.filter(|on| queue.iter().any(|ask| ask.id == *on));
+        let back = answering
+            .returned_since(self.seen)
+            .1
+            .map(|(ask, _)| ask)
+            .filter(|back| queue.iter().any(|ask| ask.id == *back) && Some(*back) != on);
+        let writing = on.is_some_and(|on| {
+            self.typing || self.stays_on == Some(on) || !answering.draft(on).is_empty()
+        });
+        let waits = (lost || back.is_some()) && writing && !self.due;
+        self.stays_on = on.filter(|_| waits);
+        waits
+    }
+
+    /// The refused ask the card goes back to, and the form it opens.
+    pub(crate) fn take(
+        &mut self,
+        answering: &Answering,
+        on: Option<AskId>,
+    ) -> Option<(AskId, Option<Form>)> {
+        let due = std::mem::take(&mut self.due);
+        let (returns, back) = answering.returned_since(self.seen);
+        self.seen = returns;
+        back.map(|(ask, form)| {
+            let form = match form {
+                // It comes up under the keys of another ask, where a second ⏎
+                // must not delete: they choose how to close it again.
+                Some(_) if due => Some(Form::Close),
+                // They picked its row themselves.
+                _ if on == Some(ask) => None,
+                form => form,
+            };
+            (ask, form)
+        })
+    }
+
+    /// The card left its ask by the person's own action. True when something
+    /// waited for that, and the surface has to sync.
+    pub(crate) fn leave(&mut self) -> bool {
+        self.due = self.stays_on.take().is_some();
+        self.due
+    }
+
+    /// The person dismissed a notice, which holds every refusal back.
+    pub(crate) fn dismissed(&mut self) {
+        self.stays_on = None;
+        self.due = true;
+    }
+
+    /// The person picked `ask` themselves: what waits goes on waiting there.
+    pub(crate) fn picked(&mut self, ask: AskId) {
+        if self.stays_on.is_some() {
+            self.stays_on = Some(ask);
+        }
+    }
+
+    /// What the card says while a refusal waits.
+    pub(crate) fn said(&self, answering: &Answering, store: &Store) -> Option<String> {
+        self.stays_on?;
+        let back = answering.returned_since(self.seen).1.map(|(ask, _)| ask);
+        let patch = store
+            .queue(None)
+            .into_iter()
+            .find(|ask| Some(ask.id) == back)
+            .map(|ask| ask.patch)
+            .or(answering.lost.last().map(|ask| ask.patch))?;
+        let name = store
+            .patches
+            .iter()
+            .find(|one| one.id == patch)
+            .map_or("another patch", |one| one.name.as_str());
+        Some(format!(
+            "Your answer to {name} was refused. It comes up after this ask."
+        ))
+    }
+}
+
 /// What a surface does when the card is pressed, typed into or stepped.
 pub(crate) trait CardHost: Sized + 'static {
     fn press(&mut self, press: Press, cx: &mut Context<'_, Self>);

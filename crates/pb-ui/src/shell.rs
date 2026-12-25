@@ -1447,12 +1447,12 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &NextAsk, window, cx| {
                 if let Some(rail) = this.keyed_rail(window, cx) {
-                    rail.update(cx, |rail, cx| rail.step(Step::Down, cx));
+                    rail.update(cx, |rail, cx| rail.step_key(Step::Down, window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &PreviousAsk, window, cx| {
                 if let Some(rail) = this.keyed_rail(window, cx) {
-                    rail.update(cx, |rail, cx| rail.step(Step::Up, cx));
+                    rail.update(cx, |rail, cx| rail.step_key(Step::Up, window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &menus::ContinuePatch, _, cx| this.continue_patch(cx)))
