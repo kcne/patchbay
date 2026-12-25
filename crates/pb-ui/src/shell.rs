@@ -81,6 +81,8 @@ pub struct Shell {
     /// Menu calls the daemon refused, not shown yet: the next frame has the
     /// window, and one that asks again waits for what is open to close.
     refused: VecDeque<(Method, String, bool)>,
+    /// Follow-ups the daemon refused, by patch: the dialog opens with them.
+    unsent: HashMap<PatchId, String>,
     /// How many refused answers the shell has looked at.
     refusals_seen: u64,
     /// This shell is the app's, so the menu bar is its to set.
@@ -266,6 +268,7 @@ impl Shell {
             sheet: None,
             sheet_back: None,
             refused: VecDeque::new(),
+            unsent: HashMap::new(),
             refusals_seen: 0,
             menu_bar: false,
             menu_shown: None,
@@ -1062,6 +1065,9 @@ impl Shell {
         let sheet = cx.new(|cx| {
             Sheet::new(title, Some(patch.id), choices, cx).input("What next?", window, cx)
         });
+        if let Some(text) = self.unsent.remove(&patch.id) {
+            sheet.update(cx, |sheet, cx| sheet.type_in(text, window, cx));
+        }
         self.open_sheet(sheet, window, cx);
     }
 
@@ -1294,6 +1300,11 @@ impl Shell {
                         .guarded()
                 });
                 self.open_sheet(sheet, window, cx);
+            }
+            Method::PatchFollowUp(call) => {
+                self.unsent.insert(call.patch, call.text.clone());
+                let why = why.trim_end_matches('.');
+                self.dock.notice = Some(format!("{why}. Follow up… still has your text."));
             }
             _ => self.dock.notice = Some(why),
         }
