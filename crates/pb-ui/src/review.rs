@@ -355,6 +355,19 @@ impl ReviewPage {
         }
     }
 
+    /// The person did something on the ask the page is on: see
+    /// `Answering::turned_away`.
+    pub(crate) fn turned_away(&self, cx: &mut Context<'_, Self>) {
+        let Some(ask) = self.ask.as_ref().map(|ask| ask.id) else {
+            return;
+        };
+        self.answering.update(cx, |answering, cx| {
+            if answering.turned_away("review", ask) {
+                cx.notify();
+            }
+        });
+    }
+
     /// Takes in what changed: the ask opening or closing, and the patch moving on.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         let ask = self.open_ask(cx);
@@ -373,6 +386,11 @@ impl ReviewPage {
             && ask.as_ref().is_some_and(|ask| ask.id == back)
         {
             self.form = form;
+        }
+        // The person backed out of "Delete anyway" elsewhere.
+        if let Some(ask) = &ask {
+            let answering = self.answering.read(cx);
+            self.form = answering.allowed("review", ask.id, self.form.clone());
         }
         let view = self.view(cx);
         let moved = view != self.seen;
@@ -772,20 +790,9 @@ impl ReviewPage {
         }
     }
 
-    /// ⏎: from a comment field it leaves it, from the note it sends. Elsewhere
-    /// it approves or continues, but never approves past a note or a comment.
-    pub(crate) fn enter(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if self.session_focused(window, cx) {
-            return;
-        }
-        if self.comment_focus.is_focused(window) {
-            self.leave_comment(window, cx);
-            return;
-        }
-        if self.draft_focus.is_focused(window) {
-            self.press(Press::DraftEnter, cx);
-            return;
-        }
+    /// ⏎ outside the text fields: it approves or continues, but never approves
+    /// past a note or a comment.
+    fn enter(&mut self, cx: &mut Context<'_, Self>) {
         let reviewing = self
             .ask
             .as_ref()
@@ -823,13 +830,16 @@ impl ReviewPage {
         match keystroke.key.as_str() {
             "escape" if self.form == Form::Main => cx.emit(ReviewEvent::Close),
             "escape" => self.press(Press::Escape, cx),
+            // Held down, a key answers once, not the ask that comes up next too.
+            "enter" if event.is_held => {}
             "enter" if modifiers.alt && reviewing => self.press(Press::Letter('f'), cx),
+            "enter" if !modifiers.modified() => self.enter(cx),
             "tab" if typing => window.focus(&self.draft_focus, cx),
             "left" if !modifiers.platform => self.step_tab(Step::Up, window, cx),
             "right" if !modifiers.platform => self.step_tab(Step::Down, window, cx),
             _ => {
-                // ⏎ arrives as the shell's action, so only letters and digits.
-                if let Some(press @ (Press::Letter(_) | Press::Number(_))) = key_press(keystroke) {
+                let press = key_press(keystroke).filter(|_| !event.is_held);
+                if let Some(press @ (Press::Letter(_) | Press::Number(_))) = press {
                     self.press(press, cx);
                 }
             }
@@ -881,6 +891,7 @@ impl CardHost for ReviewPage {
         if self.waiting(cx) {
             return;
         }
+        self.turned_away(cx);
         // A close carries the note only: the comments stay for the next ask.
         let closing = matches!(
             self.form,
@@ -925,6 +936,7 @@ impl CardHost for ReviewPage {
         let keystroke = &event.keystroke;
         let commenting = self.comment_focus.is_focused(window);
         match keystroke.key.as_str() {
+            "enter" if event.is_held => {}
             "enter" if commenting => self.leave_comment(window, cx),
             "escape" if commenting => self.leave_comment(window, cx),
             "enter" if keystroke.modifiers.alt => {

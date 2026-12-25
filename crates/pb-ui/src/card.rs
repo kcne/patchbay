@@ -46,7 +46,10 @@ pub(crate) struct Answering {
     carrying: HashMap<AskId, ((PatchId, RunKey), Comments)>,
     /// How many refusals have come back, and the last one.
     returns: u64,
-    back: Option<Back>,
+    back: Option<(AskId, Option<Form>)>,
+    /// Who may still confirm each refused delete: the surface that sent it,
+    /// until the person turns away from the ask on another one.
+    armed: HashMap<AskId, String>,
     /// How many answers were refused, the asks that closed meanwhile
     /// included, and the last one's ask and reason.
     refusals: u64,
@@ -61,14 +64,6 @@ pub(crate) struct Answering {
 struct Sent {
     ask: AskView,
     answer: AskAnswer,
-    by: String,
-}
-
-/// A refused answer whose ask is still open.
-struct Back {
-    ask: AskId,
-    /// The form the card of the surface that sent it goes to.
-    form: Option<Form>,
     by: String,
 }
 
@@ -126,18 +121,18 @@ impl Answering {
                     ) => Some(Form::DeleteAnyway(resolution, cleanup)),
                     _ => None,
                 };
+                if form.is_some() {
+                    self.armed.insert(ask, sent.by);
+                }
                 self.returns += 1;
-                self.back = Some(Back {
-                    ask,
-                    form,
-                    by: sent.by,
-                });
+                self.back = Some((ask, form));
             }
             self.refused.insert(ask, refusal);
         }
         // A sent answer stays until the daemon takes or refuses it, even when
         // its ask closes first: a refusal may still follow.
         self.refused.retain(|id, _| open.contains(id));
+        self.armed.retain(|id, _| open.contains(id));
         let held: Vec<AskId> = self.held.values().copied().collect();
         let lost: Vec<AskId> = self.lost.iter().map(|ask| ask.id).collect();
         self.drafts
@@ -148,7 +143,13 @@ impl Answering {
     /// was never in it, and goes after the note that is.
     fn keep_text(&mut self, ask: AskId, text: &str) {
         let draft = self.drafts.entry(ask).or_default();
-        if draft.contains(text) {
+        // A card's own text is the whole draft; a dialog's that was refused
+        // before is its last lines.
+        let there = draft.trim();
+        if there
+            .strip_suffix(text.trim())
+            .is_some_and(|before| before.is_empty() || before.ends_with('\n'))
+        {
             return;
         }
         if !draft.is_empty() {
@@ -207,16 +208,35 @@ impl Answering {
         seen: u64,
         who: &str,
     ) -> (u64, Option<(AskId, Option<Form>)>) {
-        let back = self.back_since(seen).map(|back| {
-            let form = back.form.clone();
-            let form = form.map(|form| if back.by == who { form } else { Form::Close });
-            (back.ask, form)
-        });
+        let back = self.back.clone().filter(|_| self.returns != seen);
+        let back = back.map(|(ask, form)| (ask, form.map(|form| self.allowed(who, ask, form))));
         (self.returns, back)
     }
 
-    fn back_since(&self, seen: u64) -> Option<&Back> {
-        self.back.as_ref().filter(|_| self.returns != seen)
+    fn back_since(&self, seen: u64) -> Option<AskId> {
+        let back = self.back.as_ref().filter(|_| self.returns != seen);
+        back.map(|(ask, _)| *ask)
+    }
+
+    /// `form` as the surface `who` may show it on `ask`: "Delete anyway" steps
+    /// back to the choice of how to close when it may not confirm.
+    pub(crate) fn allowed(&self, who: &str, ask: AskId, form: Form) -> Form {
+        let confirms = matches!(form, Form::DeleteAnyway(..));
+        if confirms && self.armed.get(&ask).is_none_or(|by| by != who) {
+            return Form::Close;
+        }
+        form
+    }
+
+    /// The person pressed a key on `ask` on the surface `who`, or left it
+    /// there: a delete another surface sent is no longer that one's to
+    /// confirm. True when that changed something.
+    pub(crate) fn turned_away(&mut self, who: &str, ask: AskId) -> bool {
+        let others = self.armed.get(&ask).is_some_and(|by| by != who);
+        if others {
+            self.armed.remove(&ask);
+        }
+        others
     }
 
     /// The last answer refused since `seen` refusals, with why, and the count now.
@@ -244,6 +264,7 @@ impl Answering {
             by: who.to_string(),
         };
         self.sent.insert(ask.id, sent);
+        self.armed.remove(&ask.id);
         self.refused.remove(&ask.id);
     }
 
@@ -330,7 +351,6 @@ impl Returns {
         let on = on.filter(|on| queue.iter().any(|ask| ask.id == *on));
         let back = answering
             .back_since(self.seen)
-            .map(|back| back.ask)
             .filter(|back| queue.iter().any(|ask| ask.id == *back) && Some(*back) != on);
         let writing = on.is_some_and(|on| {
             self.typing || self.stays_on == Some(on) || !answering.draft(on).is_empty()
@@ -389,7 +409,7 @@ impl Returns {
     /// What the card says while a refusal waits.
     pub(crate) fn said(&self, answering: &Answering, store: &Store) -> Option<String> {
         self.stays_on?;
-        let back = answering.back_since(self.seen).map(|back| back.ask);
+        let back = answering.back_since(self.seen);
         let patch = store
             .queue(None)
             .into_iter()

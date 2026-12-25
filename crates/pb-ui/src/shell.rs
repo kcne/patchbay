@@ -592,7 +592,10 @@ impl Shell {
             return;
         };
         // Its Session tab's pane is out of sight now.
-        page.update(cx, |page, cx| page.hide_session(cx));
+        page.update(cx, |page, cx| {
+            page.hide_session(cx);
+            page.turned_away(cx);
+        });
         // A draft only the page kept can go.
         let answering = self.rail.read(cx).answering();
         answering.update(cx, |answering, cx| {
@@ -640,6 +643,7 @@ impl Shell {
         let Some(layer) = self.layer.take() else {
             return;
         };
+        layer.update(cx, |layer, cx| layer.turned_away(cx));
         // The closed layer holds no ask: a draft only it kept can go.
         let answering = self.rail.read(cx).answering();
         answering.update(cx, |answering, cx| {

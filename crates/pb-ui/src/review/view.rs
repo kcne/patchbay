@@ -18,7 +18,7 @@ use super::{ReviewPage, ReviewTab};
 use crate::card::{CardHost, draft_box};
 use crate::components::Key;
 use crate::rail::{Press, buttons, takes_text};
-use crate::shell::{FocusTerminal, SelectNext, SelectPrevious};
+use crate::shell::{SelectNext, SelectPrevious};
 use crate::skin::{tokens, typeset};
 use crate::store::Step;
 
@@ -35,8 +35,8 @@ impl Render for ReviewPage {
             .debug_selector(|| "review-page".into())
             .key_context("ReviewPage")
             .track_focus(&self.focus)
-            // The shell binds ⏎ ↑ ↓; on this page they mean the page's own.
-            .on_action(cx.listener(|page, _: &FocusTerminal, window, cx| page.enter(window, cx)))
+            // The shell binds ↑ ↓; on this page they mean the page's own. It
+            // passes ⏎ on, which comes as a key: only a key says it is held.
             .on_action(cx.listener(|page, _: &SelectNext, _, cx| page.step_file(Step::Down, cx)))
             .on_action(cx.listener(|page, _: &SelectPrevious, _, cx| page.step_file(Step::Up, cx)))
             .on_key_down(cx.listener(Self::key_down))
