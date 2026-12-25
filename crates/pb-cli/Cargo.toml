@@ -19,6 +19,7 @@ pb-tui.workspace = true
 clap.workspace = true
 serde_json.workspace = true
 rmcp.workspace = true
+base64.workspace = true
 serde.workspace = true
 schemars.workspace = true
 tokio.workspace = true

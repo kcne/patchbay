@@ -901,7 +901,9 @@ fn the_recording_tool_returns_the_tail_as_plain_text() {
 
     assert_eq!(recording["cut"], true, "{recording}");
     assert!(text.len() <= 16 * 1024, "{}", text.len());
-    assert!(text.trim_end().ends_with("red words"), "{text}");
+    // The last lines: what it printed, then how the daemon says it ended.
+    let last: Vec<&str> = text.trim_end().lines().rev().take(3).collect();
+    assert!(last.contains(&"red words"), "{text}");
     assert!(!text.contains('\u{1b}') && !text.contains('\r'), "{text:?}");
     assert!(!text.contains("line 0 of"), "the head is cut");
 }

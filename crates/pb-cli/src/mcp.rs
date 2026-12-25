@@ -1,15 +1,20 @@
 //! `patchbay mcp`: the operator's tools over MCP on stdio (D47): reads, and the
-//! actions an owner takes (refused for an agent in a patch). Each tool is one
-//! daemon call; the result is the daemon's JSON beside a short
+//! actions an owner takes (refused for an agent in a patch, except its
+//! Conductor, which acts on its own patch: D53). Each tool is one daemon call; the result is the daemon's JSON beside a short
 //! text Claude can quote, and that JSON again as text for a host that forwards
 //! only `content`.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
 use pb_client::{CallError, Client};
 use pb_proto::{
-    AskAnswer, AskId, AskKind, AskList, Empty, Handoff, Method, PatchClose, PatchContinue,
-    PatchList, PatchStart, PatchStarted, PatchStatus, PatchSummary, PatchView, RunKey, code,
+    AskAnswer, AskId, AskKind, AskList, DiffView, Empty, EventBody, FrameKind, Handoff, Method,
+    PatchClose, PatchContinue, PatchDiff, PatchFollowUp, PatchId, PatchInterrupt, PatchList,
+    PatchRename, PatchStart, PatchStarted, PatchStatus, PatchSummary, PatchView, RunKey,
+    TerminalId, Topic, code,
 };
 use rmcp::ServiceExt;
 use rmcp::handler::server::common::schema_for_type;
@@ -21,9 +26,9 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
-use crate::{Failure, answer, naming, show, workflow};
+use crate::{Failure, answer, naming, recording, show, workflow};
 
 /// `patches`' input.
 #[derive(Deserialize, JsonSchema)]
@@ -37,7 +42,9 @@ struct PatchesInput {
 #[derive(Deserialize, JsonSchema)]
 struct PatchInput {
     /// A patch's name or a unique prefix of its id.
-    patch: String,
+    #[serde(default)]
+    #[schemars(with = "String")]
+    patch: Option<String>,
 }
 
 /// `asks`' input: none.
@@ -48,7 +55,9 @@ struct AsksInput {}
 #[derive(Deserialize, JsonSchema)]
 struct HandoffInput {
     /// A patch's name or a unique prefix of its id.
-    patch: String,
+    #[serde(default)]
+    #[schemars(with = "String")]
+    patch: Option<String>,
     /// The run whose handoff to read, like `p1/prep#1`.
     run: String,
 }
@@ -70,7 +79,9 @@ struct StartInput {
 #[derive(Deserialize, JsonSchema)]
 struct ContinueInput {
     /// A patch's name or a unique prefix of its id.
-    patch: String,
+    #[serde(default)]
+    #[schemars(with = "String")]
+    patch: Option<String>,
     /// The next message, sent in the same conversation.
     text: String,
 }
@@ -95,7 +106,9 @@ struct AnswerInput {
 #[derive(Deserialize, JsonSchema)]
 struct CloseInput {
     /// A patch's name or a unique prefix of its id.
-    patch: String,
+    #[serde(default)]
+    #[schemars(with = "String")]
+    patch: Option<String>,
     /// `done` or `dropped`.
     resolution: pb_proto::Resolution,
     /// `keep` the workdir, or `delete` it.
@@ -103,6 +116,50 @@ struct CloseInput {
     /// Sent again after a refusal that said closing would lose unfinished work.
     #[serde(default)]
     confirm: bool,
+}
+
+/// `diff`'s and `interrupt`'s input.
+#[derive(Deserialize, JsonSchema)]
+struct RunInput {
+    /// A patch's name or a unique prefix of its id.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    patch: Option<String>,
+    /// A run of the current phase, like `p1/prep#1`; all of it otherwise.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    run: Option<String>,
+}
+
+/// `recording`'s input.
+#[derive(Deserialize, JsonSchema)]
+struct RecordingInput {
+    /// A patch's name or a unique prefix of its id.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    patch: Option<String>,
+    /// The run whose terminal to read, like `p1/prep#1`.
+    run: String,
+}
+
+/// `follow_up`'s input.
+#[derive(Deserialize, JsonSchema)]
+struct FollowUpInput {
+    /// A patch's name or a unique prefix of its id.
+    #[serde(default)]
+    #[schemars(with = "String")]
+    patch: Option<String>,
+    /// A workflow's id in the repo's `.patchbay/workflows/`; a session otherwise.
+    workflow: Option<String>,
+    /// The next phase's first message.
+    text: String,
+}
+
+/// `title`'s input.
+#[derive(Deserialize, JsonSchema)]
+struct TitleInput {
+    /// The patch's title: 3 to 6 words.
+    title: String,
 }
 
 /// What a tool answers: the daemon's JSON, and a line or more of text.
@@ -118,21 +175,54 @@ pub(crate) fn run() -> Result<(), String> {
         .build()
         .map_err(|error| error.to_string())?;
     runtime.block_on(async {
-        let service = Tools
-            .serve(rmcp::transport::stdio())
-            .await
-            .map_err(|error| error.to_string())?;
+        let service = Tools {
+            conductor: Conductor::here(),
+        }
+        .serve(rmcp::transport::stdio())
+        .await
+        .map_err(|error| error.to_string())?;
         service.waiting().await.map_err(|error| error.to_string())?;
         Ok(())
     })
 }
 
-struct Tools;
+struct Tools {
+    /// Set when a patch's Conductor runs this server.
+    conductor: Option<Conductor>,
+}
+
+/// The Conductor this server runs in (D53), from its environment.
+#[derive(Clone)]
+struct Conductor {
+    patch: String,
+    token: String,
+    socket: PathBuf,
+}
+
+impl Conductor {
+    /// None outside a Conductor. A run's environment is a run's, whatever
+    /// else it inherited.
+    fn here() -> Option<Self> {
+        if set("PATCHBAY_RUN").is_some() {
+            return None;
+        }
+        Some(Self {
+            patch: set("PATCHBAY_CONDUCTOR")?,
+            token: set("PATCHBAY_TOKEN")?,
+            socket: PathBuf::from(set("PATCHBAY_SOCKET")?),
+        })
+    }
+}
+
+/// The environment variable `name`, if it says anything.
+fn set(name: &str) -> Option<String> {
+    std::env::var(name).ok().filter(|value| !value.is_empty())
+}
 
 impl ServerHandler for Tools {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Patchbay's patches and ask queue: read them, start patches, answer asks, pause, resume, close and reopen.")
+            .with_instructions("Patchbay's patches and ask queue: read them, start patches, answer asks, continue, follow up, interrupt, pause, resume, close and reopen.")
     }
 
     async fn list_tools(
@@ -140,7 +230,9 @@ impl ServerHandler for Tools {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(tool_list()))
+        Ok(ListToolsResult::with_all_items(tool_list(
+            self.conductor.is_some(),
+        )))
     }
 
     async fn call_tool(
@@ -151,9 +243,10 @@ impl ServerHandler for Tools {
         let name = request.name.to_string();
         let arguments = request.arguments.unwrap_or_default();
         // pb-client blocks, and a connection per call survives a daemon restart.
+        let conductor = self.conductor.clone();
         let done = tokio::task::spawn_blocking(move || {
-            let mut client = Client::connect("patchbay-mcp").map_err(|e| e.to_string())?;
-            call(&mut client, &name, arguments)
+            let mut client = connect(conductor.as_ref())?;
+            call(&mut client, &name, arguments, conductor.as_ref())
         })
         .await
         .map_err(|error| ErrorData::internal_error(error.to_string(), None))?;
@@ -175,8 +268,10 @@ impl ServerHandler for Tools {
     }
 }
 
-fn tool_list() -> Vec<Tool> {
-    vec![
+/// The tools, `title` only for a Conductor. Elsewhere a tool that takes a
+/// patch must be told which.
+fn tool_list(conductor: bool) -> Vec<Tool> {
+    let mut tools = vec![
         Tool::new(
             "patches",
             "The patches and their status; closed ones only with `all`.",
@@ -224,37 +319,164 @@ fn tool_list() -> Vec<Tool> {
             "Reopens a patch.",
             schema_for_type::<PatchInput>(),
         ),
-    ]
+        Tool::new(
+            "diff",
+            "The changes of a patch's current phase, or of one of its runs.",
+            schema_for_type::<RunInput>(),
+        ),
+        Tool::new(
+            "recording",
+            "The end of a run's terminal, as plain text.",
+            schema_for_type::<RecordingInput>(),
+        ),
+        Tool::new(
+            "interrupt",
+            "Interrupts a patch's live run.",
+            schema_for_type::<RunInput>(),
+        ),
+        Tool::new(
+            "follow_up",
+            "Starts a patch's next phase.",
+            schema_for_type::<FollowUpInput>(),
+        ),
+    ];
+    if conductor {
+        tools.push(Tool::new(
+            "title",
+            "Titles your patch in 3 to 6 words.",
+            schema_for_type::<TitleInput>(),
+        ));
+    } else {
+        tools.iter_mut().for_each(require_patch);
+    }
+    tools
+}
+
+/// Adds `patch`, if the tool takes one, to what its input requires.
+fn require_patch(tool: &mut Tool) {
+    let mut schema = (*tool.input_schema).clone();
+    if schema
+        .get("properties")
+        .and_then(|properties| properties.get("patch"))
+        .is_none()
+    {
+        return;
+    }
+    let required = schema.entry("required").or_insert_with(|| json!([]));
+    if let Some(required) = required.as_array_mut() {
+        required.push(json!("patch"));
+    }
+    tool.input_schema = schema.into();
+}
+
+/// A connection to the daemon; a Conductor's says whose it is.
+fn connect(conductor: Option<&Conductor>) -> Result<Client, String> {
+    match conductor {
+        Some(own) => Client::connect_to_as_worker(&own.socket, "patchbay-mcp", &own.token),
+        None => Client::connect("patchbay-mcp"),
+    }
+    .map_err(|error| error.to_string())
 }
 
 /// Runs the tool `name` against the daemon; the message says why it can't.
-fn call(client: &mut Client, name: &str, arguments: Map<String, Value>) -> Result<Answer, String> {
-    if ACTIONS.contains(&name) && inside_a_run() {
+fn call(
+    client: &mut Client,
+    name: &str,
+    arguments: Map<String, Value>,
+    conductor: Option<&Conductor>,
+) -> Result<Answer, String> {
+    if ACTIONS.contains(&name) && conductor.is_none() && inside_a_run() {
         return Err(format!(
             "`{name}` is refused: an agent in a patch can't act as the owner"
         ));
     }
     let arguments = Value::Object(arguments);
+    // A Conductor that names no patch means its own.
+    let own = conductor.map(|conductor| conductor.patch.as_str());
+    let patch_id = |client: &mut Client, word: Option<String>| {
+        let word = word
+            .as_deref()
+            .or(own)
+            .ok_or("bad arguments: missing field `patch`")?;
+        patch_named(client, word)
+    };
     match name {
         "patches" => patches(client, read(arguments)?),
-        "patch" => patch(client, read(arguments)?),
+        "patch" => {
+            let input: PatchInput = read(arguments)?;
+            let id = patch_id(client, input.patch)?;
+            patch(client, id)
+        }
         "asks" => asks(client),
-        "handoff" => handoff(client, read(arguments)?),
+        "handoff" => {
+            let input: HandoffInput = read(arguments)?;
+            let id = patch_id(client, input.patch)?;
+            handoff(client, id, &input.run)
+        }
         "start" => start(client, read(arguments)?),
-        "continue" => continue_patch(client, read(arguments)?),
+        "continue" => {
+            let input: ContinueInput = read(arguments)?;
+            let id = patch_id(client, input.patch)?;
+            continue_patch(client, id, input.text)
+        }
         "answer" => answer(client, read(arguments)?),
-        "pause" => patch_action(client, &read::<PatchInput>(arguments)?.patch, |patch| {
-            Method::PatchPause { patch }
-        }),
-        "resume" => patch_action(client, &read::<PatchInput>(arguments)?.patch, |patch| {
-            Method::PatchResume { patch }
-        }),
-        "reopen" => patch_action(client, &read::<PatchInput>(arguments)?.patch, |patch| {
-            Method::PatchReopen { patch }
-        }),
-        "close" => close(client, read(arguments)?),
+        "pause" | "resume" | "reopen" => {
+            let input: PatchInput = read(arguments)?;
+            let patch = patch_id(client, input.patch)?;
+            let method = match name {
+                "pause" => Method::PatchPause { patch },
+                "resume" => Method::PatchResume { patch },
+                _ => Method::PatchReopen { patch },
+            };
+            patch_action(client, patch, method)
+        }
+        "close" => {
+            let input: CloseInput = read(arguments)?;
+            let patch = patch_id(client, input.patch)?;
+            let method = Method::PatchClose(PatchClose {
+                patch,
+                resolution: input.resolution,
+                cleanup: input.cleanup,
+                confirm: input.confirm,
+            });
+            patch_action(client, patch, method)
+        }
+        "diff" => {
+            let input: RunInput = read(arguments)?;
+            let patch = patch_id(client, input.patch)?;
+            diff(client, patch, run_key(input.run)?)
+        }
+        "recording" => {
+            let input: RecordingInput = read(arguments)?;
+            let patch = patch_id(client, input.patch)?;
+            recording(client, patch, &input.run)
+        }
+        "interrupt" => {
+            let input: RunInput = read(arguments)?;
+            let patch = patch_id(client, input.patch)?;
+            interrupt(client, patch, run_key(input.run)?)
+        }
+        "follow_up" => {
+            let input: FollowUpInput = read(arguments)?;
+            let patch = patch_id(client, input.patch)?;
+            follow_up(client, patch, input.workflow, input.text)
+        }
+        "title" => {
+            let input: TitleInput = read(arguments)?;
+            let Some(own) = own else {
+                return Err(
+                    "`title` is a Conductor's tool: rename with `patchbay rename`".to_string(),
+                );
+            };
+            let patch = patch_named(client, own)?;
+            let method = Method::PatchRename(PatchRename {
+                patch,
+                title: input.title,
+            });
+            patch_action(client, patch, method)
+        }
         other => Err(format!(
-            "no tool `{other}`; tools: patches, patch, asks, handoff, start, continue, answer, pause, resume, close, reopen"
+            "no tool `{other}`; tools: patches, patch, asks, handoff, start, continue, answer, pause, resume, close, reopen, diff, recording, interrupt, follow_up"
         )),
     }
 }
@@ -280,8 +502,7 @@ fn patches(client: &mut Client, input: PatchesInput) -> Result<Answer, String> {
     })
 }
 
-fn patch(client: &mut Client, input: PatchInput) -> Result<Answer, String> {
-    let id = patch_named(client, &input.patch)?;
+fn patch(client: &mut Client, id: PatchId) -> Result<Answer, String> {
     let view: PatchView = client
         .call(Method::PatchGet { patch: id })
         .map_err(|e| e.to_string())?;
@@ -321,12 +542,13 @@ fn asks(client: &mut Client) -> Result<Answer, String> {
     })
 }
 
-fn handoff(client: &mut Client, input: HandoffInput) -> Result<Answer, String> {
-    let patch = patch_named(client, &input.patch)?;
-    let run = input
-        .run
-        .parse::<RunKey>()
-        .map_err(|error| error.to_string())?;
+fn run_key(run: Option<String>) -> Result<Option<RunKey>, String> {
+    run.map(|run| run.parse::<RunKey>().map_err(|error| error.to_string()))
+        .transpose()
+}
+
+fn handoff(client: &mut Client, patch: PatchId, run: &str) -> Result<Answer, String> {
+    let run = run.parse::<RunKey>().map_err(|error| error.to_string())?;
     let handoff: Handoff = client
         .call(Method::PatchHandoff { patch, run })
         .map_err(|e| e.to_string())?;
@@ -337,23 +559,32 @@ fn handoff(client: &mut Client, input: HandoffInput) -> Result<Answer, String> {
 }
 
 /// The id of the patch `word` names, as `patchbay answer` reads it.
-fn patch_named(client: &mut Client, word: &str) -> Result<pb_proto::PatchId, String> {
+fn patch_named(client: &mut Client, word: &str) -> Result<PatchId, String> {
     let list: PatchList = client.call(Method::PatchList).map_err(|e| e.to_string())?;
     naming::patch(&list.patches, word)
         .map(|patch| patch.id)
         .map_err(|not_one| not_one.0)
 }
 
-const ACTIONS: [&str; 7] = [
-    "start", "continue", "answer", "pause", "resume", "close", "reopen",
+const ACTIONS: [&str; 10] = [
+    "start",
+    "continue",
+    "answer",
+    "pause",
+    "resume",
+    "close",
+    "reopen",
+    "interrupt",
+    "follow_up",
+    "title",
 ];
 
 /// Whether an agent in a patch runs this server. Every run's env holds its
 /// run key; until scopes (#301) a token too is only a sign that it is no operator.
-fn inside_a_run() -> bool {
+pub(crate) fn inside_a_run() -> bool {
     ["PATCHBAY_RUN", "PATCHBAY_TOKEN"]
         .iter()
-        .any(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty()))
+        .any(|name| set(name).is_some())
 }
 
 fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
@@ -387,15 +618,9 @@ fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
     })
 }
 
-fn continue_patch(client: &mut Client, input: ContinueInput) -> Result<Answer, String> {
-    let patch = patch_named(client, &input.patch)?;
-    let summary: PatchSummary = client
-        .call(Method::PatchContinue(PatchContinue {
-            patch,
-            text: input.text,
-        }))
-        .map_err(|error| refusal(error, patch))?;
-    summary_answer(&summary)
+fn continue_patch(client: &mut Client, patch: PatchId, text: String) -> Result<Answer, String> {
+    let method = Method::PatchContinue(PatchContinue { patch, text });
+    patch_action(client, patch, method)
 }
 
 fn answer(client: &mut Client, input: AnswerInput) -> Result<Answer, String> {
@@ -420,30 +645,107 @@ fn answer(client: &mut Client, input: AnswerInput) -> Result<Answer, String> {
     })
 }
 
-fn close(client: &mut Client, input: CloseInput) -> Result<Answer, String> {
-    let patch = patch_named(client, &input.patch)?;
-    let summary: PatchSummary = client
-        .call(Method::PatchClose(PatchClose {
-            patch,
-            resolution: input.resolution,
-            cleanup: input.cleanup,
-            confirm: input.confirm,
-        }))
-        .map_err(|error| refusal(error, patch))?;
+/// A call on `patch` that answers with its row.
+fn patch_action(client: &mut Client, patch: PatchId, method: Method) -> Result<Answer, String> {
+    let summary: PatchSummary = client.call(method).map_err(|error| refusal(error, patch))?;
     summary_answer(&summary)
 }
 
-/// Pauses, resumes or reopens the patch `word` names.
-fn patch_action(
+fn follow_up(
     client: &mut Client,
-    word: &str,
-    method: impl FnOnce(pb_proto::PatchId) -> Method,
+    patch: PatchId,
+    named: Option<String>,
+    text: String,
 ) -> Result<Answer, String> {
-    let patch = patch_named(client, word)?;
-    let summary: PatchSummary = client
-        .call(method(patch))
+    let workflow = match named {
+        Some(named) => {
+            let list: PatchList = client.call(Method::PatchList).map_err(|e| e.to_string())?;
+            let repo = list
+                .patches
+                .iter()
+                .find(|row| row.id == patch)
+                .map_or_else(PathBuf::default, |row| PathBuf::from(&row.repo));
+            Some(workflow::source(&named, &repo)?)
+        }
+        None => None,
+    };
+    let method = Method::PatchFollowUp(PatchFollowUp {
+        patch,
+        workflow,
+        text,
+    });
+    patch_action(client, patch, method)
+}
+
+fn interrupt(client: &mut Client, patch: PatchId, run: Option<RunKey>) -> Result<Answer, String> {
+    client
+        .call::<Empty>(Method::PatchInterrupt(PatchInterrupt::new(patch, run)))
         .map_err(|error| refusal(error, patch))?;
-    summary_answer(&summary)
+    Ok(Answer {
+        text: format!("interrupted {patch}"),
+        json: json_of(&Empty {})?,
+    })
+}
+
+fn diff(client: &mut Client, patch: PatchId, run: Option<RunKey>) -> Result<Answer, String> {
+    let diff: DiffView = client
+        .call(Method::PatchDiff(PatchDiff::new(patch, run)))
+        .map_err(|e| e.to_string())?;
+    let text = match &diff {
+        diff if !diff.recorded => "no diff is recorded".to_string(),
+        diff if diff.files.is_empty() => "no changes".to_string(),
+        diff => diff.unified.clone(),
+    };
+    Ok(Answer {
+        text,
+        json: json_of(&diff)?,
+    })
+}
+
+fn recording(client: &mut Client, patch: PatchId, run: &str) -> Result<Answer, String> {
+    let run = run.parse::<RunKey>().map_err(|error| error.to_string())?;
+    let view: PatchView = client
+        .call(Method::PatchGet { patch })
+        .map_err(|e| e.to_string())?;
+    let terminal = view
+        .steps
+        .iter()
+        .flat_map(|step| &step.runs)
+        .find(|found| found.key == run)
+        .and_then(|found| found.terminal)
+        .ok_or_else(|| format!("run {run} has no terminal"))?;
+    let (text, cut) = recording::plain_tail(&recorded(client, terminal)?);
+    Ok(Answer {
+        json: json!({"text": text, "cut": cut}),
+        text,
+    })
+}
+
+/// What `terminal` has recorded so far: its frames from the first, until it
+/// ends, goes on live or says nothing for a moment.
+fn recorded(client: &mut Client, terminal: TerminalId) -> Result<Vec<u8>, String> {
+    const QUIET: Duration = Duration::from_millis(300);
+    client
+        .subscribe(vec![Topic::Terminal(terminal)])
+        .map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    while let Some(event) = client.next_event(QUIET).map_err(|e| e.to_string())? {
+        let EventBody::Terminal(frame) = event.body else {
+            continue;
+        };
+        if frame.live {
+            break;
+        }
+        bytes.extend(BASE64.decode(&frame.bytes_b64).unwrap_or_default());
+        // Escapes take room too: keep well more than what is shown.
+        if bytes.len() > 32 * recording::KEPT {
+            bytes.drain(..bytes.len() - 16 * recording::KEPT);
+        }
+        if matches!(frame.kind, Some(FrameKind::Exit { .. })) {
+            break;
+        }
+    }
+    Ok(bytes)
 }
 
 fn summary_answer(summary: &PatchSummary) -> Result<Answer, String> {

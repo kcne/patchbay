@@ -5317,6 +5317,7 @@ dependencies = [
 name = "pb-cli"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "clap",
  "pb-client",
  "pb-harness",
