@@ -1409,4 +1409,74 @@ mod tests {
         assert_eq!(sent, [noted(on.expect("an ask"), "not")]);
         assert_eq!(selected(&rig, cx), Some(second));
     }
+
+    #[gpui::test]
+    #[ignore = "qa: a delete sent from the rail stays armed there after it is declined in the queue"]
+    fn a_delete_sent_from_the_rail_and_declined_in_the_layer_is_not_armed(cx: &mut TestAppContext) {
+        let asks = vec![ask(1, 1, "next"), ask(2, 2, "permission")];
+        let (rig, cx) = two_patches(cx, asks.clone());
+        cx.simulate_keystrokes("c 3 enter cmd-k");
+        cx.run_until_parked();
+        assert_eq!(rig.answers.try_iter().count(), 1, "the delete went out");
+        refuse(&rig, asks[0].id, true, cx);
+        assert_eq!(
+            selected(&rig, cx),
+            Some(asks[0].id),
+            "the queue asks how to close"
+        );
+        cx.simulate_keystrokes("escape escape");
+        cx.run_until_parked();
+        assert!(!is_open(&rig, cx));
+
+        cx.simulate_keystrokes("enter");
+
+        let confirmed = rig.answers.try_iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 0);
+    }
+
+    #[gpui::test]
+    fn a_waiting_delete_closed_elsewhere_leaves_the_next_one_its_question(cx: &mut TestAppContext) {
+        let asks = vec![
+            ask(1, 1, "next"),
+            ask(2, 2, "permission"),
+            ask(3, 2, "next"),
+        ];
+        let (rig, cx) = two_patches(cx, asks.clone());
+        cx.simulate_keystrokes("c 3 enter tab n o");
+        assert_eq!(rig.answers.try_iter().count(), 1);
+        refuse(&rig, asks[0].id, true, cx);
+        let _ = rig.tell.send(Heard::Asks(asks[1..].to_vec()));
+        cx.executor().advance_clock(Duration::from_millis(200));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert_eq!(shown(&rig, cx), Some(asks[2].id));
+        cx.simulate_keystrokes("escape c 3 enter");
+        cx.run_until_parked();
+        assert_eq!(rig.answers.try_iter().count(), 2, "the note and a delete");
+
+        refuse(&rig, asks[2].id, true, cx);
+        cx.simulate_keystrokes("enter");
+
+        let confirmed = rig.answers.try_iter().filter(|sent| sent.confirm).count();
+        assert_eq!(confirmed, 1, "the rail that sent it asks to confirm");
+    }
+
+    #[gpui::test]
+    fn enter_held_through_a_refused_delete_does_not_confirm_it(cx: &mut TestAppContext) {
+        for keys in ["c 3 enter", "cmd-k c 3 enter"] {
+            let next = ask(1, 1, "next");
+            let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![next.clone()]);
+            cx.simulate_keystrokes(keys);
+            assert_eq!(rig.answers.try_iter().count(), 1, "the delete went out");
+            refuse(&rig, next.id, true, cx);
+
+            hold_enter(cx);
+            assert_eq!(rig.answers.try_iter().count(), 0, "{keys}");
+
+            cx.simulate_keystrokes("enter");
+            let confirmed = rig.answers.try_iter().filter(|sent| sent.confirm).count();
+            assert_eq!(confirmed, 1, "{keys}: a new press confirms");
+        }
+    }
 }

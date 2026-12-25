@@ -2810,4 +2810,59 @@ mod tests {
         let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
         assert_eq!(copied.as_deref(), Some("add a test"));
     }
+
+    #[gpui::test]
+    fn a_follow_up_refused_twice_is_kept_once(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let next = follow_up_through_the_ask(&shell, &tell, cx, true);
+        say(&tell, refused_answer(&next, "a live run", false), cx);
+        let next = follow_up_through_the_ask(&shell, &tell, cx, false);
+
+        say(&tell, refused_answer(&next, "a live run", false), cx);
+
+        assert_eq!(draft(&shell, cx, 1, 1), "no\nadd a test");
+    }
+
+    #[gpui::test]
+    fn a_follow_up_refused_after_its_ask_closed_is_kept_without_a_rail(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        cx.dispatch_action(crate::menus::ToggleRail);
+        cx.run_until_parked();
+        let next = follow_up_through_the_ask(&shell, &tell, cx, false);
+        say(&tell, Heard::Asks(Vec::new()), cx);
+        say(&tell, refused_answer(&next, "already answered", false), cx);
+
+        cx.dispatch_action(crate::menus::ToggleRail);
+        cx.run_until_parked();
+        focus_rail(&shell, cx, "rail");
+        cx.simulate_keystrokes("cmd-c");
+
+        let copied = cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()));
+        assert_eq!(copied.as_deref(), Some("add a test"));
+    }
+
+    #[gpui::test]
+    fn a_menu_answer_with_the_focus_in_the_second_rails_draft_keeps_its_keys(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        do_in(&shell, cx, |shell, window, cx| {
+            shell.add_widget(Kind::Rail, window, cx);
+        });
+        pick(&shell, cx, 1);
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next]), cx);
+        type_in(&shell, cx, "rail-2");
+        cx.dispatch_action(ContinuePatch);
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "Continue went out");
+
+        say(&tell, Heard::Asks(vec![permission(2, 1)]), cx);
+        cx.simulate_keystrokes("d");
+        cx.run_until_parked();
+
+        let answered: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+        assert_eq!(answered, [permission(2, 1).id]);
+    }
 }
