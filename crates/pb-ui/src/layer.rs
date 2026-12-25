@@ -742,7 +742,7 @@ mod tests {
     use pb_proto::AskAnswer;
 
     use super::*;
-    use crate::rail::tests::{Rig, base, open, rail, shown};
+    use crate::rail::tests::{Rig, base, hold_enter, noted, open, rail, refuse, shown};
     use crate::store::Heard;
     use crate::store::tests::{ask, patch};
 
@@ -1235,5 +1235,93 @@ mod tests {
 
         assert!(is_open(&rig, cx));
         assert!(cx.debug_bounds("layer-empty").is_some(), "No open asks");
+    }
+
+    #[gpui::test]
+    fn a_refused_delete_is_not_confirmed_from_a_note_in_the_layer(cx: &mut TestAppContext) {
+        let asks = vec![ask(1, 1, "permission"), ask(2, 2, "next")];
+        let (rig, cx) = two_patches(cx, asks.clone());
+        cx.simulate_keystrokes("cmd-k c 3 enter tab n o");
+        assert_eq!(rig.answers.try_iter().count(), 1);
+
+        refuse(&rig, asks[1].id, true, cx);
+        assert_eq!(selected(&rig, cx), Some(asks[0].id));
+        cx.simulate_keystrokes("t enter");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+
+        let sent: Vec<_> = rig.answers.try_iter().collect();
+        assert_eq!(sent, [noted(asks[0].id, "not")]);
+        assert_eq!(selected(&rig, cx), Some(asks[1].id));
+        cx.simulate_keystrokes("3 enter");
+        let again: Vec<_> = rig.answers.try_iter().collect();
+        assert_eq!(again.len(), 1, "the keys work on the card");
+        assert!(!again[0].confirm);
+    }
+
+    #[gpui::test]
+    fn a_refusal_in_the_layer_waits_until_the_note_is_sent(cx: &mut TestAppContext) {
+        let asks = vec![ask(1, 1, "permission"), ask(2, 2, "permission")];
+        let (rig, cx) = two_patches(cx, asks.clone());
+        cx.simulate_keystrokes("cmd-k d tab n o");
+        assert_eq!(rig.answers.try_iter().count(), 1);
+
+        refuse(&rig, asks[1].id, false, cx);
+        let layer = layer(&rig, cx);
+        assert_eq!(
+            cx.update(|_, cx| layer.read(cx).said(cx)).as_deref(),
+            Some("Your answer to patch-2 was refused. It comes up after this ask.")
+        );
+        cx.simulate_keystrokes("t enter");
+
+        let sent: Vec<_> = rig.answers.try_iter().collect();
+        assert_eq!(sent, [noted(asks[0].id, "not")]);
+        assert_eq!(selected(&rig, cx), Some(asks[1].id));
+    }
+
+    #[gpui::test]
+    fn a_row_picked_while_a_refusal_waits_keeps_the_card(cx: &mut TestAppContext) {
+        let asks = vec![
+            ask(1, 1, "permission"),
+            ask(2, 1, "permission"),
+            ask(3, 2, "permission"),
+        ];
+        let (rig, cx) = two_patches(cx, asks.clone());
+        cx.simulate_keystrokes("cmd-k d tab n o");
+        let on = selected(&rig, cx);
+        refuse(&rig, asks[2].id, false, cx);
+        let other = asks[..2]
+            .iter()
+            .map(|one| one.id)
+            .find(|id| Some(*id) != on);
+        let layer = layer(&rig, cx);
+
+        layer.update(cx, |layer, cx| layer.select(other.expect("an ask"), cx));
+        cx.run_until_parked();
+
+        assert_eq!(selected(&rig, cx), other);
+    }
+
+    #[gpui::test]
+    fn a_held_enter_answers_one_ask_in_the_layer(cx: &mut TestAppContext) {
+        for keys in ["cmd-k enter", "cmd-k tab n o enter"] {
+            let asks = vec![ask(1, 1, "permission"), ask(2, 2, "permission")];
+            let (rig, cx) = two_patches(cx, asks);
+            cx.simulate_keystrokes(keys);
+            hold_enter(cx);
+            assert_eq!(rig.answers.try_iter().count(), 1, "{keys}");
+        }
+    }
+
+    #[gpui::test]
+    fn tab_in_the_layer_without_a_draft_box_keeps_the_keys(cx: &mut TestAppContext) {
+        let asks = vec![ask(1, 1, "permission"), ask(2, 2, "limit")];
+        let (rig, cx) = two_patches(cx, asks.clone());
+
+        cx.simulate_keystrokes("cmd-k tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down d");
+
+        assert_eq!(rig.answers.try_recv().ok(), Some(deny(asks[0].id)));
     }
 }
