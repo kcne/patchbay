@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::thread;
@@ -297,6 +297,10 @@ impl Fixture {
     fn serve_with(&self, env: &[(&str, &Path)]) -> Daemon {
         let mut command = self.command(&["serve"]);
         command.envs(env.iter().copied());
+        // A killed daemon's child can still hold the old listener, which would
+        // answer in the new daemon's place: only a new file means it is up.
+        let socket = self.home.join("patchbayd.sock");
+        let _ = fs::remove_file(&socket);
         let child = or_panic(
             command
                 .stdin(Stdio::null())
@@ -310,7 +314,6 @@ impl Fixture {
         );
         // Guarded before the wait: a socket that never answers fails the test.
         let daemon = Daemon { child };
-        let socket = self.home.join("patchbayd.sock");
         eventually("the socket answers", || {
             UnixStream::connect(&socket).ok().map(drop)
         });
@@ -2384,6 +2387,23 @@ fn closing_answer_to_a_paused_patch_only_closes_it() {
     assert_eq!(client.listed(&patch).status, PatchStatus::Closed);
     let types = fixture.log_types(&patch);
     assert!(!types.iter().any(|t| t == "PatchResumed"), "{types:?}");
+}
+
+/// A killed daemon's child can hold its listener between fork and exec.
+#[test]
+fn a_restart_is_not_answered_by_the_listener_left_behind() {
+    let fixture = Fixture::new();
+    or_panic(fs::create_dir_all(&fixture.home), "home");
+    let left = or_panic(
+        UnixListener::bind(fixture.home.join("patchbayd.sock")),
+        "bind",
+    );
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    drop(left);
+
+    client.initialize("test");
 }
 
 #[test]
