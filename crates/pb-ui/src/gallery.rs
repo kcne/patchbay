@@ -14,14 +14,15 @@ use pb_theme::{Appearance, SPACE_1, SPACE_2, SPACE_4, SPACE_6, Theme};
 use gpui::prelude::FluentBuilder as _;
 
 use crate::card::Answering;
-use crate::components::{GroupHead, Key, Led, PatchRow, TitleBar, Tone};
+use crate::components::{GroupHead, Key, Led, PatchRow, Tone};
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::{PatchHeader, WorkflowGraph};
 use crate::rail::{AskRail, Form};
 use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
-use crate::store::{Counts, GroupKind, Heard, Link, Refusal, Store};
+use crate::store::{GroupKind, Heard, Link, Refusal, Store};
+use crate::toolbar::Toolbar;
 
 /// The groups of the sidebar, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -139,7 +140,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             states: &["default", "bad-layout"],
             render: dock_specimen,
         },
-        entry(Group::Shell, "title-bar", "Title bar", title_bar_specimen),
+        entry(Group::Shell, "toolbar", "Toolbar", toolbar_specimen),
         entry(Group::Shell, "led", "Led", led_specimen),
         entry(Group::Shell, "key", "Key", key_specimen),
         entry(
@@ -693,6 +694,8 @@ pub(crate) fn pane(
     div()
         .debug_selector(move || format!("gallery-{name}"))
         .flex_1()
+        // What is too long for the pane is cut as it would be in the window.
+        .min_w_0()
         .min_h_full()
         .p(px(SPACE_6))
         .bg(pane_theme.bg_ground)
@@ -1146,27 +1149,42 @@ fn graph_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn title_bar_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+fn toolbar_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
     let theme = s.theme;
+    let repo = "/work/patchbay";
+    let open = |title: &str, branch: &str| {
+        Toolbar::new(Link::Connected)
+            .patch(repo, title, branch)
+            .theme(theme.clone())
+    };
+    let bars = [
+        Toolbar::new(Link::default()).theme(theme.clone()),
+        Toolbar::new(Link::Connected).asks(0).theme(theme.clone()),
+        open(
+            "Open and keep every Conductor",
+            "pb/450-open-and-keep-every",
+        ),
+        open("The window toolbar", "pb/458-window-toolbar").asks(2),
+        open("A scratch folder", "").asks(0),
+        open("The window toolbar", "pb/458-window-toolbar").copied(true),
+        open(
+            "A title so long that it can't fit beside its branch and the Asks button, \
+             so it is cut with an ellipsis while they stay whole",
+            "pb/458-window-toolbar",
+        )
+        .asks(12),
+        Toolbar::new(Link::Reconnecting {
+            why: "the daemon closed the connection".into(),
+        })
+        .patch(repo, "The window toolbar", "pb/458-window-toolbar")
+        .asks(1)
+        .theme(theme.clone()),
+    ];
     div()
         .flex()
         .flex_col()
         .gap(px(SPACE_2))
-        .child(TitleBar::new(counts(0, 0), None, Link::default()).theme(theme.clone()))
-        .child(
-            TitleBar::new(counts(2, 3), Some("patchbay".into()), Link::Connected)
-                .theme(theme.clone()),
-        )
-        .child(
-            TitleBar::new(
-                counts(2, 3),
-                Some("patchbay".into()),
-                Link::Reconnecting {
-                    why: "the daemon closed the connection".into(),
-                },
-            )
-            .theme(theme.clone()),
-        )
+        .children(bars.map(|bar| div().h(px(pb_theme::SIZE_TITLE_BAR)).child(bar)))
         .into_any_element()
 }
 
@@ -1402,10 +1420,6 @@ fn stuck_row(theme: &Theme) -> PatchRow {
         error: "carry loop ended".into(),
     });
     PatchRow::new(&patch, GroupKind::Stuck).theme(theme.clone())
-}
-
-fn counts(needs_you: usize, running: usize) -> Counts {
-    Counts { needs_you, running }
 }
 
 /// A made-up patch for the gallery, never one from the daemon.

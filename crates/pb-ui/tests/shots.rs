@@ -135,7 +135,7 @@ fn an_unknown_entry_names_the_known_ones() {
     let stderr = String::from_utf8_lossy(&run.stderr);
     assert!(stderr.contains("no-such-entry"), "{stderr}");
     assert!(
-        stderr.contains("title-bar") && stderr.contains("session-pane"),
+        stderr.contains("toolbar") && stderr.contains("session-pane"),
         "{stderr}"
     );
     // Nothing is drawn when any name is wrong.

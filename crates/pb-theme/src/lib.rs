@@ -139,7 +139,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_title_bar_leaves_room_for_the_window_buttons() {
+    fn the_toolbar_leaves_room_for_the_window_buttons() {
         // macOS draws three 12px buttons, 8px apart, from 20px in: about 72px.
         const { assert!(SIZE_TRAFFIC_LIGHTS >= 72.0) };
         const { assert!(SIZE_TRAFFIC_LIGHTS < SIZE_PATCH_LIST) };

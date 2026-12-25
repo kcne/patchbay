@@ -1,5 +1,5 @@
 //! The few icons gpui-component draws that the app needs: a panel's ⋯, a menu's
-//! check and submenu arrow. Without them the buttons are there but blank.
+//! check and submenu arrow; and the toolbar's branch. Without them the buttons are there but blank.
 
 use std::borrow::Cow;
 
@@ -18,7 +18,14 @@ macro_rules! svg {
     };
 }
 
-const ICONS: [(&str, &str); 3] = [
+const ICONS: [(&str, &str); 4] = [
+    (
+        "icons/branch.svg",
+        svg!(
+            "M8.5 6a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM8.5 18a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 \
+             5 0zM20.5 7a2.5 2.5 0 1 1-5 0 2.5 2.5 0 0 1 5 0zM6 8.5v7M18 9.5c0 5-6 3.5-11 6"
+        ),
+    ),
     ("icons/ellipsis.svg", svg!("M5 12h.01M12 12h.01M19 12h.01")),
     ("icons/check.svg", svg!("M20 6 9 17l-5-5")),
     ("icons/chevron-right.svg", svg!("m9 18 6-6-6-6")),

@@ -8,7 +8,7 @@ use pb_proto::PatchSummary;
 use pb_theme::{SIZE_GROUP_HEAD, SIZE_LED, SIZE_ROW, SPACE_2, SPACE_3, Theme};
 
 use crate::skin::{tokens, typeset};
-use crate::store::{Counts, GroupKind, Link, identity_mark};
+use crate::store::{GroupKind, identity_mark};
 
 /// The colour a state shows in; amber is "needs you now" and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -315,24 +315,6 @@ impl RenderOnce for PatchRow {
     }
 }
 
-/// A title-bar count's mark and word, as the issue spells them.
-fn count_label(tone: Tone) -> (&'static str, &'static str) {
-    match tone {
-        Tone::NeedsYou => ("◆", "needs you"),
-        _ => ("●", "running"),
-    }
-}
-
-/// What the title bar says about the link; nothing while connected.
-fn link_text(link: &Link) -> Option<String> {
-    match link {
-        Link::Connecting { why: None } => Some("connecting…".to_string()),
-        Link::Connecting { why: Some(why) } => Some(format!("can't reach the daemon: {why}")),
-        Link::Reconnecting { why } => Some(format!("reconnecting… {why}")),
-        Link::Connected => None,
-    }
-}
-
 /// A washed or picked row names its patch in `text-1`, the rest in `text-2`.
 fn name_color(theme: &Theme, kind: GroupKind, picked: bool) -> gpui::Hsla {
     let washed = matches!(kind, GroupKind::NeedsYou | GroupKind::Stuck);
@@ -343,116 +325,9 @@ fn name_color(theme: &Theme, kind: GroupKind, picked: bool) -> gpui::Hsla {
     }
 }
 
-/// The title bar: repo, the two counts, and the link's state.
-#[derive(IntoElement)]
-pub struct TitleBar {
-    counts: Counts,
-    repo: Option<String>,
-    link: Link,
-    theme: Option<Theme>,
-}
-
-impl TitleBar {
-    pub fn new(counts: Counts, repo: Option<String>, link: Link) -> Self {
-        Self {
-            counts,
-            repo,
-            link,
-            theme: None,
-        }
-    }
-
-    pub fn theme(mut self, theme: Theme) -> Self {
-        self.theme = Some(theme);
-        self
-    }
-}
-
-impl RenderOnce for TitleBar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = self.theme.unwrap_or_else(|| tokens(cx));
-        let count = |tone, n: usize| {
-            let (mark, word) = count_label(tone);
-            div()
-                .flex()
-                .items_center()
-                .gap(px(pb_theme::SPACE_1))
-                .child(
-                    typeset(div(), pb_theme::SMALL)
-                        .text_color(tone_color(&theme, tone))
-                        .child(mark),
-                )
-                .child(
-                    typeset(div(), pb_theme::MONO)
-                        .text_color(theme.text_1)
-                        .child(n.to_string()),
-                )
-                .child(
-                    typeset(div(), pb_theme::SMALL)
-                        .text_color(theme.text_2)
-                        .child(word.to_string()),
-                )
-        };
-        let link_color = match self.link {
-            Link::Connecting { why: None } => theme.text_3,
-            _ => theme.failed,
-        };
-        let link = link_text(&self.link).map(|text| (text, link_color));
-        typeset(div(), pb_theme::BODY_STRONG)
-            .size_full()
-            .flex()
-            .items_center()
-            .gap(px(pb_theme::SPACE_4))
-            // Room for the traffic lights over the transparent title bar.
-            .pl(px(pb_theme::SIZE_TRAFFIC_LIGHTS))
-            .pr(px(SPACE_3))
-            .text_color(theme.text_1)
-            .child(self.repo.unwrap_or_default())
-            .child(count(Tone::NeedsYou, self.counts.needs_you))
-            .child(count(Tone::Running, self.counts.running))
-            .when_some(link, |bar, (text, color)| {
-                bar.child(
-                    typeset(div(), pb_theme::SMALL)
-                        .ml_auto()
-                        .text_color(color)
-                        .child(text),
-                )
-            })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_title_bar_reads_needs_you_with_its_mark() {
-        assert_eq!(count_label(Tone::NeedsYou), ("◆", "needs you"));
-        assert_eq!(count_label(Tone::Running), ("●", "running"));
-    }
-
-    #[test]
-    fn before_the_first_connect_the_title_bar_says_why() {
-        assert_eq!(link_text(&Link::Connected), None);
-        assert_eq!(
-            link_text(&Link::Connecting { why: None }).as_deref(),
-            Some("connecting…")
-        );
-        assert_eq!(
-            link_text(&Link::Connecting {
-                why: Some("no daemon socket".into())
-            })
-            .as_deref(),
-            Some("can't reach the daemon: no daemon socket")
-        );
-        assert_eq!(
-            link_text(&Link::Reconnecting {
-                why: "hung up".into()
-            })
-            .as_deref(),
-            Some("reconnecting… hung up")
-        );
-    }
 
     #[test]
     fn a_washed_or_picked_row_names_its_patch_in_text_1() {
