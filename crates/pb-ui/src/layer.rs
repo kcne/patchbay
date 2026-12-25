@@ -209,6 +209,11 @@ impl AskLayer {
             answering.hold("layer", kept);
             store.update(cx, |store, _| answering.intake(store, &open));
         });
+        // The person backed out of "Delete anyway" elsewhere.
+        if let Some(at) = self.at {
+            let answering = self.answering.read(cx);
+            self.form = answering.allowed("layer", at, self.form.clone());
+        }
         if self.gone.is_some() {
             cx.notify();
             return;
@@ -331,11 +336,25 @@ impl AskLayer {
         }
         let queue = self.queue(cx);
         if queue.iter().any(|open| open.id == ask) {
+            if self.at != Some(ask) {
+                self.turned_away(cx);
+            }
             self.returns.picked(ask);
             self.move_to(Some(ask));
             self.land(&queue);
             self.sync(cx);
         }
+    }
+
+    /// The person did something on the ask the card is on: see
+    /// `Answering::turned_away`.
+    pub(crate) fn turned_away(&self, cx: &mut Context<'_, Self>) {
+        let Some(ask) = self.at else { return };
+        self.answering.update(cx, |answering, cx| {
+            if answering.turned_away("layer", ask) {
+                cx.notify();
+            }
+        });
     }
 
     /// The hint or the daemon's refusal the card shows under the text.
@@ -432,6 +451,7 @@ impl CardHost for AskLayer {
             }
             return;
         };
+        self.turned_away(cx);
         let draft = self.answering.read(cx).draft(ask.id);
         match pressed(&ask, &self.form, press, &draft) {
             // Asked about on the review page: the agent is still changing the work.
@@ -511,6 +531,9 @@ impl CardHost for AskLayer {
             Step::Up => at.saturating_sub(1),
         };
         let left = self.at != Some(queue[to].id);
+        if left {
+            self.turned_away(cx);
+        }
         self.move_to(Some(queue[to].id));
         self.land(&queue);
         if left && self.returns.leave() {

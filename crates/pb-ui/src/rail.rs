@@ -523,6 +523,7 @@ impl AskRail {
                 cx.notify();
             }
         });
+        self.step_back(cx);
         let gone = self.gone.as_ref().map(|gone| gone.ask.id);
         if gone.is_some() {
             cx.notify();
@@ -577,6 +578,25 @@ impl AskRail {
         }
         self.land(&queue);
         cx.notify();
+    }
+
+    /// Leaves "Delete anyway" when the person backed out of it elsewhere.
+    fn step_back(&mut self, cx: &App) {
+        if let Some(at) = self.at {
+            let answering = self.answering.read(cx);
+            self.form = answering.allowed(&self.holds, at, self.form.clone());
+        }
+    }
+
+    /// The person did something on the ask the card is on: see
+    /// `Answering::turned_away`.
+    fn turned_away(&self, cx: &mut Context<'_, Self>) {
+        let Some(ask) = self.at else { return };
+        self.answering.update(cx, |answering, cx| {
+            if answering.turned_away(&self.holds, ask) {
+                cx.notify();
+            }
+        });
     }
 
     /// The patch of the ask the card is on left the list, and the filter went
@@ -816,6 +836,9 @@ impl AskRail {
             Step::Up => at.saturating_sub(1),
         };
         let left = self.at != Some(queue[to].id);
+        if left {
+            self.turned_away(cx);
+        }
         self.move_to(Some(queue[to].id), cx);
         self.land(&queue);
         if left && self.returns.leave() {
@@ -876,6 +899,7 @@ impl AskRail {
         let Some(ask) = self.shown.clone() else {
             return;
         };
+        self.turned_away(cx);
         let draft = self.answering.read(cx).draft(ask.id);
         match pressed(&ask, &self.form, press, &draft) {
             // Asked about on the review page: the agent is still changing the work.
