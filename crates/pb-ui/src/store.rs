@@ -676,4 +676,15 @@ pub(crate) mod tests {
 
         assert!(store.page().is_none());
     }
+
+    /// A row with a title, which the app shows from #434, reads as any other.
+    #[test]
+    fn a_patch_with_a_title_is_listed() {
+        let mut row = serde_json::to_value(patch(1, "running")).expect("a row");
+        row["title"] = "Rate limit the API".into();
+
+        let store = stored(vec![serde_json::from_value(row).expect("a titled row")]);
+
+        assert_eq!(store.patches.len(), 1);
+    }
 }
