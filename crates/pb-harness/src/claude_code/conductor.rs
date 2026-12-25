@@ -38,13 +38,17 @@ pub struct ConductorRun<'a> {
     pub patchbay: Option<&'a Path>,
 }
 
+/// The permission rule for every tool of the `patchbay` server.
+const PATCHBAY_TOOLS: &str = "mcp__patchbay";
+
 /// What the Conductor is told it is, on every launch. One launch outlives the
 /// phases, so it says what to do in each kind.
 const ABOUT: &str = "You are this patch's Conductor: the one conversation that owns the \
 patch for its whole life. The person talks to you here. Act on the patch only \
 when the person asks. While a workflow runs this patch, you direct it and leave \
 the files to its steps, each in its own terminal. With no workflow, you do the \
-work yourself.";
+work yourself. Before anything else, title the patch with Patchbay's `title` \
+tool, in 3 to 6 words.";
 
 /// The launch spec of the Conductor: interactive Claude Code in the patch's
 /// workdir, with the hooks of an interactive run. The daemon adds its token.
@@ -66,8 +70,12 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
         "--settings",
         &run.settings.to_string_lossy(),
     ]));
-    if run.patchbay.is_some() {
-        todo!();
+    if let Some(patchbay) = run.patchbay {
+        let servers = json!({"mcpServers": {"patchbay": {
+            "command": patchbay.to_string_lossy(),
+            "args": ["mcp"],
+        }}});
+        args.extend(strings(&["--mcp-config", &servers.to_string()]));
     }
     args.extend(strings(&["--append-system-prompt", ABOUT]));
     if !run.message.trim().is_empty() {
@@ -95,6 +103,10 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
 /// started, and that an API error ended one: that fires no `Stop`.
 pub fn conductor_settings(input: &RunSettings<'_>) -> Value {
     let mut file = super::settings(input);
+    // The person asked for what these do, so no second answer (D47).
+    if let Some(allow) = file["permissions"]["allow"].as_array_mut() {
+        allow.push(json!(PATCHBAY_TOOLS));
+    }
     if let Some(patchbay) = input.patchbay {
         let pb = super::run_settings::shell_quoted(&patchbay.to_string_lossy());
         for (event, name) in [
