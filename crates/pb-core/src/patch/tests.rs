@@ -7052,6 +7052,7 @@ fn new_patch_summary_has_no_current_step() {
             repo: PathBuf::from("/repo"),
             workdir: path(),
             branch: branch(),
+            title: None,
             current: None,
             open_asks: 0,
             status: PatchStatus::Running,
@@ -8928,5 +8929,14 @@ fn terminal_opened_and_closed_round_trip_through_the_log() {
         assert_eq!(json["type"], event_type);
         assert_eq!(json["v"], 1);
         assert_eq!(PatchEvent::from_json(json), Ok(event));
+    }
+}
+
+#[test]
+fn the_conductor_cannot_go_past_a_run_cap() {
+    for action in [rerun(), Some(Action::Continue)] {
+        given::<Patch>(impl_capped())
+            .when(answer_by(None, action, By::Conductor))
+            .then_err(PatchError::CapNeedsPerson(step("impl")));
     }
 }

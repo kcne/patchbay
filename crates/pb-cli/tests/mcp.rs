@@ -51,17 +51,22 @@ impl Fixture {
         // As the patch's Conductor, told apart by its system prompt, it fails
         // the first time, which ends a session run, and stays after that.
         let claude = root.join("failing-claude");
+        // The Conductor notes its token under its patch's id.
         executable(
             &claude,
             &format!(
                 "#!/bin/sh\n\
+                 for a in \"$@\"; do\n\
+                 [ \"$a\" = --append-system-prompt ] && printf '%s' \"$PATCHBAY_TOKEN\" > '{root}/noting' && mv '{root}/noting' '{root}/token-'\"$PATCHBAY_CONDUCTOR\"\n\
+                 done\n\
                  for a in \"$@\"; do\n\
                  [ \"$a\" = --append-system-prompt ] && mkdir '{}' 2>/dev/null && {{ echo '{{\"prompt\":\"x\"}}' | '{}' hook user-prompt-submit; exit 1; }}\n\
                  [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null\n\
                  done\n\
                  exit 1\n",
                 root.join("conductor-failed").display(),
-                env!("CARGO_BIN_EXE_patchbay")
+                env!("CARGO_BIN_EXE_patchbay"),
+                root = root.display(),
             ),
         );
         Self {
@@ -109,7 +114,8 @@ impl Fixture {
             .env_remove("PATCHBAY_SOCKET")
             .env_remove("PATCHBAY_TOKEN")
             // These tests run inside Patchbay patches too.
-            .env_remove("PATCHBAY_RUN");
+            .env_remove("PATCHBAY_RUN")
+            .env_remove("PATCHBAY_CONDUCTOR");
         command
     }
 
@@ -332,8 +338,21 @@ fn mcp_lists_its_tools_with_schemas() {
     assert_eq!(
         names,
         vec![
-            "answer", "asks", "close", "continue", "handoff", "patch", "patches", "pause",
-            "reopen", "resume", "start"
+            "answer",
+            "asks",
+            "close",
+            "continue",
+            "diff",
+            "follow_up",
+            "handoff",
+            "interrupt",
+            "patch",
+            "patches",
+            "pause",
+            "recording",
+            "reopen",
+            "resume",
+            "start"
         ]
     );
     for tool in &tools {
@@ -700,4 +719,210 @@ fn continue_on_a_running_patch_explains_why_not() {
 
     let text = error_text(&result);
     assert!(text.contains("finished"), "{text}");
+}
+
+// Inside a patch's Conductor (#442, D53).
+
+impl Fixture {
+    /// Patch `name`, waiting on its `next` ask.
+    fn waiting(&self, name: &str) -> String {
+        let patch = self.start(name);
+        eventually("its ask opens", || {
+            let mut host = self.host();
+            open_asks_of(&mut host, &patch).into_iter().next().map(drop)
+        });
+        patch
+    }
+
+    /// `patchbay mcp` as `patch`'s Conductor runs it.
+    fn conductor(&self, patch: &str) -> Host {
+        let path = self.root.join(format!("token-{patch}"));
+        let token = eventually("the Conductor noted its token", || {
+            fs::read_to_string(&path).ok()
+        });
+        let socket = self.home.join("patchbayd.sock");
+        self.host_with(&[
+            ("PATCHBAY_CONDUCTOR", patch),
+            ("PATCHBAY_TOKEN", &token),
+            ("PATCHBAY_SOCKET", socket.to_str().unwrap_or_default()),
+        ])
+    }
+}
+
+/// The ids of `patch`'s open asks.
+fn open_asks_of(host: &mut Host, patch: &str) -> Vec<String> {
+    let (list, _) = host.tool("asks", json!({}));
+    list["asks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|ask| ask["patch"] == patch)
+        .filter_map(|ask| ask["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// The listed row of `patch`.
+fn row_of(host: &mut Host, patch: &str) -> Value {
+    let (list, _) = host.tool("patches", json!({}));
+    list["patches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|row| row["id"] == patch)
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn done(result: &Value) {
+    assert_ne!(result["isError"], true, "{result}");
+}
+
+#[test]
+fn mcp_in_a_conductor_serves_the_actions() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+
+    let result = host.tool_result("answer", json!({"ask": ask, "line": "rerun"}));
+
+    done(&result);
+    let log = or_panic(
+        fs::read_to_string(fixture.home.join("patches").join(&patch).join("log.jsonl")),
+        "log.jsonl",
+    );
+    let answered = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["type"] == "Answered")
+        .unwrap_or_default();
+    assert_eq!(answered["by"]["kind"], "conductor", "{answered}");
+    assert_eq!(answered["via"], "mcp", "{answered}");
+}
+
+#[test]
+fn mcp_in_a_run_still_refuses_the_actions() {
+    let fixture = Fixture::new();
+    fixture.waiting("check");
+    let calls = [
+        ("title", json!({"title": "Mine now"})),
+        ("interrupt", json!({"patch": "check"})),
+        ("follow_up", json!({"patch": "check", "text": "more"})),
+    ];
+    // A run inside a Conductor's environment is still a run.
+    let in_a_run: [&[(&str, &str)]; 2] = [
+        &[("PATCHBAY_TOKEN", "a-run-token")],
+        &[
+            ("PATCHBAY_RUN", "01-check"),
+            ("PATCHBAY_CONDUCTOR", "a-patch"),
+            ("PATCHBAY_TOKEN", "a-run-token"),
+        ],
+    ];
+
+    for env in in_a_run {
+        let mut host = fixture.host_with(env);
+        for (name, arguments) in calls.clone() {
+            let result = host.tool_result(name, arguments);
+
+            let text = error_text(&result);
+            assert!(text.contains("agent in a patch"), "{name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_conductors_patch_input_defaults_to_its_own_patch() {
+    let fixture = Fixture::new();
+    fixture.waiting("other");
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+
+    let (view, _) = host.tool("patch", json!({}));
+    let without = fixture.host().tool_result("patch", json!({}));
+
+    assert_eq!(view["summary"]["id"], patch.as_str(), "{view}");
+    let text = error_text(&without);
+    assert!(text.contains("`patch`"), "{text}");
+}
+
+#[test]
+fn the_title_tool_renames_its_own_patch() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+    let listed = host.call("tools/list", json!({}));
+
+    let result = host.tool_result("title", json!({"title": "Check the work step"}));
+    let outside = fixture
+        .host()
+        .tool_result("title", json!({"title": "No patch"}));
+
+    done(&result);
+    let tools = listed["tools"].as_array().cloned().unwrap_or_default();
+    assert!(tools.iter().any(|tool| tool["name"] == "title"), "{listed}");
+    assert_eq!(row_of(&mut host, &patch)["title"], "Check the work step");
+    let text = error_text(&outside);
+    assert!(text.contains("Conductor"), "{text}");
+}
+
+#[test]
+fn the_diff_tool_reads_patch_diff() {
+    let fixture = Fixture::new();
+    let patch = fixture.start_running("check", "echo hello > added.txt");
+    let mut host = fixture.host();
+    eventually("its ask opens", || {
+        open_asks_of(&mut host, &patch).into_iter().next().map(drop)
+    });
+
+    let (phase, text) = host.tool("diff", json!({"patch": "check"}));
+    let (run, _) = host.tool("diff", json!({"patch": "check", "run": "p1/work#1"}));
+
+    for diff in [&phase, &run] {
+        assert_eq!(diff["recorded"], true, "{diff}");
+        assert_eq!(diff["files"][0]["path"], "added.txt", "{diff}");
+    }
+    assert!(text.contains("+hello"), "{text}");
+}
+
+#[test]
+fn the_recording_tool_returns_the_tail_as_plain_text() {
+    let fixture = Fixture::new();
+    // More than the tool returns, the last line in colour.
+    let patch = fixture.start_running(
+        "check",
+        "i=0; while [ $i -lt 600 ]; do echo \"line $i of the run's long output\"; i=$((i+1)); done; printf '\\033[31mred words\\033[0m\\n'",
+    );
+    let mut host = fixture.host();
+    eventually("its ask opens", || {
+        open_asks_of(&mut host, &patch).into_iter().next().map(drop)
+    });
+
+    let (recording, text) = host.tool("recording", json!({"patch": "check", "run": "p1/work#1"}));
+
+    assert_eq!(recording["cut"], true, "{recording}");
+    assert!(text.len() <= 16 * 1024, "{}", text.len());
+    assert!(text.trim_end().ends_with("red words"), "{text}");
+    assert!(!text.contains('\u{1b}') && !text.contains('\r'), "{text:?}");
+    assert!(!text.contains("line 0 of"), "the head is cut");
+}
+
+#[test]
+fn rename_renames_from_the_cli() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+
+    fixture.ok(&["rename", "check", "The person's words"]);
+    let in_a_run = or_panic(
+        fixture
+            .command(&["rename", "check", "Other words"])
+            .env("PATCHBAY_TOKEN", "a-run-token")
+            .output(),
+        "patchbay rename",
+    );
+
+    assert!(!in_a_run.status.success());
+    assert_eq!(
+        row_of(&mut fixture.host(), &patch)["title"],
+        "The person's words"
+    );
 }

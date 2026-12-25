@@ -496,6 +496,7 @@ impl<'a> Conductor<'a> {
             claude: &self.tools.claude,
             settings: &settings,
             socket: Some(&self.tools.hooks.socket),
+            patchbay: None,
         });
         let mut env: Vec<(String, String)> = self
             .tools

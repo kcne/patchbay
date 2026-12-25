@@ -12771,3 +12771,350 @@ fn a_message_of_the_daemons_that_a_hook_refuses_ends_its_run_with_an_ask() {
         ends_refused(&fixture, &mut client, &patch);
     }
 }
+
+// The Conductor's actions and the patch title (#442, D53).
+
+impl Fixture {
+    /// Has every Conductor note its token under its patch's id; call after
+    /// the fake `claude` is written.
+    fn noting_tokens(&self) {
+        let script = or_panic(
+            fs::read_to_string(self.root.join("conductor.sh")),
+            "the Conductor's script",
+        );
+        let calls = self.root.join("calls");
+        self.conductor(&format!(
+            "printf '%s' \"$PATCHBAY_TOKEN\" > {calls}/noting-$m\n\
+             mv {calls}/noting-$m {calls}/token-$PATCHBAY_CONDUCTOR\n\
+             {script}",
+            calls = calls.display()
+        ));
+    }
+
+    /// A connection that is `patch`'s Conductor, as its `patchbay mcp` is.
+    fn as_conductor(&self, patch: &str) -> Client {
+        let path = self.root.join("calls").join(format!("token-{patch}"));
+        let token = eventually("the Conductor noted its token", || {
+            fs::read_to_string(&path).ok()
+        });
+        let mut client = self.connect();
+        let line = client.call(Method::Initialize(InitializeParams {
+            client: "patchbay-mcp".to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            token: Some(token),
+        }));
+        assert!(matches!(line, Line::Response(_)), "initialize: {line:?}");
+        client
+    }
+}
+
+impl Client {
+    fn rename(&mut self, patch: &str, title: &str) -> Result<PatchSummary, RpcError> {
+        self.summary(Method::PatchRename(pb_proto::PatchRename {
+            patch: patch_id(patch),
+            title: title.to_string(),
+        }))
+    }
+
+    fn refusal_of(&mut self, method: Method) -> RpcError {
+        match self.call(method) {
+            Line::Error(error) => error.error,
+            other => panic!("not refused: {other:?}"),
+        }
+    }
+}
+
+/// A patch waiting on its `next` ask, whose Conductor noted its token.
+fn patch_at_its_ask(fixture: &Fixture, client: &mut Client, brief: &str) -> String {
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), brief)),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    patch
+}
+
+/// Who and through what the log's events of `kind` were recorded.
+fn actors(fixture: &Fixture, patch: &str, kind: &str) -> Vec<(String, String)> {
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+    events_named(fixture, patch, kind)
+        .iter()
+        .map(|event| (text(&event["by"]["kind"]), text(&event["via"])))
+        .collect()
+}
+
+fn by_conductor_via_mcp() -> (String, String) {
+    ("conductor".to_string(), "mcp".to_string())
+}
+
+fn waiting_fixture() -> Fixture {
+    let fixture = Fixture::new();
+    fixture.fake("true");
+    fixture.noting_tokens();
+    fixture
+}
+
+#[test]
+fn a_conductor_token_makes_the_connection_its_patchs_conductor() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+
+    let mut conductor = fixture.as_conductor(&patch);
+    let summary = or_panic(conductor.rename(&patch, "Rate limit the API"), "rename");
+
+    assert_eq!(summary.title.as_deref(), Some("Rate limit the API"));
+    let titled = events_named(&fixture, &patch, "PatchTitled");
+    assert_eq!(titled.len(), 1);
+    assert_eq!(titled[0]["by"]["kind"], "conductor", "{titled:?}");
+}
+
+#[test]
+fn the_conductor_answers_an_ask_on_its_own_patch_by_conductor() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let ask = client.ask_of(&patch).id;
+
+    let mut conductor = fixture.as_conductor(&patch);
+    or_panic(
+        conductor.answer(ask, AnswerAction::Rerun { from_start: false }),
+        "ask.answer",
+    );
+
+    assert_eq!(
+        actors(&fixture, &patch, "Answered"),
+        [by_conductor_via_mcp()]
+    );
+}
+
+#[test]
+fn the_conductor_continues_and_follows_up_its_own_patch() {
+    let fixture = Fixture::new();
+    fixture.fake_session("Added the flag.");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = finished_session(&fixture, &mut client);
+    let mut conductor = fixture.as_conductor(&patch);
+
+    or_panic(
+        conductor.continue_with(&patch, "and the docs"),
+        "patch.continue",
+    );
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+    or_panic(
+        conductor.follow_up(&patch, None, "and a test"),
+        "patch.follow_up",
+    );
+    wait_for_runs_done(&fixture, &mut client, &patch, 3);
+
+    assert_eq!(
+        actors(&fixture, &patch, "Answered"),
+        [by_conductor_via_mcp(), by_conductor_via_mcp()]
+    );
+}
+
+#[test]
+fn the_conductor_interrupts_a_run_of_its_own_patch() {
+    let fixture = Fixture::new();
+    fake_until_interrupted(&fixture, "");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let ready = fixture.root.join("calls/ready");
+    eventually("claude waits", || ready.exists().then_some(()));
+
+    let mut conductor = fixture.as_conductor(&patch);
+    or_panic(conductor.interrupt(&patch, None), "patch.interrupt");
+
+    client.ask_of(&patch);
+    let interrupted = events_named(&fixture, &patch, "Interrupted");
+    assert_eq!(interrupted.len(), 1);
+    assert_eq!(interrupted[0]["by"]["kind"], "conductor", "{interrupted:?}");
+}
+
+#[test]
+fn the_conductor_acting_on_another_patch_is_other_patch() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let own = patch_at_its_ask(&fixture, &mut client, "one");
+    let other = patch_at_its_ask(&fixture, &mut client, "two");
+    let ask = client.ask_of(&other).id;
+    let mut conductor = fixture.as_conductor(&own);
+    let patch = patch_id(&other);
+    let events = fixture.log_types(&other);
+
+    let calls = [
+        Method::PatchRename(pb_proto::PatchRename {
+            patch,
+            title: "Not mine".to_string(),
+        }),
+        Method::PatchContinue(pb_proto::PatchContinue {
+            patch,
+            text: "go".to_string(),
+        }),
+        Method::PatchFollowUp(pb_proto::PatchFollowUp {
+            patch,
+            workflow: None,
+            text: "go".to_string(),
+        }),
+        Method::PatchInterrupt(PatchInterrupt::new(patch, None)),
+        Method::AskAnswer(AskAnswer {
+            ask,
+            choice: None,
+            text: None,
+            action: Some(continue_on()),
+            review: None,
+            confirm: false,
+        }),
+    ];
+    for call in calls {
+        let error = conductor.refusal_of(call.clone());
+
+        assert_eq!(error.code, code::OTHER_PATCH, "{call:?}: {error:?}");
+        assert_eq!(
+            error.data,
+            Some(pb_proto::ErrorData::OtherPatch { patch }),
+            "{call:?}"
+        );
+    }
+    assert_eq!(fixture.log_types(&other), events);
+}
+
+#[test]
+fn the_conductor_cannot_close_pause_or_start() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let own = patch_at_its_ask(&fixture, &mut client, "one");
+    let ask = client.ask_of(&own).id;
+    let mut conductor = fixture.as_conductor(&own);
+    let patch = patch_id(&own);
+    let events = fixture.log_types(&own);
+    let close = AnswerAction::Close {
+        resolution: Resolution::Done,
+        cleanup: Cleanup::Keep,
+    };
+
+    let calls = [
+        Method::PatchStart(fixture.start_params(&shell_flow("true"), "another")),
+        Method::PatchPause { patch },
+        Method::PatchResume { patch },
+        Method::PatchReopen { patch },
+        Method::PatchForget { patch },
+        Method::PatchClose(pb_proto::PatchClose {
+            patch,
+            resolution: Resolution::Done,
+            cleanup: Cleanup::Keep,
+            confirm: false,
+        }),
+        Method::AskAnswer(AskAnswer {
+            ask,
+            choice: None,
+            text: None,
+            action: Some(close),
+            review: None,
+            confirm: false,
+        }),
+    ];
+    for call in calls {
+        let error = conductor.refusal_of(call.clone());
+
+        assert_eq!(error.code, code::INVALID_PARAMS, "{call:?}: {error:?}");
+    }
+    assert_eq!(fixture.log_types(&own), events);
+    assert_eq!(fixture.patch_dirs(), 1);
+}
+
+#[test]
+fn the_conductor_reads_any_patch() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let own = patch_at_its_ask(&fixture, &mut client, "one");
+    let other = patch_at_its_ask(&fixture, &mut client, "two");
+    let mut conductor = fixture.as_conductor(&own);
+    let patch = patch_id(&other);
+
+    assert_eq!(conductor.list().len(), 2);
+    assert_eq!(conductor.asks().len(), 2);
+    for call in [
+        Method::PatchGet { patch },
+        Method::PatchDiff(pb_proto::PatchDiff::new(patch, None)),
+    ] {
+        let line = conductor.call(call);
+
+        assert!(matches!(line, Line::Response(_)), "{line:?}");
+    }
+}
+
+#[test]
+fn patch_rename_from_the_app_is_by_person() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let mut app = fixture.connect();
+    app.initialize("patchbay-app");
+
+    or_panic(app.rename(&patch, "The person's words"), "rename");
+    let refused = fixture.as_conductor(&patch).rename(&patch, "Other words");
+
+    assert_eq!(
+        refused.map_err(|error| error.code),
+        Err(code::INVALID_PARAMS)
+    );
+    let titled = events_named(&fixture, &patch, "PatchTitled");
+    assert_eq!(titled.len(), 1);
+    assert_eq!(titled[0]["by"]["kind"], "person", "{titled:?}");
+}
+
+#[test]
+fn the_summary_carries_the_title() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    assert_eq!(client.listed(&patch).title, None);
+
+    or_panic(client.rename(&patch, "  Rate limit the API "), "rename");
+
+    let title = Some("Rate limit the API".to_string());
+    assert_eq!(client.listed(&patch).title, title);
+    assert_eq!(
+        or_panic(client.get(&patch), "patch.get").summary.title,
+        title
+    );
+}
+
+/// The Conductor titles its patch during its first turn, which is a run.
+#[test]
+fn a_rename_is_recorded_while_a_run_is_live() {
+    let fixture = Fixture::new();
+    fake_until_interrupted(&fixture, "");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    let ready = fixture.root.join("calls/ready");
+    eventually("claude waits", || ready.exists().then_some(()));
+
+    let summary = or_panic(client.rename(&patch, "While it runs"), "rename");
+
+    assert_eq!(summary.title.as_deref(), Some("While it runs"));
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
+    assert_eq!(
+        client.listed(&patch).title.as_deref(),
+        Some("While it runs")
+    );
+}

@@ -22,10 +22,10 @@ pub use ids::{
 };
 pub use patch::{
     Action, ActionTaken, Branch, Brief, By, Cleanup, CloseReason, Continuation, CurrentRun, Driver,
-    DriverKind, EventReadError, HandoffCheck, HandoffRef, Origin, Patch, PatchCommand, PatchError,
-    PatchEvent, PatchName, PatchState, PatchSummary, PatchTerminal, PatchWant, Resolution,
-    ReviewAnswer, RunPhase, RunSummary, SessionOf, SpawnedBy, Via, WantKind, Why, WorkdirSpec,
-    handoff_path,
+    DriverKind, EventReadError, HandoffCheck, HandoffRef, MAX_TITLE_CHARS, Origin, Patch,
+    PatchCommand, PatchError, PatchEvent, PatchName, PatchState, PatchSummary, PatchTerminal,
+    PatchTitle, PatchWant, Resolution, ReviewAnswer, RunPhase, RunSummary, SessionOf, SpawnedBy,
+    Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 pub use workflow::{
     AgentStep, Devices, Diagnostic, DiagnosticId, Edge, EdgeSession, Effort, FanoutMode,

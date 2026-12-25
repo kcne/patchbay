@@ -264,6 +264,8 @@ pub struct PatchSummary {
     /// Fixed at open (D24), in every state: planned, ready, failed, removed.
     pub workdir: PathBuf,
     pub branch: Branch,
+    /// The patch title (D53), once someone gave one.
+    pub title: Option<String>,
     /// The newest run's step and phase; None before the first run.
     pub current: Option<CurrentRun>,
     pub open_asks: usize,
@@ -334,6 +336,13 @@ pub enum PatchCommand {
         workdir: WorkdirSpec,
         branch: Branch,
         autonomy: Autonomy,
+        now: Timestamp,
+    },
+    /// `by` gives the open patch its title (D53): one line of 1 to 80
+    /// characters. A person's title is never overwritten by anyone else.
+    Rename {
+        title: String,
+        by: By,
         now: Timestamp,
     },
     /// `by` pauses the open patch: it wants nothing that acts until resumed.
@@ -556,6 +565,12 @@ pub enum PatchEvent {
         reason: CloseReason,
         at: Timestamp,
     },
+    /// The patch got its title; the latest one wins.
+    PatchTitled {
+        title: PatchTitle,
+        by: By,
+        at: Timestamp,
+    },
     /// Someone paused the patch.
     PatchPaused { by: By, at: Timestamp },
     /// Someone resumed the paused patch.
@@ -768,12 +783,15 @@ pub enum Continuation {
     Fork(SessionId),
 }
 
-/// Who acted: a person, or Patchbay on its own (#156). Rules and the
+/// Who acted: a person, the Patch's Conductor for one (D53), or Patchbay on
+/// its own (#156). Only `Person` is a person. Rules and the
 /// orchestrator come with D35.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum By {
     Person,
+    /// The patch's Conductor, acting when the person asks it to (D53).
+    Conductor,
     Patchbay,
 }
 
@@ -919,6 +937,15 @@ impl fmt::Display for WantKind {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum PatchError {
+    /// A person titled the patch, so only a person renames it (D53).
+    #[error("a person titled this patch: only a person renames it")]
+    TitledByPerson,
+    /// A title is one line of 1 to 80 characters.
+    #[error("a title is one line of 1 to {MAX_TITLE_CHARS} characters")]
+    InvalidTitle,
+    /// The Conductor answered an ask about a run on its own session.
+    #[error("the Conductor can't answer an ask about its own run `{0}`: a person does")]
+    OwnRunsAsk(RunKey),
     /// Patchbay can't answer an ask on a paused patch; only a person can.
     #[error("the patch is paused")]
     Paused,
@@ -1112,6 +1139,42 @@ impl Branch {
     }
 }
 
+/// The longest patch title, in characters.
+pub const MAX_TITLE_CHARS: usize = 80;
+
+/// A patch's display title (D53): one line of 1 to [`MAX_TITLE_CHARS`]
+/// characters, trimmed. The patch name stays its handle.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct PatchTitle(String);
+
+impl From<PatchTitle> for String {
+    fn from(title: PatchTitle) -> Self {
+        title.0
+    }
+}
+
+impl TryFrom<String> for PatchTitle {
+    type Error = ParseError;
+
+    fn try_from(title: String) -> Result<Self, ParseError> {
+        Self::new(title)
+    }
+}
+
+impl PatchTitle {
+    /// Trims `title`; fails unless one line of 1 to 80 characters is left.
+    pub fn new(title: impl Into<String>) -> Result<Self, ParseError> {
+        let _ = title.into();
+        todo!()
+    }
+
+    /// The title.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 /// A patch's short readable name, e.g. `rate-limit`: lowercase ASCII letters,
 /// digits and `-`, not starting with `-`. Safe as one folder name and in `pb/<name>`.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1245,6 +1308,7 @@ impl Decider for Patch {
                 cwd,
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
+            PatchCommand::Rename { .. } => todo!(),
             PatchCommand::ConductorSessionStarted {
                 terminal,
                 session,
@@ -1400,7 +1464,8 @@ impl PatchEvent {
             | PatchEvent::Answered { at, .. }
             | PatchEvent::ReviewRequested { at, .. }
             | PatchEvent::TerminalOpened { at, .. }
-            | PatchEvent::TerminalClosed { at, .. } => *at,
+            | PatchEvent::TerminalClosed { at, .. }
+            | PatchEvent::PatchTitled { at, .. } => *at,
         }
     }
 }
@@ -1449,6 +1514,7 @@ impl PatchState {
             repo: identity.repo.clone(),
             workdir: identity.workdir.clone(),
             branch: identity.branch.clone(),
+            title: None,
             current: current.map(|run| CurrentRun {
                 step: run.step.clone(),
                 phase: run.state.phase(),
@@ -2505,6 +2571,7 @@ impl PatchState {
                     self.automatic_reopens = self.automatic_reopens.saturating_add(1);
                 }
             }
+            PatchEvent::PatchTitled { .. } => todo!(),
             PatchEvent::PatchPaused { .. } => {
                 // A pause kills the live run: no harness waits any more.
                 self.paused = true;

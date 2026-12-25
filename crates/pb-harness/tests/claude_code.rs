@@ -1495,6 +1495,7 @@ fn conductor_run<'a>(fixture: &'a Fixture, resume: bool, message: &'a str) -> Co
         claude: &fixture.claude,
         settings: &fixture.settings,
         socket: None,
+        patchbay: None,
     }
 }
 
@@ -1589,4 +1590,57 @@ fn the_conductor_is_told_who_edits_in_each_kind_of_phase() {
         prompt.contains("With no workflow, you do the work"),
         "{prompt}"
     );
+}
+
+// The Conductor's operator tools (#442).
+
+#[test]
+fn the_conductor_launches_with_patchbays_mcp_server() {
+    let fixture = Fixture::new();
+    let pb = PathBuf::from("/opt/patch bay/patchbay");
+
+    let spec = claude_code::conductor(&ConductorRun {
+        patchbay: Some(&pb),
+        ..conductor_run(&fixture, false, "x")
+    });
+
+    let config: serde_json::Value =
+        serde_json::from_str(value_after(&spec.args, "--mcp-config").unwrap_or_default())
+            .unwrap_or_default();
+    assert_eq!(
+        config,
+        json!({"mcpServers": {"patchbay": {
+            "command": "/opt/patch bay/patchbay",
+            "args": ["mcp"],
+        }}})
+    );
+}
+
+/// The person asked, so a tool call of Patchbay's needs no second answer (D47).
+#[test]
+fn the_conductor_uses_patchbays_tools_without_asking() {
+    let input = RunSettings {
+        patchbay: None,
+        permissions: None,
+        mode: pb_core::StepMode::Interactive,
+    };
+
+    let settings = claude_code::conductor_settings(&input);
+
+    let allow = settings["permissions"]["allow"].as_array().cloned();
+    assert!(
+        allow.unwrap_or_default().contains(&json!("mcp__patchbay")),
+        "{settings}"
+    );
+}
+
+#[test]
+fn the_conductor_is_told_to_title_the_patch_first() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
+
+    let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
+    assert!(prompt.contains("`title` tool"), "{prompt}");
+    assert!(prompt.contains("3 to 6 words"), "{prompt}");
 }
