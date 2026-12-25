@@ -110,6 +110,18 @@ impl Sheet {
         self
     }
 
+    /// Puts `text` in the line, as if typed.
+    pub(crate) fn type_in(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+    ) {
+        if let Some(input) = &self.input {
+            input.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+    }
+
     fn choose(&mut self, at: usize, cx: &mut Context<'_, Self>) {
         let Some((_, choice)) = self.choices.get(at) else {
             return;
