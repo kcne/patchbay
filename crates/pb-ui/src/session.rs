@@ -1482,4 +1482,20 @@ mod tests {
             assert_eq!(answers.try_iter().count(), 0, "{over}");
         }
     }
+
+    #[gpui::test]
+    fn enter_held_on_the_last_ask_types_nothing_into_the_terminal(cx: &mut TestAppContext) {
+        for keys in ["cmd-left enter", "cmd-left tab n o enter"] {
+            let (rig, cx) = open(cx, live_run());
+            let answers = with_permission(&rig, cx);
+            focus_shell(&rig, cx);
+            cx.simulate_keystrokes(keys);
+            crate::rail::tests::hold_enter(cx);
+            crate::rail::tests::hold_enter(cx);
+            settle(cx);
+
+            assert_eq!(answers.try_iter().count(), 1, "{keys}");
+            assert_eq!(typed(&rig), b"", "{keys}");
+        }
+    }
 }

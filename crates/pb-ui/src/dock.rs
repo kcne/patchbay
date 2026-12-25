@@ -2490,4 +2490,119 @@ mod tests {
         assert_eq!((at, notice), (Some(permission(2, 2).id), None));
         assert_eq!(draft(&shell, cx, 1, 1), "no");
     }
+
+    #[gpui::test]
+    fn a_click_that_sends_the_note_leaves_the_keys_alive(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
+        type_in(&shell, cx, "rail");
+        let deny = drawn(cx, "ask-key-Deny");
+        cx.simulate_click(deny.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "the note went out");
+
+        say(&tell, Heard::Asks(Vec::new()), cx);
+        say(&tell, Heard::Asks(vec![permission(2, 1)]), cx);
+        cx.simulate_keystrokes("d");
+        cx.run_until_parked();
+
+        let answered: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+        assert_eq!(answered, [permission(2, 1).id]);
+    }
+
+    #[gpui::test]
+    #[ignore = "qa: a menu answer sent while the draft box has the focus leaves the keys dead"]
+    fn a_menu_answer_sent_from_the_draft_box_leaves_the_keys_alive(cx: &mut TestAppContext) {
+        for dialog in [false, true] {
+            let (shell, tell, cx) = open_told(cx, None, patches());
+            let answers = answers_of(&shell, cx);
+            pick(&shell, cx, 1);
+            let next = crate::store::tests::ask(1, 1, "next");
+            say(&tell, Heard::Asks(vec![next]), cx);
+            type_in(&shell, cx, "rail");
+            if dialog {
+                cx.dispatch_action(crate::menus::FollowUpPatch);
+                cx.run_until_parked();
+                cx.simulate_input("add a test");
+                cx.simulate_keystrokes("enter");
+            } else {
+                cx.dispatch_action(crate::menus::ContinuePatch);
+            }
+            cx.run_until_parked();
+            assert_eq!(answers.try_iter().count(), 1, "the menu's answer went out");
+
+            say(&tell, Heard::Asks(Vec::new()), cx);
+            say(&tell, Heard::Asks(vec![permission(2, 1)]), cx);
+            cx.simulate_keystrokes("d");
+            cx.run_until_parked();
+
+            let answered: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+            assert_eq!(answered, [permission(2, 1).id], "dialog: {dialog}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_kept_follow_up_goes_on_where_the_text_ends(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input("add a test");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let call = sent.try_recv().expect("the follow-up went out");
+        let refused = Heard::CommandRefused {
+            call: Box::new(call),
+            why: crate::store::Refusal {
+                why: "patch-1 is running".into(),
+                unfinished: false,
+            },
+        };
+        say(&tell, refused, cx);
+
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input(" too");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let sent: Vec<_> = sent.try_iter().collect();
+        assert!(
+            matches!(&sent[..], [Method::PatchFollowUp(call)] if call.text == "add a test too"),
+            "{sent:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn picking_the_patch_of_a_waiting_refused_delete_does_not_arm_the_delete(
+        cx: &mut TestAppContext,
+    ) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next.clone(), permission(2, 2)]), cx);
+        cx.simulate_keystrokes("c 3 enter");
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "the delete went out");
+        type_in(&shell, cx, "rail");
+        let refused = Heard::Answered {
+            ask: next.id,
+            result: Err(crate::store::Refusal {
+                why: "the workdir has unfinished work".into(),
+                unfinished: true,
+            }),
+        };
+        say(&tell, refused, cx);
+
+        pick(&shell, cx, 1);
+        cx.simulate_keystrokes("t enter");
+        cx.run_until_parked();
+
+        let sent: Vec<_> = answers.try_iter().collect();
+        assert!(sent.iter().all(|answer| !answer.confirm), "{sent:?}");
+        assert_eq!(draft(&shell, cx, 2, 2), "no");
+    }
 }
