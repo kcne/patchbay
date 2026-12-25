@@ -138,22 +138,10 @@ fn message(line: &str) -> Result<Message, Failure> {
                     workflow: None,
                     text: text.trim().to_string(),
                 },
-                _ => {
-                    // A lone `--` before the text is the separator, not text.
-                    let text = text.trim();
-                    let text = match text.strip_prefix("--") {
-                        Some(after)
-                            if after.is_empty() || after.starts_with(char::is_whitespace) =>
-                        {
-                            after
-                        }
-                        _ => text,
-                    };
-                    Message::FollowUp {
-                        workflow: Some(named.to_string()),
-                        text: text.trim().to_string(),
-                    }
-                }
+                _ => Message::FollowUp {
+                    workflow: Some(named.to_string()),
+                    text: after_separator(text).to_string(),
+                },
             }
         }
         "continue" => Message::Continue(rest.trim().to_string()),
@@ -169,6 +157,15 @@ fn message(line: &str) -> Result<Message, Failure> {
             "type the next message: `<text>` or `followup [workflow] -- <text>`".into(),
         )),
         _ => Ok(read),
+    }
+}
+
+/// `text` without the lone `--` that separates it from a follow-up's workflow.
+fn after_separator(text: &str) -> &str {
+    let text = text.trim();
+    match text.strip_prefix("--") {
+        Some(after) if after.is_empty() || after.starts_with(char::is_whitespace) => after.trim(),
+        _ => text,
     }
 }
 
@@ -192,7 +189,31 @@ pub(crate) fn request(
             confirm,
         });
     }
-    let read = read_answer(kind, line).map_err(|error| Failure::Usage(error.to_string()))?;
+    // A session follow-up, spelled as a finished patch takes it.
+    if kind == AskKind::Next
+        && let Some(("followup", rest)) = line.trim().split_once(char::is_whitespace)
+        && rest.split_whitespace().next() == Some("--")
+    {
+        let text = after_separator(rest);
+        if text.is_empty() {
+            return Err(Failure::Usage("`followup --` needs a message".into()));
+        }
+        return Ok(AskAnswer {
+            ask,
+            choice: None,
+            text: Some(text.to_string()),
+            action: Some(AnswerAction::FollowUp { workflow: None }),
+            review: None,
+            confirm,
+        });
+    }
+    let mut read = read_answer(kind, line).map_err(|error| Failure::Usage(error.to_string()))?;
+    if let Some(LineAction::FollowUp { .. }) = read.action {
+        read.text = read
+            .text
+            .map(|text| after_separator(&text).to_string())
+            .filter(|text| !text.is_empty());
+    }
     let action = match read.action {
         Some(LineAction::Action(action)) => Some(action),
         Some(LineAction::FollowUp { workflow: named }) => {

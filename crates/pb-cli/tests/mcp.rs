@@ -1093,10 +1093,32 @@ fn qa_the_follow_up_a_refusal_spells_out_can_be_typed() {
 #[test]
 fn a_refusal_the_person_would_get_too_spells_out_no_command() {
     let fixture = Fixture::new();
-    let patch = fixture.waiting("check");
+    let path = fixture.repo.join(".patchbay/workflows/check.toml");
+    or_panic(
+        fs::write(
+            &path,
+            "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = 'echo ok'\n",
+        ),
+        "workflow file",
+    );
+    let path = path.to_str().unwrap_or_default();
+    let patch = fixture
+        .ok(&["start", path, "check", "--name", "check"])
+        .trim()
+        .to_string();
+    eventually("it finishes", || {
+        (row_of(&mut fixture.host(), &patch)["status"] == "finished").then_some(())
+    });
+    // Another workflow, so the phase cap isn't what refuses it.
+    let again = fixture.repo.join(".patchbay/workflows/again.toml");
+    let flow = fs::read_to_string(path).unwrap_or_default();
+    or_panic(
+        fs::write(again, flow.replace("Check", "Again")),
+        "workflow file",
+    );
     let mut host = fixture.conductor(&patch);
 
-    let result = host.tool_result("follow_up", json!({"workflow": "check", "text": "more"}));
+    let result = host.tool_result("follow_up", json!({"workflow": "again", "text": "more"}));
 
     let text = error_text(&result);
     assert!(text.contains("takes no text"), "{text}");
