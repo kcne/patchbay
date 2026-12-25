@@ -1062,3 +1062,31 @@ fn a_conductor_asked_to_run_a_workflow_is_pointed_at_follow_up() {
     let text = error_text(&refused);
     assert!(text.contains("`follow_up`"), "{text}");
 }
+
+/// qa (#442): the command a refused follow-up spells out must be one the
+/// person can type, on a patch with an open ask too.
+#[test]
+#[ignore = "qa: on a patch with an open ask the spelled-out follow-up fails with `ask … is closed`"]
+fn qa_the_follow_up_a_refusal_spells_out_can_be_typed() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+    let text = error_text(&host.tool_result("follow_up", json!({"text": "more"})));
+    // Saying nothing to type is right too.
+    let Some(spelled) = text.split('`').find(|part| part.starts_with("patchbay ")) else {
+        return;
+    };
+    let typed = spelled.replace("[workflow] ", "").replace("<text>", "more");
+    let args: Vec<&str> = typed.split_whitespace().skip(1).collect();
+
+    let output = or_panic(
+        fixture.command(&args).stdin(Stdio::null()).output(),
+        "patchbay answer",
+    );
+
+    assert!(
+        output.status.success(),
+        "told to type `{typed}`, but: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
