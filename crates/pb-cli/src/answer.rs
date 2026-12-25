@@ -385,6 +385,23 @@ mod tests {
     }
 
     #[test]
+    fn a_next_asks_line_takes_the_followup_forms_a_finished_patch_does() {
+        let next = |line: &str| {
+            let ask = whole_id("00000000-0000-0000-0000-000000000001").expect("an id");
+            request(ask, AskKind::Next, line, Path::new("."), false)
+                .ok()
+                .map(|answer| (answer.action, answer.text))
+        };
+        let session = Some(AnswerAction::FollowUp { workflow: None });
+
+        assert_eq!(
+            next("followup -- fix it"),
+            Some((session, Some("fix it".to_string())))
+        );
+        assert_eq!(next("followup --"), None);
+    }
+
+    #[test]
     fn answer_followup_with_a_workflow_strips_the_separator() {
         let followup = |text: &str| {
             Some(Message::FollowUp {
