@@ -96,6 +96,10 @@ pub struct PatchState {
     terminals: Vec<PatchTerminal>,
     /// The Conductor's harness session, the latest one bound (D53).
     conductor_session: Option<SessionId>,
+    /// The latest patch title.
+    title: Option<PatchTitle>,
+    /// True once a person titled the patch: only a person renames it then.
+    titled_by_person: bool,
 }
 
 /// A terminal of the patch's own, beside its runs' (D54): never a run.
@@ -1165,8 +1169,13 @@ impl TryFrom<String> for PatchTitle {
 impl PatchTitle {
     /// Trims `title`; fails unless one line of 1 to 80 characters is left.
     pub fn new(title: impl Into<String>) -> Result<Self, ParseError> {
-        let _ = title.into();
-        todo!()
+        let title = title.into().trim().to_string();
+        let breaks = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+        if title.is_empty() || title.chars().count() > MAX_TITLE_CHARS || title.chars().any(breaks)
+        {
+            return Err(ParseError::InvalidPatchTitle);
+        }
+        Ok(Self(title))
     }
 
     /// The title.
@@ -1308,7 +1317,7 @@ impl Decider for Patch {
                 cwd,
                 now,
             } => state.bind_session(key, session, harness, version, cwd, *now),
-            PatchCommand::Rename { .. } => todo!(),
+            PatchCommand::Rename { title, by, now } => state.rename(title, *by, *now),
             PatchCommand::ConductorSessionStarted {
                 terminal,
                 session,
@@ -1514,7 +1523,7 @@ impl PatchState {
             repo: identity.repo.clone(),
             workdir: identity.workdir.clone(),
             branch: identity.branch.clone(),
-            title: None,
+            title: self.title.as_ref().map(|title| title.as_str().to_string()),
             current: current.map(|run| CurrentRun {
                 step: run.step.clone(),
                 phase: run.state.phase(),
@@ -1571,6 +1580,19 @@ impl PatchState {
             }
             _ => Err(PatchError::PatchClosed),
         }
+    }
+
+    /// `by` titles the open patch (D53). A title a person gave stays until a
+    /// person changes it.
+    fn rename(&self, title: &str, by: By, now: Timestamp) -> Result<Vec<PatchEvent>, PatchError> {
+        if !self.opened {
+            return Err(PatchError::NotOpened);
+        }
+        let title = PatchTitle::new(title).map_err(|_| PatchError::InvalidTitle)?;
+        if by != By::Person && self.titled_by_person {
+            return Err(PatchError::TitledByPerson);
+        }
+        Ok(vec![PatchEvent::PatchTitled { title, by, at: now }])
     }
 
     /// Opens a patch terminal on an open patch with its workdir: never a run.
@@ -2009,7 +2031,7 @@ impl PatchState {
                 .is_some_and(|tab| tab.terminal == terminal)
     }
 
-    fn in_session_phase(&self) -> bool {
+    pub(super) fn in_session_phase(&self) -> bool {
         self.phase.as_ref().is_some_and(|phase| phase.session)
     }
 
@@ -2571,7 +2593,10 @@ impl PatchState {
                     self.automatic_reopens = self.automatic_reopens.saturating_add(1);
                 }
             }
-            PatchEvent::PatchTitled { .. } => todo!(),
+            PatchEvent::PatchTitled { title, by, .. } => {
+                self.title = Some(title.clone());
+                self.titled_by_person |= *by == By::Person;
+            }
             PatchEvent::PatchPaused { .. } => {
                 // A pause kills the live run: no harness waits any more.
                 self.paused = true;
