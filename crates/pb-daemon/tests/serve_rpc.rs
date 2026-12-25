@@ -410,7 +410,9 @@ impl Fixture {
 
     fn log(&self, patch: &str) -> Vec<Value> {
         let text = or_panic(fs::read_to_string(self.log_path(patch)), "log.jsonl");
-        text.lines()
+        // The daemon may be mid-write: a line counts once its newline is there.
+        text.split_inclusive('\n')
+            .filter(|line| line.ends_with('\n'))
             .map(|line| or_panic(serde_json::from_str(line), "a JSON line"))
             .collect()
     }
