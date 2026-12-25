@@ -1424,4 +1424,63 @@ mod tests {
         settle(cx);
         assert_eq!(typed(&rig), b"y");
     }
+
+    #[gpui::test]
+    #[ignore = "qa: ⏎ is dead after a note sent from the draft box empties the rail"]
+    fn enter_goes_into_the_terminal_after_a_note_empties_the_rail(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        let (answer, answers) = mpsc::channel();
+        rig.shell
+            .update_in(cx, |shell, _, _| shell.answers = Some(answer));
+        let ask = crate::store::tests::ask(1, 1, "permission");
+        let _ = rig.tell.send(Heard::Asks(vec![ask]));
+        settle(cx);
+        rig.shell.update_in(cx, |shell, window, cx| {
+            window.focus(&shell.focus.clone(), cx);
+        });
+        cx.simulate_keystrokes("tab n o enter");
+        settle(cx);
+        assert_eq!(answers.try_iter().count(), 1, "the note went out");
+        let _ = rig.tell.send(Heard::Asks(Vec::new()));
+        settle(cx);
+
+        cx.simulate_keystrokes("enter");
+        settle(cx);
+
+        assert!(in_terminal(&rig, cx));
+    }
+
+    #[gpui::test]
+    fn a_dialog_or_the_queue_closed_over_a_replaced_terminal_answers_no_ask(
+        cx: &mut TestAppContext,
+    ) {
+        for over in ["dialog", "queue"] {
+            let (rig, cx) = open(cx, live_run());
+            let (answer, answers) = mpsc::channel();
+            rig.shell
+                .update_in(cx, |shell, _, _| shell.answers = Some(answer));
+            let ask = crate::store::tests::ask(1, 1, "permission");
+            let _ = rig.tell.send(Heard::Asks(vec![ask]));
+            settle(cx);
+            focus_pane(&rig, cx);
+            match over {
+                "dialog" => cx.dispatch_action(crate::menus::About),
+                _ => cx.simulate_keystrokes("cmd-k"),
+            }
+            settle(cx);
+            let done = run("p1/impl#1", "done", Some(1), Some("2026-11-16T10:00:00Z"));
+            let next = run("p1/qa#1", "live", Some(2), Some("2026-11-16T10:31:00Z"));
+            let _ = rig
+                .tell
+                .send(Heard::Patch(Box::new(view(vec![done], vec![next]))));
+            settle(cx);
+
+            cx.simulate_keystrokes("escape");
+            settle(cx);
+            cx.simulate_keystrokes("d enter");
+            settle(cx);
+
+            assert_eq!(answers.try_iter().count(), 0, "{over}");
+        }
+    }
 }

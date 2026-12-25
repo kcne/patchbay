@@ -1266,3 +1266,18 @@ fn keys_typed_as_the_session_tab_loses_its_terminal_answer_no_review(cx: &mut Te
 
     assert_eq!(answers(&rig).len(), 0);
 }
+
+#[gpui::test]
+fn the_page_keeps_its_keys_after_changes_are_sent_from_the_draft(cx: &mut TestAppContext) {
+    let (rig, cx) = reviewing(cx, "its diff");
+    cx.simulate_keystrokes("tab");
+    cx.simulate_input("add a test");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(answers(&rig), [changes_with("add a test", false)]);
+
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+
+    assert!(page(&rig, cx).is_none(), "Esc closes the page");
+}

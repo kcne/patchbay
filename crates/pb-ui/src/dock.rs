@@ -2363,4 +2363,99 @@ mod tests {
 
         assert_eq!(draft(&shell, cx, 1, 1), "nono");
     }
+
+    #[gpui::test]
+    #[ignore = "qa: the ask keys are dead after a note sent from the draft box empties the rail"]
+    fn after_a_note_empties_the_rail_the_next_ask_takes_its_keys(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
+        cx.simulate_keystrokes("tab n o enter");
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1, "the note went out");
+
+        say(&tell, Heard::Asks(Vec::new()), cx);
+        say(&tell, Heard::Asks(vec![permission(2, 1)]), cx);
+        cx.simulate_keystrokes("d");
+        cx.run_until_parked();
+
+        let answered: Vec<_> = answers.try_iter().map(|answer| answer.ask).collect();
+        assert_eq!(answered, [permission(2, 1).id]);
+    }
+
+    #[gpui::test]
+    #[ignore = "qa: a refused answer pulls the card away and the note goes to the refused ask"]
+    fn a_note_typed_as_another_answer_is_refused_stays_with_its_ask(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        let answers = answers_of(&shell, cx);
+        say(
+            &tell,
+            Heard::Asks(vec![permission(1, 1), permission(2, 2)]),
+            cx,
+        );
+        cx.simulate_keystrokes("d");
+        cx.run_until_parked();
+        assert_eq!(answers.try_iter().count(), 1);
+        type_in(&shell, cx, "rail");
+
+        let refusal = crate::store::Refusal {
+            why: "the hook is gone".into(),
+            unfinished: false,
+        };
+        let refused = Heard::Answered {
+            ask: permission(1, 1).id,
+            result: Err(refusal),
+        };
+        say(&tell, refused, cx);
+        cx.simulate_keystrokes("t enter");
+        cx.run_until_parked();
+
+        let to_first = answers
+            .try_iter()
+            .filter(|answer| answer.ask == permission(1, 1).id)
+            .count();
+        assert_eq!(to_first, 0, "the note was for the second ask");
+        assert_eq!(draft(&shell, cx, 1, 1), "");
+    }
+
+    #[gpui::test]
+    fn a_follow_up_to_a_finished_patch_without_an_ask_is_sent(cx: &mut TestAppContext) {
+        let (shell, _tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        cx.simulate_input("add a test");
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        let sent: Vec<_> = sent.try_iter().collect();
+        assert!(
+            matches!(&sent[..], [Method::PatchFollowUp(call)] if call.text == "add a test"),
+            "{sent:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn the_rail_moves_with_the_pick_while_the_old_patch_is_listed(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, patches());
+        say(
+            &tell,
+            Heard::Asks(vec![permission(1, 1), permission(2, 2)]),
+            cx,
+        );
+        pick(&shell, cx, 1);
+        type_in(&shell, cx, "rail");
+
+        pick(&shell, cx, 2);
+
+        let (at, notice) = cx.update(|_, cx| {
+            let rail = shell.read(cx).rail.read(cx);
+            (rail.shown(cx), rail.notice())
+        });
+        assert_eq!((at, notice), (Some(permission(2, 2).id), None));
+        assert_eq!(draft(&shell, cx, 1, 1), "no");
+    }
 }
