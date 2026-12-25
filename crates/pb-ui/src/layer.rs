@@ -1356,4 +1356,58 @@ mod tests {
 
         assert_eq!(rig.answers.try_recv().ok(), Some(deny(asks[0].id)));
     }
+
+    #[gpui::test]
+    #[ignore = "qa: a refused delete declined in the ask queue stays armed on the rail"]
+    fn a_refused_delete_declined_in_the_layer_is_not_armed_on_the_rail(cx: &mut TestAppContext) {
+        // Without a note, and with one on the other ask that made the refusal wait.
+        for (before, after) in [("cmd-k", "escape"), ("tab n o escape cmd-k", "d")] {
+            let asks = vec![ask(1, 1, "permission"), ask(2, 2, "next")];
+            let (rig, cx) = two_patches(cx, asks.clone());
+            cx.simulate_keystrokes(before);
+            cx.run_until_parked();
+            cx.simulate_keystrokes("c 3 enter");
+            assert_eq!(rig.answers.try_iter().count(), 1, "the delete went out");
+            refuse(&rig, asks[1].id, true, cx);
+            cx.simulate_keystrokes(after);
+            cx.run_until_parked();
+            cx.simulate_keystrokes("escape escape");
+            cx.run_until_parked();
+            assert!(!is_open(&rig, cx));
+
+            cx.simulate_keystrokes("enter");
+
+            let confirmed = rig.answers.try_iter().filter(|sent| sent.confirm).count();
+            assert_eq!(confirmed, 0, "{before}");
+        }
+    }
+
+    #[gpui::test]
+    fn a_waiting_refusal_answered_elsewhere_leaves_no_later_one_to_take_a_note(
+        cx: &mut TestAppContext,
+    ) {
+        let asks = vec![
+            ask(1, 1, "permission"),
+            ask(2, 1, "permission"),
+            ask(3, 2, "permission"),
+        ];
+        let (rig, cx) = two_patches(cx, asks.clone());
+        cx.simulate_keystrokes("cmd-k d");
+        let first = rig.answers.try_recv().expect("an answer").ask;
+        cx.simulate_keystrokes("d");
+        let second = rig.answers.try_recv().expect("an answer").ask;
+        cx.simulate_keystrokes("tab n o");
+        let on = selected(&rig, cx);
+        refuse(&rig, first, false, cx);
+        let left = asks.iter().filter(|one| one.id != first).cloned().collect();
+        let _ = rig.tell.send(Heard::Asks(left));
+        refuse(&rig, second, false, cx);
+        assert_eq!(selected(&rig, cx), on);
+
+        cx.simulate_keystrokes("t enter");
+
+        let sent: Vec<_> = rig.answers.try_iter().collect();
+        assert_eq!(sent, [noted(on.expect("an ask"), "not")]);
+        assert_eq!(selected(&rig, cx), Some(second));
+    }
 }
