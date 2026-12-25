@@ -665,7 +665,7 @@ mod tests {
     #[test]
     fn stage_args_carry_model_and_effort_per_stage() {
         let overrides = |key: &str| match key {
-            "SHIP_QA_MODEL" => Some("sonnet".to_string()),
+            "SHIP_QA_MODEL" => Some("opus".to_string()),
             "SHIP_QA_EFFORT" => Some("high".to_string()),
             _ => None,
         };
@@ -675,13 +675,11 @@ mod tests {
 
         for stage in Stage::ALL {
             let args = stage_args(stage, |_| None);
-            // Build follows a reviewed plan, so it runs on the cheaper model.
-            let model = if stage == Stage::Build {
-                "sonnet"
-            } else {
-                "opus"
-            };
-            assert_eq!(pair(&args, "--model").as_deref(), Some(model), "{args:?}");
+            assert_eq!(
+                pair(&args, "--model").as_deref(),
+                Some("claude-sonnet-5-6"),
+                "{args:?}"
+            );
             assert_eq!(
                 pair(&args, "--effort").as_deref(),
                 Some("medium"),
@@ -689,14 +687,13 @@ mod tests {
             );
         }
         let qa = stage_args(Stage::Qa, overrides);
-        // Inspect, not build: build's own default is sonnet, which would hide a leak.
         let inspect = stage_args(Stage::Inspect, overrides);
 
-        assert_eq!(pair(&qa, "--model").as_deref(), Some("sonnet"), "{qa:?}");
+        assert_eq!(pair(&qa, "--model").as_deref(), Some("opus"), "{qa:?}");
         assert_eq!(pair(&qa, "--effort").as_deref(), Some("high"), "{qa:?}");
         assert_eq!(
             pair(&inspect, "--model").as_deref(),
-            Some("opus"),
+            Some("claude-sonnet-5-6"),
             "{inspect:?}"
         );
         assert_eq!(
@@ -1070,7 +1067,7 @@ mod tests {
     }
 
     #[test]
-    fn build_model_override_beats_its_sonnet_default() {
+    fn build_model_override_beats_the_default() {
         let opus = |key: &str| (key == "SHIP_BUILD_MODEL").then(|| "opus".to_string());
 
         let args = stage_args(Stage::Build, opus);
@@ -1083,7 +1080,7 @@ mod tests {
                 .find(|w| w[0] == "--model")
                 .map(|w| w[1].clone())
                 .as_deref(),
-            Some(BUILD_MODEL)
+            Some(DEFAULT_MODEL)
         );
     }
 
