@@ -13258,3 +13258,21 @@ fn qa_a_rename_leaves_a_paused_patch_paused_and_a_resume_still_works() {
     assert_ne!(resumed.status, pb_proto::PatchStatus::Paused);
     assert_eq!(resumed.title.as_deref(), Some("While paused"));
 }
+
+#[test]
+fn renaming_a_stuck_patch_carries_it_again_and_lists_it_unstuck() {
+    let fixture = Fixture::new();
+    let patch = fixture.patch_cut_off("stuck");
+    fixture.lock_log(&patch);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(drop)
+    });
+    fixture.unlock_log(&patch);
+
+    let renamed = or_panic(client.rename(&patch, "Unstuck"), "patch.rename");
+
+    assert!(renamed.stuck.is_none(), "{renamed:?}");
+    assert!(client.listed(&patch).stuck.is_none());
+}
