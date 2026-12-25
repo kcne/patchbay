@@ -267,16 +267,15 @@ pub fn finished_stage(stream: &str) -> Result<Finished> {
 ///
 /// A stage loads only the project's settings: no user MCP servers, plugins or
 /// skills, which cost tokens on every turn. The user's model and effort are not
-/// loaded either, so they are set here, [`DEFAULT_MODEL`] ([`BUILD_MODEL`] for
-/// build) / [`DEFAULT_EFFORT`]
-/// unless overridden. Not `--bare`: that needs an API key.
+/// loaded either, so they are set here, [`DEFAULT_MODEL`] /
+/// [`DEFAULT_EFFORT`] unless overridden. Not `--bare`: that needs an API key.
 pub fn stage_args(stage: Stage, setting: impl Fn(&str) -> Option<String>) -> Vec<String> {
     // A blank value is a shell slip, not a model named "".
     let env = |what: &str| {
         setting(&format!("SHIP_{}_{what}", stage.name().to_uppercase()))
             .filter(|value| !value.trim().is_empty())
     };
-    let model = env("MODEL").unwrap_or_else(|| default_model(stage).into());
+    let model = env("MODEL").unwrap_or_else(|| DEFAULT_MODEL.into());
     let effort = env("EFFORT").unwrap_or_else(|| DEFAULT_EFFORT.into());
     [
         // --mcp-config takes several values; the next flag ends them.
@@ -295,19 +294,8 @@ pub fn stage_args(stage: Stage, setting: impl Fn(&str) -> Option<String>) -> Vec
     .to_vec()
 }
 
-/// A stage's model when `SHIP_<STAGE>_MODEL` is unset, except build's.
-pub const DEFAULT_MODEL: &str = "opus";
-/// Build's model when `SHIP_BUILD_MODEL` is unset: it follows a plan the owner
-/// approved, and costs the most turns, so it runs on the cheaper model.
-pub const BUILD_MODEL: &str = "sonnet";
-
-/// The model `stage` runs on when nothing overrides it.
-fn default_model(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Build => BUILD_MODEL,
-        _ => DEFAULT_MODEL,
-    }
-}
+/// A stage's model when `SHIP_<STAGE>_MODEL` is unset.
+pub const DEFAULT_MODEL: &str = "claude-sonnet-5-6";
 /// A stage's effort when `SHIP_<STAGE>_EFFORT` is unset.
 pub const DEFAULT_EFFORT: &str = "medium";
 
