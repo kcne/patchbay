@@ -44,9 +44,8 @@ Flat and matte, like Teenage Engineering or Elektron hardware, in Catppuccin (Mo
 - A patch's identity colour is `id-<(last byte of its PatchId mod 7) + 1>`, the same in the app and the TUI: a hint, the patch name is the cue.
 - The terminal looks like the person's Ghostty: `term-*` tokens, 13 px mono.
 
-Layout, left to right:
+Layout (D55; design new screens with the `design` skill):
 
-- **Title bar** (40 px): counts, Claude usage.
-- **Patch list**: grouped by the patch statuses of `VOCABULARY.md` (D32): Needs you / Running / Waiting / Paused / Finished. Stuck patches are gathered in a Stuck group of their own, in the `failed` colour; stuck is shown next to a status, not a status itself.
-- **Patch page** (centre): header with Pop out ⌘O, a 300 px workflow graph panel, the terminal.
-- **Right rail**: the next ask with Allow ⏎ / Deny d, the patch's facts, its runs.
+- The window is a **dock** of widgets: Patches on the left, the patch page in the centre, the rail on the right by default; the person moves them.
+- **Toolbar** across the top: the open patch and Asks; every action is also in the macOS menu bar.
+- **Patches** is a tree, Repo → Patch. The patch page has no header bar: its top row is the terminal tabs, the Conductor first.
