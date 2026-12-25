@@ -12905,12 +12905,17 @@ fn the_conductor_continues_and_follows_up_its_own_patch() {
         "patch.continue",
     );
     wait_for_runs_done(&fixture, &mut client, &patch, 2);
+    // A session phases a patch once, and only a person goes past that (D22).
+    let flow = WorkflowSource {
+        text: AGENT.to_string(),
+        path: "flow.toml".to_string(),
+    };
     or_panic(
-        conductor.follow_up(&patch, None, "and a test"),
+        conductor.follow_up(&patch, Some(flow), "and a test"),
         "patch.follow_up",
     );
-    wait_for_runs_done(&fixture, &mut client, &patch, 3);
 
+    assert_eq!(events_of(&fixture, &patch, "PhaseStarted"), 2);
     assert_eq!(
         actors(&fixture, &patch, "Answered"),
         [by_conductor_via_mcp(), by_conductor_via_mcp()]

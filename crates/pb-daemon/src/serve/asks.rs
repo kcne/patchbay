@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use pb_core::{Action, AskId, Cleanup, Driver, Resolution, ReviewAnswer, Via};
+use pb_core::{Action, AskId, By, Cleanup, Driver, PatchId, Resolution, ReviewAnswer, Via};
 use pb_git::UnfinishedWork;
 use pb_proto::{AnswerAction, AskAnswer, ErrorData, RpcError, code};
 use tokio::sync::oneshot;
@@ -17,6 +17,9 @@ use crate::workflow_file::parse;
 pub(super) struct Answer {
     pub(super) params: AskAnswer,
     pub(super) via: Via,
+    pub(super) by: By,
+    /// The patch whose Conductor sent it: it may answer only that patch's.
+    pub(super) conductor: Option<PatchId>,
 }
 
 /// The next message a client sends a finished phase, with no ask: Continue
@@ -25,6 +28,7 @@ pub(super) struct Proceeding {
     pub(super) action: AnswerAction,
     pub(super) text: String,
     pub(super) via: Via,
+    pub(super) by: By,
 }
 
 /// Where an answer's result goes: `{}` once it is recorded.

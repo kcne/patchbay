@@ -202,7 +202,7 @@ impl CarriedPatch {
         if ran.tool_name != asked.tool_name || ran.tool_input != asked.tool_input {
             return Ok(false);
         }
-        self.close_held(log, hook_world, held, ("allow", Via::Terminal))
+        self.close_held(log, hook_world, held, ("allow", By::Person, Via::Terminal))
     }
 
     /// The person answered the held permission request somewhere its hook
@@ -213,7 +213,7 @@ impl CarriedPatch {
         log: &mut PatchLog,
         hook_world: HookWorld<'_>,
         held: &mut Option<HeldAsk>,
-        (choice, via): (&str, Via),
+        (choice, by, via): (&str, By, Via),
     ) -> anyhow::Result<bool> {
         let Some(HeldAsk {
             ask,
@@ -230,7 +230,7 @@ impl CarriedPatch {
             action: None,
             review: None,
             next: hook_world.ids.ask(),
-            by: By::Person,
+            by,
             via,
             now: hook_world.clock.now(),
         };
@@ -315,7 +315,7 @@ impl CarriedPatch {
             action: None,
             review: None,
             next: hook_world.ids.ask(),
-            by: By::Person,
+            by: answer.by,
             via: answer.via,
             now: hook_world.clock.now(),
         };

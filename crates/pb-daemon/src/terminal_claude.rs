@@ -1767,6 +1767,7 @@ mod tests {
             for ask in asks {
                 if ask.kind == pb_core::AskKind::Permission && !self.answered.contains(&ask.id) {
                     self.waiting.push(LiveAnswer {
+                        by: By::Person,
                         ask: ask.id,
                         choice: Some("allow".to_string()),
                         text: None,
@@ -1892,6 +1893,7 @@ mod tests {
         ) -> oneshot::Receiver<Result<(), pb_proto::RpcError>> {
             let (reply, answer) = oneshot::channel();
             self.interrupts.lock().expect("lock").push(LiveInterrupt {
+                by: By::Person,
                 run: run.map(|run| run.parse().expect("a run key")),
                 via,
                 reply,

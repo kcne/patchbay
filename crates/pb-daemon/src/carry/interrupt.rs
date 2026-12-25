@@ -72,11 +72,11 @@ pub(super) fn refuse_late(live: Option<&mut (dyn LiveCommands + '_)>) {
     }
 }
 
-/// A person interrupted run `key`'s turn.
-fn interrupted(key: &RunKey, now: Timestamp) -> PatchCommand {
+/// `by` interrupted run `key`'s turn.
+fn interrupted(key: &RunKey, by: By, now: Timestamp) -> PatchCommand {
     PatchCommand::Interrupted {
         key: key.clone(),
-        by: By::Person,
+        by,
         now,
     }
 }
@@ -139,7 +139,10 @@ impl CarriedPatch {
         sent: Result<(), NotSent>,
     ) -> anyhow::Result<bool> {
         let waiting = mem::take(&mut interrupts.waiting);
-        let Some(via) = waiting.first().map(|interrupt| interrupt.via) else {
+        let Some((by, via)) = waiting
+            .first()
+            .map(|interrupt| (interrupt.by, interrupt.via))
+        else {
             return Ok(false);
         };
         if let Err(why) = sent {
@@ -156,7 +159,7 @@ impl CarriedPatch {
             return Ok(false);
         }
         let at = hook_world.clock.now();
-        if !self.record_interrupted(log, &mut *hook_world.events, key, at)? {
+        if !self.record_interrupted(log, &mut *hook_world.events, key, (by, at))? {
             refuse(waiting, &NotSent::Ended);
             return Ok(false);
         }
@@ -164,7 +167,7 @@ impl CarriedPatch {
             at,
             client: Some(via),
         });
-        let closed = headless && self.close_held(log, hook_world, held, ("deny", via))?;
+        let closed = headless && self.close_held(log, hook_world, held, ("deny", by, via))?;
         for interrupt in waiting {
             let _ = interrupt.reply.send(Ok(()));
         }
@@ -188,7 +191,7 @@ impl CarriedPatch {
             .filter(|recorded| same_interrupt(recorded.at, line.at));
         if same.is_none() {
             let at = hook_world.clock.now();
-            if self.record_interrupted(log, &mut *hook_world.events, key, at)? {
+            if self.record_interrupted(log, &mut *hook_world.events, key, (By::Person, at))? {
                 interrupts.last = Some(Recorded { at, client: None });
             }
         }
@@ -204,7 +207,7 @@ impl CarriedPatch {
             log,
             hook_world,
             held,
-            ("deny", via.unwrap_or(Via::Terminal)),
+            ("deny", By::Person, via.unwrap_or(Via::Terminal)),
         )
     }
 
@@ -216,9 +219,9 @@ impl CarriedPatch {
         log: &mut PatchLog,
         events: &mut dyn EventSink,
         key: &RunKey,
-        at: Timestamp,
+        (by, at): (By, Timestamp),
     ) -> anyhow::Result<bool> {
-        let decided = match self.decide(&interrupted(key, at)) {
+        let decided = match self.decide(&interrupted(key, by, at)) {
             Ok(decided) => decided,
             Err(error) => {
                 events.warning(&format!("{key}: interrupt not recorded: {error}"));
@@ -270,7 +273,7 @@ impl CarriedPatch {
                 continue;
             }
             let at = world.clock.now();
-            if !self.record_interrupted(log, &mut *world.events, key, at)? {
+            if !self.record_interrupted(log, &mut *world.events, key, (By::Person, at))? {
                 return Ok(());
             }
             last = Some(line.at);

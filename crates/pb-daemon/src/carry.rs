@@ -213,6 +213,7 @@ pub(crate) enum NotSent {
 pub(crate) struct LiveInterrupt {
     /// The one run it names; none for every live run.
     pub(crate) run: Option<RunKey>,
+    pub(crate) by: pb_core::By,
     pub(crate) via: pb_core::Via,
     /// Answered once the interrupt is recorded, or with why it isn't.
     pub(crate) reply: oneshot::Sender<Result<(), RpcError>>,
@@ -280,6 +281,7 @@ pub(crate) struct LiveAnswer {
     /// The answer carries an action or a review, which a `permission` or
     /// `question` ask does not take.
     pub(crate) acts: bool,
+    pub(crate) by: pb_core::By,
     pub(crate) via: pb_core::Via,
 }
 

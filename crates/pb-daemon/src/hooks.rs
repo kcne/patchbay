@@ -3,6 +3,7 @@
 //! registry finds the run's carry thread by it, and that thread answers
 //! while the process waits.
 
+use pb_core::PatchId;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
 
@@ -40,6 +41,12 @@ pub(crate) struct HookCall {
 pub(crate) trait RunTokens: Send {
     /// A token for a terminal: its hooks arrive on `calls`.
     fn issue(&self, calls: Sender<HookCall>) -> RunToken;
+    /// A token for `patch`'s Conductor, which also lets its connection act on
+    /// that patch (D53).
+    fn issue_conductor(&self, patch: PatchId, calls: Sender<HookCall>) -> RunToken {
+        let _ = patch;
+        self.issue(calls)
+    }
     /// The terminal ended: its token stays known, and its hooks are allowed.
     fn retire(&self, token: &RunToken);
 }

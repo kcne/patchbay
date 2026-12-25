@@ -974,6 +974,7 @@ mod tests {
     fn answer(ask: AskId, acts: bool) -> LiveAnswer {
         LiveAnswer {
             ask,
+            by: pb_core::By::Person,
             choice: Some("allow".to_string()),
             text: None,
             acts,
