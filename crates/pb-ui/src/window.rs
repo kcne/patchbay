@@ -1,4 +1,4 @@
-//! The app window's shape: size, minimum size and a title bar the app draws itself.
+//! The app window's shape: size, minimum size and a toolbar the app draws itself.
 
 use gpui::{
     Bounds, Pixels, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, point, px,
@@ -17,9 +17,9 @@ pub const MIN_SIZE: Size<Pixels> = Size {
 };
 
 /// The window's options at `bounds`, titled `title`: transparent title bar, traffic
-/// lights where the title bar leaves room for them.
+/// lights where the toolbar leaves room for them.
 pub fn options(bounds: Bounds<Pixels>, title: &str) -> WindowOptions {
-    // Centred vertically in the title bar, inside the room it leaves on the left.
+    // Centred vertically in the toolbar, inside the room it leaves on the left.
     let inset = px((pb_theme::SIZE_TITLE_BAR - TRAFFIC_LIGHT) / 2.0);
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -58,13 +58,13 @@ mod tests {
     }
 
     #[test]
-    fn the_title_bar_is_drawn_by_the_app_with_the_traffic_lights_in_its_room() {
+    fn the_toolbar_is_drawn_by_the_app_with_the_traffic_lights_in_its_room() {
         let options = options(bounds(), "Patchbay");
         let titlebar = options.titlebar.unwrap_or_default();
         assert!(titlebar.appears_transparent);
         assert_eq!(titlebar.title.as_deref(), Some("Patchbay"));
         let lights = titlebar.traffic_light_position.unwrap_or_default();
-        // The lights sit inside the room the title bar leaves for them.
+        // The lights sit inside the room the toolbar leaves for them.
         assert!(lights.x > px(0.0) && lights.x < px(pb_theme::SIZE_TRAFFIC_LIGHTS) / 2.0);
         assert!(lights.y > px(0.0) && lights.y < px(pb_theme::SIZE_TITLE_BAR));
     }

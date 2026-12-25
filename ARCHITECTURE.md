@@ -682,7 +682,7 @@ M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; th
 15. `pb-theme` codegen from `design/tokens.json`; JetBrains Mono bundled.
 16. Component kit, M0 set, + gallery.
 17. `pb-term`: `alacritty_terminal` → GPUI element.
-18. `pb-ui` shell: title bar, rail, RunMatrix, status bar, daemon connection.
+18. `pb-ui` shell: toolbar, rail, RunMatrix, status bar, daemon connection.
 19. `pb-ui` Terminal panel: live terminal, attach and type, interrupt.
 20. `pb-ui` ask queue: permission, next, review, question; answers as a choice, text or both; keyboard.
 21. `pb-ui` review page: the handoffs, a diff per run from restore points, the checks' results, comments sent back as Continue; for a reviewed step or a phase's end (D46).

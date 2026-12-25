@@ -60,7 +60,7 @@ pub enum Heard {
     },
 }
 
-/// The connection as the title bar shows it.
+/// The connection as the toolbar shows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Link {
