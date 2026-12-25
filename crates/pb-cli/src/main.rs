@@ -8,6 +8,7 @@ mod daemon;
 mod hook;
 mod mcp;
 mod naming;
+mod recording;
 mod show;
 mod statusline;
 mod workflow;
@@ -19,8 +20,8 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 use pb_harness::report_file::{self, Report, ReportError};
 use pb_proto::{
-    AskList, Cleanup, Empty, Method, PatchClose, PatchList, PatchStart, PatchStarted, PatchStatus,
-    PatchSummary, Resolution,
+    AskList, Cleanup, Empty, Method, PatchClose, PatchList, PatchRename, PatchStart, PatchStarted,
+    PatchStatus, PatchSummary, Resolution,
 };
 
 use pb_client::{CallError, Client};
@@ -115,6 +116,13 @@ enum Command {
     Resume {
         /// A patch's name or a unique prefix of its id.
         patch: String,
+    },
+    /// Gives a patch its title, which the Conductor then leaves alone.
+    Rename {
+        /// A patch's name or a unique prefix of its id.
+        patch: String,
+        /// One line of at most 80 characters.
+        title: String,
     },
 }
 
@@ -242,6 +250,17 @@ fn main() -> ExitCode {
         }),
         Command::Resume { patch } => talk("resume", |client| {
             patch_call(client, &patch, |patch| Method::PatchResume { patch })
+        }),
+        // It would be recorded as the person's: an agent has the `title` tool.
+        Command::Rename { .. } if mcp::inside_a_run() => failed(
+            1,
+            "rename",
+            "an agent in a patch can't rename as the person",
+        ),
+        Command::Rename { patch, title } => talk("rename", |client| {
+            patch_call(client, &patch, |patch| {
+                Method::PatchRename(PatchRename { patch, title })
+            })
         }),
     }
 }
