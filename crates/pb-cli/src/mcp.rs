@@ -336,7 +336,7 @@ fn tool_list(conductor: bool) -> Vec<Tool> {
         ),
         Tool::new(
             "follow_up",
-            "Starts a patch's next phase.",
+            "Starts a patch's next phase: how a workflow is run on a patch that exists.",
             schema_for_type::<FollowUpInput>(),
         ),
     ];
@@ -389,6 +389,13 @@ fn call(
         return Err(format!(
             "`{name}` is refused: an agent in a patch can't act as the owner"
         ));
+    }
+    if name == "start" && conductor.is_some() {
+        return Err(
+            "`start` opens a new patch, which stays the person's; to run a workflow \
+             on your own patch use `follow_up`"
+                .to_string(),
+        );
     }
     let arguments = Value::Object(arguments);
     // A Conductor that names no patch means its own.
@@ -695,7 +702,7 @@ fn follow_up(
         if theirs {
             format!(
                 "{reason}\nthe person can start it themselves: \
-                 `patchbay answer {patch} followup …`, or from the app"
+                 `patchbay answer {patch} followup [workflow] -- <text>`, or from the app"
             )
         } else {
             reason
