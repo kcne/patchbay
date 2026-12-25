@@ -931,7 +931,6 @@ fn rename_renames_from_the_cli() {
 
 /// qa (#442): the Conductor's shell must not close or answer as the person.
 #[test]
-#[ignore = "qa: in a Conductor's shell `patchbay close` still closes, recorded as the person's"]
 fn qa_a_conductors_shell_cannot_close_as_the_person() {
     let fixture = Fixture::new();
     let patch = fixture.waiting("check");

@@ -126,6 +126,31 @@ enum Command {
     },
 }
 
+impl Command {
+    /// The name of a command that changes a patch or the daemon; None for one
+    /// that only reads, or serves a harness.
+    fn acts(&self) -> Option<&'static str> {
+        match self {
+            Self::Start(_) => Some("start"),
+            Self::Answer { .. } => Some("answer"),
+            Self::Attach { .. } => Some("attach"),
+            Self::Tui => Some("tui"),
+            Self::Daemon { .. } => Some("daemon restart"),
+            Self::Pause { .. } => Some("pause"),
+            Self::Close { .. } => Some("close"),
+            Self::Forget { .. } => Some("forget"),
+            Self::Resume { .. } => Some("resume"),
+            Self::Rename { .. } => Some("rename"),
+            Self::Report { .. }
+            | Self::Status { .. }
+            | Self::Asks
+            | Self::Hook { .. }
+            | Self::Mcp
+            | Self::Statusline { .. } => None,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum DaemonCommand {
     /// Stops the daemon and starts the installed one; open patches carry on.
@@ -188,6 +213,17 @@ impl From<naming::NotOne> for Failure {
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
+    // Over the CLI it would act as the person, and be recorded so.
+    if let Some(name) = cli.command.acts()
+        && mcp::inside_a_conductor()
+    {
+        return failed(
+            1,
+            name,
+            "a Conductor acts through Patchbay's MCP tools, not the CLI; \
+             closing and pausing are the person's",
+        );
+    }
     match cli.command {
         Command::Report { outcome } => report(&outcome),
         // Wrong arguments shouldn't spawn a daemon.

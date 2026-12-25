@@ -203,7 +203,7 @@ impl Conductor {
     /// None outside a Conductor. A run's environment is a run's, whatever
     /// else it inherited.
     fn here() -> Option<Self> {
-        if set("PATCHBAY_RUN").is_some() {
+        if !inside_a_conductor() {
             return None;
         }
         Some(Self {
@@ -459,7 +459,13 @@ fn call(
         "follow_up" => {
             let input: FollowUpInput = read(arguments)?;
             let patch = patch_id(client, input.patch)?;
-            follow_up(client, patch, input.workflow, input.text)
+            follow_up(
+                client,
+                patch,
+                input.workflow,
+                input.text,
+                conductor.is_some(),
+            )
         }
         "title" => {
             let input: TitleInput = read(arguments)?;
@@ -579,6 +585,12 @@ const ACTIONS: [&str; 10] = [
     "title",
 ];
 
+/// Whether this process is in a patch's Conductor. A run's environment is a
+/// run's, whatever else it inherited.
+pub(crate) fn inside_a_conductor() -> bool {
+    set("PATCHBAY_RUN").is_none() && set("PATCHBAY_CONDUCTOR").is_some()
+}
+
 /// Whether an agent in a patch runs this server. Every run's env holds its
 /// run key; until scopes (#301) a token too is only a sign that it is no operator.
 pub(crate) fn inside_a_run() -> bool {
@@ -656,6 +668,7 @@ fn follow_up(
     patch: PatchId,
     named: Option<String>,
     text: String,
+    by_conductor: bool,
 ) -> Result<Answer, String> {
     let workflow = match named {
         Some(named) => {
@@ -674,7 +687,21 @@ fn follow_up(
         workflow,
         text,
     });
-    patch_action(client, patch, method)
+    let summary: PatchSummary = client.call(method).map_err(|error| {
+        // Some refusals are only the Conductor's: its own turn, a phase cap.
+        let theirs = by_conductor
+            && matches!(&error, CallError::Rpc(error) if error.code == code::INVALID_PARAMS);
+        let reason = refusal(error, patch);
+        if theirs {
+            format!(
+                "{reason}\nthe person can start it themselves: \
+                 `patchbay answer {patch} followup …`, or from the app"
+            )
+        } else {
+            reason
+        }
+    })?;
+    summary_answer(&summary)
 }
 
 fn interrupt(client: &mut Client, patch: PatchId, run: Option<RunKey>) -> Result<Answer, String> {

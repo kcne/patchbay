@@ -20,7 +20,7 @@ pub(crate) fn plain_tail(raw: &[u8]) -> (String, bool) {
 /// moves become them.
 fn plain(text: &str) -> String {
     let mut plain = String::with_capacity(text.len());
-    let mut chars = text.chars();
+    let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '\u{1b}' => match chars.next() {
@@ -34,7 +34,8 @@ fn plain(text: &str) -> String {
                                     let width = count.parse().unwrap_or(1).min(200);
                                     plain.extend(std::iter::repeat_n(' ', width));
                                 }
-                                'H' | 'E' => plain.push('\n'),
+                                'G' => plain.push(' '),
+                                'A' | 'B' | 'E' | 'F' | 'H' | 'd' | 'f' => plain.push('\n'),
                                 _ => {}
                             }
                             break;
@@ -57,6 +58,8 @@ fn plain(text: &str) -> String {
                 _ => {}
             },
             '\n' | '\t' => plain.push(c),
+            // Alone it redraws the line: what follows is not the same words.
+            '\r' if chars.peek() != Some(&'\n') => plain.push('\n'),
             c if c.is_control() => {}
             c => plain.push(c),
         }
@@ -89,7 +92,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a column or row cursor move joins the words around it"]
     fn qa_cursor_moves_to_a_column_or_row_keep_words_apart() {
         for raw in [&b"one\x1b[10Gtwo"[..], b"one\x1b[3dtwo", b"one\x1b[Btwo"] {
             let (text, _) = plain_tail(raw);
