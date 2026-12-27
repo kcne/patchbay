@@ -624,6 +624,9 @@ pub(crate) struct CarriedPatch {
     session: bool,
     /// How many times the patch became finished.
     finishes: usize,
+    /// The current phase finished, and nothing ran in it since: resuming or
+    /// reopening the patch makes it finished again, which is not news (D53).
+    phase_done: bool,
     /// The current phase's Follow up text.
     input: Option<String>,
     /// What the current phase starts from.
@@ -1426,6 +1429,15 @@ impl CarriedPatch {
         self.state = Patch::evolve(std::mem::take(&mut self.state), event);
         if self.is_finished() && !finished {
             self.finishes += 1;
+            self.phase_done = true;
+        }
+        if matches!(
+            event,
+            PatchEvent::PhaseStarted { .. }
+                | PatchEvent::RunSpawned { .. }
+                | PatchEvent::TerminalStarted { .. }
+        ) {
+            self.phase_done = false;
         }
         if let PatchEvent::ReviewRequested { key, scope, .. } = event {
             let stops = self.reviews.get(key).map_or(0, |(_, stops)| *stops);

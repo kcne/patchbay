@@ -85,15 +85,18 @@ impl Open {
             .is_some_and(|typed| typed.at.elapsed() < self.taken_within)
     }
 
-    /// An Enter that sent nothing is sent again; one that never does is given
-    /// up, and the notes with it.
+    /// An Enter that sent nothing is sent again, unless the person typed since:
+    /// it would send their draft too. One that never does is given up, and the
+    /// notes with it.
     fn enter_again(&mut self, host: &dyn pb_pty::TerminalHost) {
         if !self.noting_in_time() {
             tracing::warn!("the Conductor didn't take the milestone notes");
             self.noting = None;
             return;
         }
+        let person = self.escapes.last_typed(self.terminal);
         if let Some(typed) = &mut self.noting
+            && person.is_none_or(|at| at < typed.at)
             && !self.talk.under_way()
             && typed.entered.elapsed() >= ENTER_AGAIN
         {
