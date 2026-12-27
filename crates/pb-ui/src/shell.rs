@@ -24,14 +24,18 @@ use crate::graph::page_graph;
 use crate::layer::{AskLayer, LayerEvent};
 use crate::layout::{Kind, Scope};
 use crate::menus::{self, MenuState, menu_state};
-use crate::page::{PatchHeader, WorkflowGraph};
-use crate::rail::{AskRail, RailEvent, answer, epoch_second};
+use crate::page::WorkflowGraph;
+use crate::rail::{AskRail, RailEvent, answer};
 use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
 use crate::session::{Picked, SessionPane, TerminalCall, picked_run};
 use crate::sheet::{Choice, Sheet, SheetEvent};
 use crate::skin::{self, tokens, typeset};
 use crate::store::{Heard, Step, Store};
+use crate::tabs::{PageTabs, TabKind, open_ghostty};
 use crate::toolbar::Toolbar;
+use tabbing::PageKey;
+
+mod tabbing;
 
 actions!(
     patchbay,
@@ -60,6 +64,23 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("down", SelectNext, Some("Shell && !terminal")),
         gpui::KeyBinding::new("up", SelectPrevious, Some("Shell && !terminal")),
         gpui::KeyBinding::new("cmd-0", FitGraph, Some("Shell")),
+        // The tab keys work while a terminal has focus. macOS reports a shifted
+        // bracket as a brace.
+        gpui::KeyBinding::new("cmd-t", menus::NewShell, Some("Shell")),
+        gpui::KeyBinding::new("cmd-w", menus::CloseTab, Some("Shell")),
+        gpui::KeyBinding::new("cmd-shift-[", menus::PreviousTab, Some("Shell")),
+        gpui::KeyBinding::new("cmd-shift-]", menus::NextTab, Some("Shell")),
+        gpui::KeyBinding::new("cmd-{", menus::PreviousTab, Some("Shell")),
+        gpui::KeyBinding::new("cmd-}", menus::NextTab, Some("Shell")),
+        gpui::KeyBinding::new("cmd-1", menus::Tab1, Some("Shell")),
+        gpui::KeyBinding::new("cmd-2", menus::Tab2, Some("Shell")),
+        gpui::KeyBinding::new("cmd-3", menus::Tab3, Some("Shell")),
+        gpui::KeyBinding::new("cmd-4", menus::Tab4, Some("Shell")),
+        gpui::KeyBinding::new("cmd-5", menus::Tab5, Some("Shell")),
+        gpui::KeyBinding::new("cmd-6", menus::Tab6, Some("Shell")),
+        gpui::KeyBinding::new("cmd-7", menus::Tab7, Some("Shell")),
+        gpui::KeyBinding::new("cmd-8", menus::Tab8, Some("Shell")),
+        gpui::KeyBinding::new("cmd-9", menus::Tab9, Some("Shell")),
         gpui::KeyBinding::new("cmd-left", GoHome, Some("Shell")),
         // ⏎ goes into the terminal when no card has the key; ⌘⇧E comes back out.
         gpui::KeyBinding::new("enter", FocusTerminal, Some("Shell && !terminal")),
@@ -125,8 +146,14 @@ pub struct Shell {
     panes: HashMap<TerminalId, Entity<SessionPane>>,
     /// The terminal the page shows now.
     shown: Option<TerminalId>,
-    /// The run picked by hand: it beats the picked step.
-    picked_run: Option<RunKey>,
+    /// Each page's tabs for each patch it has shown.
+    tabs: HashMap<(PageKey, PatchId), PageTabs>,
+    /// The shell tabs asked for and not opened yet, and for which page.
+    asked_shell: HashMap<PatchId, PageKey>,
+    /// Why the daemon opened no shell tab, and for which patch.
+    shell_refused: Option<(PatchId, String)>,
+    /// The terminal the next frame gives the keys.
+    focus_next: Option<(PageKey, TerminalId)>,
     /// The step the graph outlines: view state, cleared when the pick moves.
     pub(crate) picked_step: Option<StepId>,
     graph_scroll: ScrollHandle,
@@ -199,7 +226,12 @@ impl Shell {
                         let item = match item {
                             Heard::Terminal { terminal, frame } => {
                                 if let Some(pane) = shell.panes.get(&terminal) {
+                                    let title = pane.read(cx).title(cx);
                                     pane.update(cx, |pane, cx| pane.feed(&frame, cx));
+                                    // A tab is labelled with it.
+                                    if pane.read(cx).title(cx) != title {
+                                        cx.notify();
+                                    }
                                 }
                                 return;
                             }
@@ -229,7 +261,17 @@ impl Shell {
                                 }
                                 return;
                             }
+                            Heard::ShellOpened { patch, terminal } => {
+                                shell.shell_opened(patch, terminal, cx);
+                                return;
+                            }
                             Heard::CommandRefused { call, why } => {
+                                if let Method::TerminalOpen(open) = &*call {
+                                    shell.asked_shell.remove(&open.patch);
+                                    shell.shell_refused = Some((open.patch, why.why));
+                                    cx.notify();
+                                    return;
+                                }
                                 let refused = (*call, why.why, why.unfinished);
                                 shell.refused.push_back(refused);
                                 cx.notify();
@@ -296,11 +338,14 @@ impl Shell {
             opening: None,
             panes: HashMap::new(),
             shown: None,
-            picked_run: None,
+            tabs: HashMap::new(),
+            asked_shell: HashMap::new(),
+            shell_refused: None,
+            focus_next: None,
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
             graph_fitted: true,
-            ghostty: std::sync::Arc::new(|_| todo!("open Ghostty")),
+            ghostty: std::sync::Arc::new(open_ghostty),
         };
         let rail = shell.rail.clone();
         shell.hear_rail(&rail, cx);
@@ -353,17 +398,27 @@ impl Shell {
         self.panes.get(&self.shown?).cloned()
     }
 
-    /// Shows the run's terminal: a pick from the rail's runs beats the picked step.
+    /// Opens the run in a tab of the window's page.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "the rail's run lines call it once they pick")
     )]
     pub(crate) fn pick_run(&mut self, run: RunKey, cx: &mut Context<'_, Self>) {
-        self.picked_run = Some(run);
+        self.open_run(&run, cx);
         self.sync_pane(cx);
     }
 
-    /// The page shows the terminal of the picked run, step or patch, with a pane of its own.
+    fn open_run(&mut self, run: &RunKey, cx: &mut Context<'_, Self>) {
+        let Some(view) = self.store.read(cx).page().cloned() else {
+            return;
+        };
+        self.tabs
+            .entry((None, view.summary.id))
+            .or_default()
+            .open_run(&view, run);
+    }
+
+    /// The page shows the terminal of its selected tab, with a pane of its own.
     pub(crate) fn sync_pane(&mut self, cx: &mut Context<'_, Self>) {
         let before = self.shown;
         self.show_picked_pane(cx);
@@ -377,18 +432,7 @@ impl Shell {
     }
 
     fn show_picked_pane(&mut self, cx: &mut Context<'_, Self>) {
-        let picked =
-            self.store.read(cx).page().and_then(|view| {
-                picked_run(view, self.picked_step.as_ref(), self.picked_run.as_ref())
-            });
-        let Some(picked) = picked else {
-            self.shown = None;
-            cx.notify();
-            return;
-        };
-        let terminal = picked.terminal;
-        self.pane_for(picked, cx);
-        self.shown = Some(terminal);
+        self.shown = self.sync_tabs(None, cx);
         cx.notify();
     }
 
@@ -405,16 +449,7 @@ impl Shell {
             .collect();
         let mut terminals = Vec::new();
         for id in ids {
-            let patch = self.widget_patch(&id, cx);
-            let picked = patch
-                .and_then(|patch| self.store.read(cx).view(patch))
-                .and_then(|view| picked_run(view, None, None));
-            if let Some(picked) = picked {
-                terminals.push(picked.terminal);
-                if Some(picked.terminal) != self.shown {
-                    self.pane_for(picked, cx);
-                }
-            }
+            terminals.extend(self.sync_tabs(Some(id), cx));
         }
         terminals
     }
@@ -515,8 +550,7 @@ impl Shell {
         if self.dock.main_page().is_some_and(|main| main.id == id) {
             return self.shown;
         }
-        let view = self.store.read(cx).view(self.widget_patch(id, cx)?)?;
-        picked_run(view, None, None).map(|picked| picked.terminal)
+        self.tab_terminal(&self.page_key(id), cx)
     }
 
     /// Focus is in a terminal: the patch page's, or the review page's Session tab.
@@ -692,7 +726,7 @@ impl Shell {
             cx.notify();
         });
         self.picked_step = None;
-        self.picked_run = None;
+        self.forget_defaults();
         self.close_review(cx);
         self.sync_pane(cx);
     }
@@ -704,8 +738,15 @@ impl Shell {
             self.rail
                 .update(cx, |rail, cx| rail.step_picked(patch, &step, cx));
         }
+        let latest = self
+            .store
+            .read(cx)
+            .page()
+            .and_then(|view| picked_run(view, Some(&step), None).and_then(|picked| picked.run));
         self.picked_step = Some(step);
-        self.picked_run = None;
+        if let Some(run) = latest {
+            self.open_run(&run, cx);
+        }
         self.close_review(cx);
         self.sync_pane(cx);
     }
@@ -715,7 +756,7 @@ impl Shell {
     fn pick_moved(&mut self, cx: &mut Context<'_, Self>) {
         self.close_review(cx);
         self.picked_step = None;
-        self.picked_run = None;
+        self.forget_defaults();
         self.graph_fitted = true;
         self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
         if let (Some(watch), Some(pick)) = (&self.watch, self.store.read(cx).pick) {
@@ -815,8 +856,8 @@ impl Shell {
             .into_any_element()
     }
 
-    /// The picked patch's page: header, workflow graph, and an empty state
-    /// where the terminal goes.
+    /// The picked patch's page: the tab bar, the workflow graph, and the
+    /// selected tab's terminal.
     pub(crate) fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
         if let Some(review) = &self.review {
             return review.clone().into_any_element();
@@ -828,12 +869,10 @@ impl Shell {
         else {
             return empty(theme, "Pick a patch to see it here.");
         };
-        let now = epoch_second();
-        let mut page = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(PatchHeader::new(summary, now).theme(theme.clone()));
+        let patch = summary.id;
+        let bar = self.tab_bar(None, theme, cx);
+        let store = self.store.read(cx);
+        let mut page = div().size_full().flex().flex_col().child(bar);
         if let Some(view) = store.page() {
             page = page.child(
                 WorkflowGraph::new(page_graph(view))
@@ -861,13 +900,14 @@ impl Shell {
                     None => empty(theme, "The terminal opens here."),
                 }),
         )
+        .children(self.shell_refusal(patch, theme))
         .into_any_element()
     }
 }
 
 /// The patch page instances past the window's own, and what the menu bar does.
 impl Shell {
-    /// A patch page of its own: header, graph and terminal of its patch. The
+    /// A patch page of its own: tabs, graph and terminal of its patch. The
     /// review page and the step picks belong to the window's page.
     pub(crate) fn other_page(
         &self,
@@ -883,12 +923,11 @@ impl Shell {
         else {
             return empty(theme, "Pick a patch to see it here.");
         };
-        let mut page = div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(PatchHeader::new(summary, epoch_second()).theme(theme.clone()));
-        let view = store.view(summary.id);
+        let patch = summary.id;
+        let bar = self.tab_bar(self.page_key(id), theme, cx);
+        let store = self.store.read(cx);
+        let mut page = div().size_full().flex().flex_col().child(bar);
+        let view = store.view(patch);
         if let Some(view) = view {
             page = page.child(
                 WorkflowGraph::new(page_graph(view))
@@ -911,6 +950,7 @@ impl Shell {
             Some(pane) => div().size_full().child(pane.clone()).into_any_element(),
             None => empty(theme, "The terminal opens here."),
         }))
+        .children(self.shell_refusal(patch, theme))
         .into_any_element()
     }
 
@@ -1380,7 +1420,14 @@ impl Shell {
                     .any(|w| w.kind == *kind && !w.hidden)
             })
             .collect();
+        let (tabs, selected) = self.page_tabs(&None, cx);
+        let closes = selected
+            .and_then(|at| tabs.get(at))
+            .is_some_and(|tab| matches!(tab.kind, TabKind::Shell | TabKind::Preview));
         let state = MenuState {
+            new_shell: self.takes_shell(&None, cx),
+            close_tab: closes,
+            tabs: tabs.len(),
             shown,
             theme: self.theme_choice,
             ..self.menu_state(cx)
@@ -1500,6 +1547,7 @@ impl Render for Shell {
                 shell.show_refusal(&call, why, unfinished, window, cx);
             });
         }
+        self.take_keys(window, cx);
         if self.menu_bar {
             self.sync_menus(cx);
         }
@@ -1600,6 +1648,48 @@ impl Render for Shell {
             .on_action(cx.listener(|_, _: &menus::ReportIssue, _, cx| {
                 cx.open_url("https://github.com/kcne/patchbay/issues/new");
             }))
+            .on_action(
+                cx.listener(|this, _: &menus::NewShell, window, cx| this.new_shell(window, cx)),
+            )
+            .on_action(
+                cx.listener(|this, _: &menus::CloseTab, window, cx| this.close_tab(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &menus::PreviousTab, window, cx| {
+                this.next_tab(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::NextTab, window, cx| {
+                this.next_tab(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::OpenInGhostty, window, cx| {
+                this.ghostty_here(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab1, window, cx| {
+                this.tab_at(0, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab2, window, cx| {
+                this.tab_at(1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab3, window, cx| {
+                this.tab_at(2, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab4, window, cx| {
+                this.tab_at(3, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab5, window, cx| {
+                this.tab_at(4, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab6, window, cx| {
+                this.tab_at(5, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab7, window, cx| {
+                this.tab_at(6, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab8, window, cx| {
+                this.tab_at(7, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::Tab9, window, cx| {
+                this.tab_at(8, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &menus::About, window, cx| this.about(window, cx)))
             // The ask card's keys; a terminal that has focus keeps them for itself.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
@@ -1674,7 +1764,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_picked_patch_shows_its_header_and_graph(cx: &mut TestAppContext) {
+    fn a_picked_patch_shows_its_tabs_and_graph(cx: &mut TestAppContext) {
         let (tell, heard) = mpsc::channel();
         let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
             1, "running",
@@ -1695,7 +1785,7 @@ mod tests {
 
         cx.simulate_keystrokes("down");
 
-        assert!(cx.debug_bounds("patch-header").is_some());
+        assert!(cx.debug_bounds("tab-bar").is_some());
         assert!(cx.debug_bounds("workflow-graph").is_some());
         assert!(cx.debug_bounds("graph-step-resolve").is_some());
     }

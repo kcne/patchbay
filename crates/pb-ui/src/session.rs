@@ -36,10 +36,11 @@ pub enum TerminalCall {
     },
 }
 
-/// The run whose terminal the pane shows.
+/// The terminal the pane shows, and how its run or tab stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Picked {
-    pub run: RunKey,
+    /// The run it is of; none for a patch terminal.
+    pub run: Option<RunKey>,
     pub terminal: TerminalId,
     pub state: RunState,
     /// When the run ended, if it has.
@@ -77,7 +78,7 @@ pub(crate) fn picked_run(
         latest(true).or_else(|| latest(false))
     }?;
     Some(Picked {
-        run: found.key.clone(),
+        run: Some(found.key.clone()),
         terminal: found.terminal?,
         state: found.state,
         ended: found.ended,
@@ -254,6 +255,11 @@ impl SessionPane {
     pub(crate) fn cursor_shown(&mut self, cx: &mut Context<'_, Self>) -> bool {
         self.pane
             .update(cx, |pane, _| pane.terminal_mut().frame().cursor.is_some())
+    }
+
+    /// The title the program set for its terminal.
+    pub(crate) fn title(&self, cx: &App) -> Option<String> {
+        self.pane.read(cx).terminal().title().map(str::to_string)
     }
 
     /// The line under the terminal, when there is one.
@@ -1311,24 +1317,47 @@ mod tests {
         assert!(!in_terminal(&rig, cx));
     }
 
-    #[gpui::test]
-    fn keys_typed_as_the_terminal_gives_way_to_the_next_runs_answer_no_ask(
-        cx: &mut TestAppContext,
-    ) {
-        let (rig, cx) = open(cx, live_run());
-        let answers = with_permission(&rig, cx);
+    /// [`live_run`] with a shell tab, open or `closed`.
+    fn with_shell(closed: bool) -> PatchView {
+        let mut json = serde_json::to_value(live_run()).expect("json");
+        let mut shell = json!({
+            "terminal": term(9).to_string(), "kind": "shell",
+            "opened": "2026-11-16T11:00:00Z",
+        });
+        if closed {
+            shell["closed"] = json!("2026-11-16T11:30:00Z");
+        }
+        json["terminals"] = json!([shell]);
+        serde_json::from_value(json).expect("a patch view")
+    }
+
+    /// The person is typing in a shell tab beside the run.
+    fn in_a_shell(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
+        let (rig, cx) = open(cx, with_shell(false));
+        focus_shell(&rig, cx);
+        cx.simulate_keystrokes("cmd-2");
+        settle(cx);
+        assert_eq!(shown(&rig, cx), Some(term(9)));
         focus_pane(&rig, cx);
+        (rig, cx)
+    }
+
+    /// The shell exits under the person, and the page shows the run again.
+    fn shell_exits(rig: &Rig, cx: &mut VisualTestContext) {
+        let _ = rig.tell.send(Heard::Patch(Box::new(with_shell(true))));
+        settle(cx);
+    }
+
+    #[gpui::test]
+    fn keys_typed_as_the_terminal_gives_way_to_another_answer_no_ask(cx: &mut TestAppContext) {
+        let (rig, cx) = in_a_shell(cx);
+        let answers = with_permission(&rig, cx);
         cx.simulate_keystrokes("a");
         settle(cx);
         assert_eq!(answers.try_iter().count(), 0, "the terminal's key");
 
-        let done = run("p1/impl#1", "done", Some(1), Some("2026-11-16T10:00:00Z"));
-        let next = run("p1/qa#1", "live", Some(2), Some("2026-11-16T10:31:00Z"));
-        let _ = rig
-            .tell
-            .send(Heard::Patch(Box::new(view(vec![done], vec![next]))));
-        settle(cx);
-        assert_eq!(shown(&rig, cx), Some(term(2)));
+        shell_exits(&rig, cx);
+        assert_eq!(shown(&rig, cx), Some(term(1)));
         cx.simulate_keystrokes("d");
         settle(cx);
 
@@ -1406,14 +1435,8 @@ mod tests {
 
     #[gpui::test]
     fn enter_typed_as_the_terminal_gives_way_goes_into_no_other(cx: &mut TestAppContext) {
-        let (rig, cx) = open(cx, live_run());
-        focus_pane(&rig, cx);
-        let done = run("p1/impl#1", "done", Some(1), Some("2026-11-16T10:00:00Z"));
-        let next = run("p1/qa#1", "live", Some(2), Some("2026-11-16T10:31:00Z"));
-        let _ = rig
-            .tell
-            .send(Heard::Patch(Box::new(view(vec![done], vec![next]))));
-        settle(cx);
+        let (rig, cx) = in_a_shell(cx);
+        shell_exits(&rig, cx);
         let _ = typed(&rig);
 
         cx.simulate_keystrokes("enter y");
@@ -1454,25 +1477,19 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         for over in ["dialog", "queue"] {
-            let (rig, cx) = open(cx, live_run());
+            let (rig, cx) = in_a_shell(cx);
             let (answer, answers) = mpsc::channel();
             rig.shell
                 .update_in(cx, |shell, _, _| shell.answers = Some(answer));
             let ask = crate::store::tests::ask(1, 1, "permission");
             let _ = rig.tell.send(Heard::Asks(vec![ask]));
             settle(cx);
-            focus_pane(&rig, cx);
             match over {
                 "dialog" => cx.dispatch_action(crate::menus::About),
                 _ => cx.simulate_keystrokes("cmd-k"),
             }
             settle(cx);
-            let done = run("p1/impl#1", "done", Some(1), Some("2026-11-16T10:00:00Z"));
-            let next = run("p1/qa#1", "live", Some(2), Some("2026-11-16T10:31:00Z"));
-            let _ = rig
-                .tell
-                .send(Heard::Patch(Box::new(view(vec![done], vec![next]))));
-            settle(cx);
+            shell_exits(&rig, cx);
 
             cx.simulate_keystrokes("escape");
             settle(cx);

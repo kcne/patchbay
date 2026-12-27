@@ -8,7 +8,7 @@ use std::time::Duration;
 use pb_client::{CallError, Client, ConnectError};
 use pb_proto::{
     AskAnswer, DiffView, Empty, ErrorData, Event, EventBody, Handoff, Method, PatchDiff, PatchId,
-    PatchList, TerminalId, TerminalInput, TerminalResize, Topic, code,
+    PatchList, TerminalId, TerminalInput, TerminalOpenedResult, TerminalResize, Topic, code,
 };
 
 use crate::review::ReviewCall;
@@ -27,7 +27,8 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// `Heard::Answered`. `terminals` carries the session pane's watching, typing
 /// and resizing; frames come back as `Heard::Terminal`. `reviews` carries the
 /// review page's reads; they come back as `Heard::Diff` and `Heard::Handoff`.
-/// `commands` carries the Patch menu's calls; only a refusal comes back.
+/// `commands` carries the Patch menu's and the tab bar's calls; a refusal comes
+/// back, and so does the shell tab `terminal.open` opened.
 pub struct Calls {
     pub watch: Receiver<PatchId>,
     pub answers: Receiver<AskAnswer>,
@@ -151,8 +152,16 @@ fn listen(
         }
         while let Ok(command) = calls.commands.try_recv() {
             let result = client.call::<serde_json::Value>(command.clone());
-            let Err(error) = result else {
-                continue;
+            let error = match result {
+                Ok(result) => {
+                    if let Some(opened) = shell_opened(&command, result)
+                        && tell.send(opened).is_err()
+                    {
+                        return false;
+                    }
+                    continue;
+                }
+                Err(error) => error,
             };
             let broke = matches!(error, CallError::Broken(_));
             let why = refusal(error);
@@ -251,6 +260,18 @@ fn listen(
             Err(error) => return tell.send(Heard::Lost(error.to_string())).is_ok(),
         }
     }
+}
+
+/// What to tell the app about a call that worked.
+fn shell_opened(command: &Method, result: serde_json::Value) -> Option<Heard> {
+    let Method::TerminalOpen(call) = command else {
+        return None;
+    };
+    let opened: TerminalOpenedResult = serde_json::from_value(result).ok()?;
+    Some(Heard::ShellOpened {
+        patch: call.patch,
+        terminal: opened.terminal,
+    })
 }
 
 /// Tells the pane why the daemon refused its call; a broken connection comes back

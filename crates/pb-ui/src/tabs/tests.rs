@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::session::{SessionPane, TerminalCall};
-use crate::shell::bind_keys;
+use crate::shell::{Shell, bind_keys};
 use crate::store::Heard;
 use crate::store::tests::{ask_with, patch};
 
