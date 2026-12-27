@@ -13597,3 +13597,98 @@ fn a_session_phase_sends_no_notes() {
     settle();
     assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
 }
+
+/// Forgets the notes taken so far: a reopened Conductor counts them from 1.
+fn forget_notes(fixture: &Fixture) {
+    for n in 1..=fixture.notes().len() {
+        let file = fixture.root.join("calls").join(format!("note-{n}"));
+        or_panic(fs::remove_file(file), "forget a note");
+    }
+}
+
+#[test]
+#[ignore = "qa: resuming a paused finished patch tells the Conductor the phase finished again"]
+fn qa_a_paused_and_resumed_finished_patch_is_not_told_finished_again() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    or_panic(client.pause(&patch), "patch.pause");
+    settle();
+    forget_notes(&fixture);
+
+    or_panic(client.resume(&patch), "patch.resume");
+
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    settle();
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+#[test]
+#[ignore = "qa: reopening a finished patch tells the Conductor the phase finished again"]
+fn qa_a_closed_and_reopened_finished_patch_is_not_told_finished_again() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    settle();
+    forget_notes(&fixture);
+
+    or_panic(client.reopen(&patch), "patch.reopen");
+
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    settle();
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+#[test]
+fn qa_an_empty_milestone_list_sends_nothing() {
+    let (fixture, _daemon, mut client) = with_notes();
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("milestones = []\n", "exit 1"), "fix it")),
+        "patch.start",
+    );
+
+    eventually("the ask opens", || {
+        (fixture.ask_kinds(&patch).len() == 1).then_some(())
+    });
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+#[test]
+fn qa_a_restart_tells_nothing_again() {
+    let (fixture, mut daemon, mut client) = with_notes();
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    or_panic(daemon.child.kill(), "kill serve");
+    or_panic(daemon.child.wait(), "wait serve");
+    forget_notes(&fixture);
+
+    let _daemon = fixture.serve();
+
+    settle();
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
