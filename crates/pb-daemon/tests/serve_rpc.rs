@@ -13840,3 +13840,93 @@ fn a_resumed_conductor_opens_without_a_skill_that_is_gone() {
     let argv = fixture.conductor_argv(2);
     assert_eq!(flag_value(&argv, "--plugin-dir"), None, "{argv:?}");
 }
+
+/// Reads pastes as [`PASTES`] does, but the first is taken only on its third
+/// Enter; `taken` then says how many pastes had arrived by then.
+const DEAF_PASTES: &str = r#"$| = 1; my $buf = ""; my $k = 0; my $enters = 0; my $taken = 0;
+while (sysread(STDIN, my $chunk, 4096)) {
+  $buf .= $chunk;
+  while ($buf =~ s/^(?:\e\[200~(.*?)\e\[201~|(\r))//s) {
+    if (defined $1) {
+      $k++;
+      open my $f, ">", "$ARGV[0]/note.tmp" or die; print $f $1; close $f;
+      rename "$ARGV[0]/note.tmp", "$ARGV[0]/note-$k" or die;
+      next;
+    }
+    $enters++;
+    next if !$taken && $enters < 3;
+    if (!$taken) {
+      open my $f, ">", "$ARGV[0]/taken.tmp" or die; print $f $k; close $f;
+      rename "$ARGV[0]/taken.tmp", "$ARGV[0]/taken" or die;
+    }
+    $taken = 1;
+    print "$k\n";
+  }
+}"#;
+
+#[test]
+fn a_run_waiting_on_a_typed_note_enters_it_again() {
+    let fixture = Fixture::new();
+    let pastes = fixture.root.join("deaf.pl");
+    or_panic(fs::write(&pastes, DEAF_PASTES), "the paste reader");
+    fixture.conductor(&format!(
+        "stty raw -echo\n\
+         message=; seen=\n\
+         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
+         if [ \"$message\" ]; then submits launch; stops ok; else begins; fi\n\
+         perl {pastes} {calls} | while read -r k; do submits note; stops ok; done",
+        pastes = pastes.display(),
+        calls = fixture.root.join("calls").display(),
+    ));
+    fixture.fake("exit 127");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("(Check) started");
+
+    or_panic(client.follow_up(&patch, None, "again"), "patch.follow_up");
+
+    let taken = fixture.root.join("calls").join("taken");
+    let pasted = eventually("the note is taken", || fs::read_to_string(&taken).ok());
+    assert_eq!(pasted, "1", "{:?}", fixture.notes());
+    fixture.notes_with("again");
+}
+
+#[test]
+fn notes_a_conductor_exited_on_reach_the_next_one() {
+    let fixture = Fixture::new();
+    let pastes = fixture.root.join("pastes.pl");
+    or_panic(fs::write(&pastes, PASTES), "the paste reader");
+    let first = fixture.root.join("first");
+    let dropped = fixture.root.join("dropped");
+    fixture.conductor(&format!(
+        "stty raw -echo\n\
+         message=; seen=\n\
+         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
+         if [ \"$message\" ]; then submits launch; stops ok; else begins; fi\n\
+         if [ ! -f {first} ]; then\n\
+           : > {first}\n\
+           perl -e '$/ = \"\\e[201~\\r\"; my $note = <STDIN>; print $note' > {dropped}\n\
+           exit 0\n\
+         fi\n\
+         perl {pastes} {calls} | while read -r k; do submits note; stops ok; done",
+        first = first.display(),
+        dropped = dropped.display(),
+        pastes = pastes.display(),
+        calls = fixture.root.join("calls").display(),
+    ));
+    fixture.fake("exit 127");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+
+    fixture.notes_with("(Check) started");
+    assert_eq!(fixture.conductor_launches(), 2);
+}
