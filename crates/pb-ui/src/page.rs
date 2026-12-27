@@ -1,4 +1,4 @@
-//! The patch page's components: the header and the workflow graph.
+//! The patch page's workflow graph.
 
 use std::rc::Rc;
 
@@ -7,125 +7,20 @@ use gpui::{
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
     prelude::FluentBuilder as _, px,
 };
-use pb_proto::{PatchStatus, PatchSummary, StepId};
+use pb_proto::StepId;
 use pb_theme::{SIZE_GRAPH, SIZE_STEP_H, SIZE_STEP_W, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Theme};
 
-use crate::components::{Key, Led, Tone};
+use crate::components::{Led, Tone};
 use crate::graph::{EdgeMark, GAP_X, GraphLayout, PageGraph, Place, Port, StepMark};
 use crate::skin::{tokens, typeset};
-use crate::store::{GroupKind, group_of};
 
-/// How long a status has held, as the header says it: `45s`, `3m`, `2h`, `4d`.
-/// None when the daemon doesn't know (the epoch, for a stuck row).
-pub(crate) fn held_for(since_second: i64, now_second: i64) -> Option<String> {
-    if since_second <= 0 {
-        return None;
-    }
-    Some(duration_text(now_second - since_second))
-}
-
-/// A length of time as the header and the rail say it: `45s`, `3m`, `2h`, `4d`.
+/// A length of time as the rail and the panes say it: `45s`, `3m`, `2h`, `4d`.
 pub(crate) fn duration_text(seconds: i64) -> String {
     match seconds.max(0) {
         seconds @ 0..60 => format!("{seconds}s"),
         seconds @ 60..3600 => format!("{}m", seconds / 60),
         seconds @ 3600..86400 => format!("{}h", seconds / 3600),
         seconds => format!("{}d", seconds / 86400),
-    }
-}
-
-fn status_text(status: PatchStatus) -> String {
-    status.to_string().replace('-', " ")
-}
-
-/// The header's word: the list's group for the patch, so the two agree.
-fn status_word(summary: &PatchSummary) -> String {
-    match group_of(summary) {
-        Some(GroupKind::Stuck) => "stuck".to_string(),
-        _ => status_text(summary.status),
-    }
-}
-
-/// The header's LED: the tone of the list's group for the patch.
-fn status_tone(summary: &PatchSummary) -> Tone {
-    group_of(summary).map_or(Tone::Quiet, Tone::from)
-}
-
-/// The page's top line: the patch's name, status and how long it held, its
-/// step and branch, and Pop out (not yet working).
-#[derive(IntoElement)]
-pub struct PatchHeader {
-    summary: PatchSummary,
-    held: Option<String>,
-    theme: Option<Theme>,
-}
-
-impl PatchHeader {
-    pub fn new(summary: &PatchSummary, now_second: i64) -> Self {
-        Self {
-            held: held_for(summary.status_since.as_second(), now_second),
-            summary: summary.clone(),
-            theme: None,
-        }
-    }
-
-    pub fn theme(mut self, theme: Theme) -> Self {
-        self.theme = Some(theme);
-        self
-    }
-}
-
-impl RenderOnce for PatchHeader {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = self.theme.unwrap_or_else(|| tokens(cx));
-        let summary = self.summary;
-        let status = match &self.held {
-            Some(held) => format!("{} {held}", status_word(&summary)),
-            None => status_word(&summary),
-        };
-        let place = [
-            summary.step.as_ref().map(ToString::to_string),
-            Some(summary.branch.clone()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect::<Vec<_>>()
-        .join("  ");
-        let name = summary.name.clone();
-        div()
-            .debug_selector(|| "patch-header".to_string())
-            .h(px(pb_theme::SIZE_PANEL_HEAD))
-            .flex_none()
-            .px(px(SPACE_4))
-            .flex()
-            .items_center()
-            .gap(px(SPACE_3))
-            .border_b_1()
-            .border_color(theme.line)
-            .child(
-                typeset(div(), pb_theme::HEADING)
-                    .text_color(theme.text_1)
-                    .child(name),
-            )
-            .child(Led::new(status_tone(&summary)).theme(theme.clone()))
-            .child(
-                typeset(div(), pb_theme::SMALL)
-                    .text_color(theme.text_2)
-                    .child(status),
-            )
-            .child(
-                typeset(div(), pb_theme::MONO_XS)
-                    .flex_1()
-                    .truncate()
-                    .text_color(theme.text_3)
-                    .child(place),
-            )
-            .child(
-                Key::new("Pop out")
-                    .hint("⌘O")
-                    .disabled(true)
-                    .theme(theme.clone()),
-            )
     }
 }
 
@@ -614,19 +509,6 @@ pub(crate) mod tests {
     use crate::graph::{edge_marks, lay_out, tests::ship_view, words_width};
 
     #[test]
-    fn a_status_held_reads_in_the_largest_unit() {
-        assert_eq!(held_for(1000, 1045).as_deref(), Some("45s"));
-        assert_eq!(held_for(1000, 1000 + 180).as_deref(), Some("3m"));
-        assert_eq!(held_for(1000, 1000 + 7200).as_deref(), Some("2h"));
-        assert_eq!(held_for(1000, 1000 + 4 * 86400).as_deref(), Some("4d"));
-    }
-
-    #[test]
-    fn an_unknown_time_shows_no_age() {
-        assert_eq!(held_for(0, 5000), None);
-    }
-
-    #[test]
     fn a_loop_runs_under_its_steps_and_a_forward_edge_in_an_elbow() {
         let view = ship_view();
         let layout = lay_out(&view);
@@ -835,22 +717,6 @@ pub(crate) mod tests {
             .filter(|piece| piece.w > LINE)
             .map(|piece| (piece.y, piece.x, piece.x + piece.w))
             .collect()
-    }
-
-    #[test]
-    fn a_stuck_patch_reads_stuck_in_the_lists_tone() {
-        let mut summary = crate::store::tests::patch(1, "running");
-        summary.stuck = Some(pb_proto::Stuck {
-            error: "the log does not fold".to_string(),
-        });
-
-        assert_eq!(status_word(&summary), "stuck");
-        assert_eq!(status_tone(&summary), Tone::Failed);
-    }
-
-    #[test]
-    fn a_finished_patch_says_so_in_its_header() {
-        assert_eq!(status_text(PatchStatus::Finished), "finished");
     }
 
     #[test]

@@ -17,11 +17,12 @@ use crate::card::Answering;
 use crate::components::{GroupHead, Key, Led, PatchRow, Tone};
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
-use crate::page::{PatchHeader, WorkflowGraph};
+use crate::page::WorkflowGraph;
 use crate::rail::{AskRail, Form};
 use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
 use crate::store::{GroupKind, Heard, Link, Refusal, Store};
+use crate::tabs::{Tab, TabBar, TabKind};
 use crate::toolbar::Toolbar;
 
 /// The groups of the sidebar, in order.
@@ -155,12 +156,13 @@ pub(crate) fn entries() -> Vec<Entry> {
             "Patch row",
             patch_row_specimen,
         ),
-        entry(
-            Group::PatchPage,
-            "patch-header",
-            "Patch header",
-            patch_header_specimen,
-        ),
+        Entry {
+            group: Group::PatchPage,
+            slug: "tab-bar",
+            name: "Tab bar",
+            states: &["runs", "ended", "preview", "overflow", "closed"],
+            render: tab_bar_specimen,
+        },
         Entry {
             group: Group::PatchPage,
             slug: "review-page",
@@ -1113,19 +1115,75 @@ fn patch_row_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyEleme
         .into_any_element()
 }
 
-fn patch_header_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .child(
-            PatchHeader::new(&sample(3, "the-patch-page", PatchStatus::Running), 0)
-                .theme(s.theme.clone()),
-        )
-        .child(
-            PatchHeader::new(&sample(1, "ask-queue", PatchStatus::NeedsYou), 0)
-                .theme(s.theme.clone()),
-        )
-        .into_any_element()
+fn tab_bar_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    let Ok(terminal) =
+        serde_json::from_value(serde_json::json!("00000000-0000-0000-0001-000000000001"))
+    else {
+        return div().into_any_element();
+    };
+    let tab = |kind: TabKind, label: &str| Tab {
+        kind,
+        terminal,
+        run: label
+            .contains('#')
+            .then(|| "p1/build#1".parse().ok())
+            .flatten(),
+        label: label.to_string(),
+    };
+    let conductor = tab(TabKind::Conductor, "Conductor");
+    let live = |asking| TabKind::Run {
+        ended: false,
+        asking,
+    };
+    let (tabs, selected) = match s.state {
+        "ended" => (
+            vec![
+                conductor,
+                tab(
+                    TabKind::Run {
+                        ended: true,
+                        asking: false,
+                    },
+                    "build#2",
+                ),
+                tab(live(false), "qa#1"),
+            ],
+            1,
+        ),
+        "preview" => (
+            vec![
+                conductor,
+                tab(TabKind::Shell, "shell"),
+                tab(TabKind::Preview, "build#1"),
+            ],
+            2,
+        ),
+        "overflow" => (
+            std::iter::once(conductor)
+                .chain((1..=12).map(|n| tab(TabKind::Shell, &format!("cargo watch {n}"))))
+                .collect(),
+            0,
+        ),
+        "closed" => (vec![conductor], 0),
+        _ => (
+            vec![
+                conductor,
+                tab(live(false), "build#2"),
+                tab(live(true), "qa#1"),
+                tab(TabKind::Shell, "shell"),
+                tab(TabKind::Shell, "vim notes"),
+            ],
+            1,
+        ),
+    };
+    let mut bar = TabBar::new("specimen-tabs", tabs)
+        .selected(Some(selected))
+        .on_close(|_, _, _| {})
+        .theme(s.theme.clone());
+    if s.state != "closed" {
+        bar = bar.plus(true, |menu, _, _| menu);
+    }
+    div().w_full().child(bar).into_any_element()
 }
 
 fn graph_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {

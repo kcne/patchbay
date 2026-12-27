@@ -377,6 +377,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use pb_proto::TerminalOpen;
 
     const LONG: Duration = Duration::from_secs(5);
 
@@ -830,6 +831,44 @@ mod tests {
             }
         }
         drop(heard);
+    }
+
+    #[test]
+    fn an_opened_shell_comes_back_with_its_terminal() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_by(stream, &seen_tx, |request| {
+                Some(match request["method"].as_str() {
+                    Some("terminal.open") => json!({"result": {"terminal": terminal()}}),
+                    _ => usual(request),
+                })
+            });
+        });
+        let patch: PatchId =
+            serde_json::from_value(json!("00000000-0000-0000-0000-000000000001")).expect("an id");
+        let (tell, heard) = mpsc::channel();
+        let (command, commands) = mpsc::channel();
+        let open = TerminalOpen::new(patch, pb_proto::TerminalKind::Shell);
+        command.send(Method::TerminalOpen(open)).expect("a command");
+        let sent = Calls {
+            commands,
+            ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
+        };
+        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+
+        let opened = loop {
+            if let Heard::ShellOpened { patch, terminal } =
+                heard.recv_timeout(LONG).expect("the shell")
+            {
+                break (patch, terminal);
+            }
+        };
+
+        assert_eq!(opened, (patch, terminal()));
     }
 
     #[test]

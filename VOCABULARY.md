@@ -228,6 +228,10 @@ Code: `TerminalOpened{terminal, kind, session?}`, `TerminalClosed{terminal}`. _A
 A plain `$SHELL` in the patch's workdir, on its branch, that the person opens with `+` or ⌘T beside the Conductor. The daemon spawns it over RPC, never the app; it lives until its tab or the patch closes, and outlives an app quit. There are no agent tabs.
 Code: `terminal.open {patch, kind: shell}`, `terminal.close`, `TerminalKind::Shell`. _Avoid:_ console, scratch terminal, agent tab.
 
+**Preview tab**
+The one tab, in italics at the end of the patch page's tab bar, that shows a run that is over, opened from the graph or the Runs list. The next one opened replaces it; its × or ⌘W closes it. A live run has a run tab instead.
+Code: `TabKind::Preview`. _Avoid:_ temporary tab, peek, ended tab.
+
 **Session**
 A harness's own conversation, which Continue resumes; a fork only for fan-out. As a driver, a phase that is one conversation and no graph. Bound to a run with its harness, version and directory.
 Code: `SessionBound`, `SessionId`, `SessionStarted`. _Avoid:_ session for a terminal.

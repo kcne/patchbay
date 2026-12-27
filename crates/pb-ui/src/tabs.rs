@@ -446,7 +446,9 @@ impl TabBar {
             }
             _ => None,
         };
-        let font = if tab.run.is_some() {
+        // Run keys are machine text; the preview's is in the system font, the
+        // only one of the two with an italic.
+        let font = if tab.run.is_some() && tab.kind != TabKind::Preview {
             pb_theme::MONO_XS
         } else {
             pb_theme::SMALL
