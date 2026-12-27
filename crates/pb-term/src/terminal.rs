@@ -240,6 +240,7 @@ pub struct Terminal {
     palette: Palette,
     size: GridSize,
     output: Output,
+    title: Option<String>,
     frame: Frame,
     /// Every row must be rebuilt: the first frame, a resize, a new palette.
     all_dirty: bool,
@@ -298,6 +299,7 @@ impl Terminal {
             palette,
             size,
             output,
+            title: None,
             frame,
             all_dirty: true,
             rebuilt: Vec::new(),
@@ -863,6 +865,15 @@ impl Terminal {
                     cell_width: self.size.cell_width,
                     cell_height: self.size.cell_height,
                 }),
+                Event::Title(title) => {
+                    let title = title.trim();
+                    self.title = (!title.is_empty()).then(|| title.to_string());
+                    continue;
+                }
+                Event::ResetTitle => {
+                    self.title = None;
+                    continue;
+                }
                 _ => continue,
             };
             // A closed receiver means nobody listens any more; nothing to do.
@@ -872,7 +883,7 @@ impl Terminal {
 
     /// The title the program set for its terminal, if it has one.
     pub fn title(&self) -> Option<&str> {
-        todo!("the terminal's title")
+        self.title.as_deref()
     }
 
     /// A palette entry, unless the program overrode it (OSC 4, 10, 11, 12).
