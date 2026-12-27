@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{Edge, Step, Workflow};
+use super::{ConductorSpec, Edge, Step, Workflow};
 use crate::StepId;
 
 /// Lowercase hex sha256 of a workflow's normalized model.
@@ -55,6 +55,8 @@ struct Canonical<'a> {
     // Absent stays absent, for workflows written before `max_phases`.
     #[serde(skip_serializing_if = "Option::is_none")]
     max_phases: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conductor: Option<&'a ConductorSpec>,
     steps: Vec<Step>,
     edges: Vec<Edge>,
 }
@@ -71,7 +73,7 @@ fn canonical(workflow: &Workflow) -> Value {
         start,
         max_runs,
         max_phases,
-        conductor: _,
+        conductor,
         steps,
         edges,
         layout: _,
@@ -89,6 +91,10 @@ fn canonical(workflow: &Workflow) -> Value {
         start,
         max_runs: *max_runs,
         max_phases: *max_phases,
+        // An empty table says what no table says.
+        conductor: conductor
+            .as_ref()
+            .filter(|table| **table != ConductorSpec::default()),
         steps,
         edges,
     };
