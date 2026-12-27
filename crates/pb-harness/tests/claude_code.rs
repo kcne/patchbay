@@ -1491,6 +1491,7 @@ fn conductor_run<'a>(fixture: &'a Fixture, resume: bool, message: &'a str) -> Co
         autonomy: Autonomy::Manual,
         model: None,
         effort: None,
+        plugin_dir: None,
         jobs: 4,
         claude: &fixture.claude,
         settings: &fixture.settings,
@@ -1643,4 +1644,35 @@ fn the_conductor_is_told_to_title_the_patch_first() {
     let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
     assert!(prompt.contains("`title` tool"), "{prompt}");
     assert!(prompt.contains("3 to 6 words"), "{prompt}");
+}
+
+// The `[conductor]` table (#443).
+
+#[test]
+fn the_conductor_launches_with_the_plugin_of_its_skill() {
+    let fixture = Fixture::new();
+    let plugin = PathBuf::from("/data/patches/p/conductor/plugin");
+
+    let spec = claude_code::conductor(&ConductorRun {
+        plugin_dir: Some(&plugin),
+        ..conductor_run(&fixture, false, "x")
+    });
+
+    assert_eq!(
+        value_after(&spec.args, "--plugin-dir"),
+        Some("/data/patches/p/conductor/plugin")
+    );
+}
+
+#[test]
+fn an_opening_message_is_the_skill_then_the_prompt_then_the_brief() {
+    let skill: pb_core::SkillRef = "project:conduct".parse().expect("a skill");
+
+    let both = claude_code::opening_message(Some(&skill), Some("closely"), "fix it");
+    let prompt = claude_code::opening_message(None, Some("closely"), "fix it");
+    let neither = claude_code::opening_message(None, None, "fix it");
+
+    assert_eq!(both, "/patchbay-worker:conduct closely\n\nfix it");
+    assert_eq!(prompt, "closely\n\nfix it");
+    assert_eq!(neither, "fix it");
 }

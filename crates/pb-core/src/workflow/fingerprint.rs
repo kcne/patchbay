@@ -71,6 +71,7 @@ fn canonical(workflow: &Workflow) -> Value {
         start,
         max_runs,
         max_phases,
+        conductor: _,
         steps,
         edges,
         layout: _,

@@ -9,10 +9,11 @@ use std::num::NonZeroU32;
 
 use jiff::Timestamp;
 use pb_core::{
-    DiagnosticId, Driver, Edge, EdgeSession, FanoutMode, HarnessId, Join, LaneSpec, MergeBy,
-    OnConflict, OnLaneFail, Origin, Outcome, PatchEvent, PermissionRule, PhaseNumber, Picker,
-    Review, ReviewScope, Reviewer, Severity, SkillName, SkillRef, SkillSource, Step, StepId,
-    StepKind, Workflow, WorkflowError, WorkflowFingerprint, WorkflowId, workflow_schema,
+    ConductorSpec, DiagnosticId, Driver, Edge, EdgeSession, Effort, FanoutMode, HarnessId, Join,
+    LaneSpec, MergeBy, Milestone, OnConflict, OnLaneFail, Origin, Outcome, PatchEvent,
+    PermissionRule, PhaseNumber, Picker, Review, ReviewScope, Reviewer, Severity, SkillName,
+    SkillRef, SkillSource, Step, StepId, StepKind, Workflow, WorkflowError, WorkflowFingerprint,
+    WorkflowId, workflow_schema,
 };
 
 const FEATURE: &str = include_str!("fixtures/feature.toml");
@@ -1425,4 +1426,132 @@ fn skill_source_changes_the_fingerprint() {
     let library = fingerprint(&agent_with("", "skill = \"library:review\""));
 
     assert_ne!(project, library);
+}
+
+// #443: the `[conductor]` table.
+
+const EVERY_KEY: &str = "harness = \"claude-code\"\nmodel = \"opus\"\neffort = \"high\"\nmilestones = [\"step-finished\", \"ask-opened\", \"phase-ended\"]\nskill = \"project:conduct\"\nprompt = \"watch tc\"\n";
+
+/// One agent step, with `conductor`'s lines as its `[conductor]` table.
+fn conducted(conductor: &str) -> String {
+    format!(
+        "name = \"C\"\nstart = \"a\"\n\n[conductor]\n{conductor}\n[[step]]\nid = \"a\"\nkind = \"agent\"\nharness = \"claude-code\"\n"
+    )
+}
+
+fn conductor_of(workflow: &Workflow) -> ConductorSpec {
+    match &workflow.conductor {
+        Some(conductor) => conductor.clone(),
+        None => panic!("no conductor table"),
+    }
+}
+
+#[test]
+fn a_workflow_without_conductor_has_none() {
+    let workflow = parse(FEATURE);
+
+    assert_eq!(workflow.conductor, None);
+}
+
+#[test]
+fn the_conductor_table_reads_every_key() {
+    let workflow = parse(&conducted(EVERY_KEY));
+
+    let conductor = conductor_of(&workflow);
+    assert_eq!(conductor.harness, Some(HarnessId::ClaudeCode));
+    assert_eq!(conductor.model.as_deref(), Some("opus"));
+    assert_eq!(conductor.effort, Some(Effort::High));
+    assert_eq!(
+        conductor.milestones,
+        [
+            Milestone::StepFinished,
+            Milestone::AskOpened,
+            Milestone::PhaseEnded
+        ]
+    );
+    assert_eq!(
+        conductor.skill.map(|skill| skill.to_string()).as_deref(),
+        Some("project:conduct")
+    );
+    assert_eq!(conductor.prompt.as_deref(), Some("watch tc"));
+    assert_eq!(parse(&to_toml(&workflow)), workflow);
+}
+
+#[test]
+fn an_unknown_conductor_key_is_refused_at_load() {
+    let error = parse_error(&conducted("modle = \"opus\"\n"));
+
+    assert_eq!(shape_path(&error), "conductor.modle");
+}
+
+#[test]
+fn an_unknown_milestone_is_refused_at_load() {
+    let error = parse_error(&conducted("milestones = [\"step-paused\"]\n"));
+
+    assert!(
+        shape_path(&error).starts_with("conductor.milestones"),
+        "{error}"
+    );
+    assert!(shape_message(&error).contains("step-paused"), "{error}");
+}
+
+#[test]
+fn a_duplicate_milestone_is_refused_at_load() {
+    let error = parse_error(&conducted(
+        "milestones = [\"ask-opened\", \"ask-opened\"]\n",
+    ));
+
+    assert!(
+        shape_path(&error).starts_with("conductor.milestones"),
+        "{error}"
+    );
+    assert!(shape_message(&error).contains("ask-opened"), "{error}");
+}
+
+#[test]
+fn a_conductor_skill_needs_a_source() {
+    let error = parse_error(&conducted("skill = \"conduct\"\n"));
+
+    assert_eq!(shape_path(&error), "conductor.skill");
+}
+
+#[test]
+fn milestones_default_to_all_four() {
+    let unmarked = conductor_of(&parse(&conducted("model = \"opus\"\n")));
+    let none = conductor_of(&parse(&conducted("milestones = []\n")));
+
+    assert_eq!(
+        unmarked.milestones,
+        [
+            Milestone::StepStarted,
+            Milestone::StepFinished,
+            Milestone::AskOpened,
+            Milestone::PhaseEnded
+        ]
+    );
+    assert!(none.milestones.is_empty());
+}
+
+#[test]
+fn the_conductor_table_enters_the_fingerprint() {
+    let bare_conducted = fingerprint(&conducted(""));
+    let model = fingerprint(&conducted("model = \"opus\"\n"));
+    let none = fingerprint(&conducted("model = \"opus\"\nmilestones = []\n"));
+
+    assert_ne!(model, bare_conducted);
+    assert_ne!(none, model);
+    // An empty table changes nothing the workflow does.
+    assert_eq!(
+        fingerprint(&conducted("")),
+        fingerprint(&conducted(
+            "milestones = [\"step-started\", \"step-finished\", \"ask-opened\", \"phase-ended\"]\n"
+        ))
+    );
+}
+
+#[test]
+fn the_conductor_table_round_trips_through_phase_started() {
+    let workflow = parse(&conducted(EVERY_KEY));
+
+    assert_eq!(json_roundtrip(&workflow), workflow);
 }
