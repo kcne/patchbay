@@ -383,6 +383,10 @@ impl<'a> Conductor<'a> {
     /// Lets the open one go: its token and, if it still runs, its program.
     fn forget(&mut self) {
         if let Some(open) = self.open.take() {
+            // Typed and never taken: the next one gets them.
+            if let Some(typed) = open.noting {
+                self.notes.splice(0..0, typed.lines);
+            }
             if open.heard {
                 self.heard.insert(open.session.as_str().to_string());
             }

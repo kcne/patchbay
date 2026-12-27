@@ -218,6 +218,8 @@ impl Conductor<'_> {
                             entered: now,
                         };
                     }
+                    // Nobody else enters them again while a run waits.
+                    Message::Waits if open.noting_in_time() => open.enter_again(host),
                     // Under a turn `claude` started meanwhile it waits.
                     Message::Typed { entered, .. } if busy => {
                         message = Message::Typed {

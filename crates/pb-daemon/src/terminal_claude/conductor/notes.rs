@@ -2,6 +2,7 @@
 //! Conductor is mid-turn or the person is typing into it, then arrive together
 //! as one message. Kept in memory only: a restart drops them.
 
+use std::mem;
 use std::time::{Duration, Instant};
 
 use super::turn::{ENTER_AGAIN, type_in};
@@ -13,8 +14,10 @@ use crate::stop::delay;
 const TYPING_QUIET: Duration = Duration::from_secs(5);
 
 /// Notes typed, whose turn hasn't begun.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(super) struct Typed {
+    /// Their lines, to queue again if the Conductor exits first.
+    pub(super) lines: Vec<String>,
     at: Instant,
     /// When the last Enter was sent.
     entered: Instant,
@@ -48,10 +51,10 @@ impl Conductor<'_> {
             Ok(()) => {
                 let now = Instant::now();
                 open.noting = Some(Typed {
+                    lines: mem::take(&mut self.notes),
                     at: now,
                     entered: now,
                 });
-                self.notes.clear();
             }
             Err(error) => ledger
                 .events
@@ -82,13 +85,14 @@ impl Open {
     /// Whether typed notes may still begin their turn.
     pub(super) fn noting_in_time(&self) -> bool {
         self.noting
+            .as_ref()
             .is_some_and(|typed| typed.at.elapsed() < self.taken_within)
     }
 
     /// An Enter that sent nothing is sent again, unless the person typed since:
     /// it would send their draft too. One that never does is given up, and the
     /// notes with it.
-    fn enter_again(&mut self, host: &dyn pb_pty::TerminalHost) {
+    pub(super) fn enter_again(&mut self, host: &dyn pb_pty::TerminalHost) {
         if !self.noting_in_time() {
             tracing::warn!("the Conductor didn't take the milestone notes");
             self.noting = None;
