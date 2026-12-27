@@ -60,6 +60,15 @@ pub(crate) fn check(
 
 /// Refuses a step of another harness: the daemon only drives Claude Code yet.
 pub(crate) fn claude_only(workflow: &ValidWorkflow) -> Result<(), String> {
+    let conductor = workflow.workflow().conductor.as_ref();
+    if let Some(harness) = conductor.and_then(|table| table.harness.as_ref())
+        && *harness != HarnessId::ClaudeCode
+    {
+        return Err(format!(
+            "`[conductor]`: harness `{}` isn't supported yet, only claude-code",
+            String::from(harness.clone())
+        ));
+    }
     for step in &workflow.workflow().steps {
         let harness = match step {
             Step::Agent(step) => &step.harness,

@@ -38,6 +38,7 @@ pub(super) fn input(
     host.write(&terminal, &bytes)
         .map_err(|error| refusal(error, run, terminal))?;
     escapes.sent(terminal, &bytes);
+    escapes.typed(terminal);
     Ok(())
 }
 

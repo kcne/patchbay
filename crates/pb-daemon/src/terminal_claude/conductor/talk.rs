@@ -733,7 +733,11 @@ impl Drawn {
 /// person or by the daemon. What a client types reaches the terminal without
 /// passing the patch's actor.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct Escapes(Arc<Mutex<HashMap<TerminalId, Instant>>>);
+pub(crate) struct Escapes {
+    escapes: Arc<Mutex<HashMap<TerminalId, Instant>>>,
+    /// When each terminal last got `terminal.input`: a person typing.
+    typed: Arc<Mutex<HashMap<TerminalId, Instant>>>,
+}
 
 impl Escapes {
     /// `bytes` were sent to `terminal`.
@@ -743,17 +747,33 @@ impl Escapes {
         }
     }
 
+    /// A client typed into `terminal`.
+    pub(crate) fn typed(&self, terminal: TerminalId) {
+        lock(&self.typed).insert(terminal, Instant::now());
+    }
+
+    pub(super) fn last_typed(&self, terminal: TerminalId) -> Option<Instant> {
+        lock(&self.typed).get(&terminal).copied()
+    }
+
     pub(super) fn last(&self, terminal: TerminalId) -> Option<Instant> {
         self.map().get(&terminal).copied()
     }
 
     pub(super) fn forget(&self, terminal: TerminalId) {
         self.map().remove(&terminal);
+        lock(&self.typed).remove(&terminal);
     }
 
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<TerminalId, Instant>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        lock(&self.escapes)
     }
+}
+
+fn lock(
+    times: &Mutex<HashMap<TerminalId, Instant>>,
+) -> std::sync::MutexGuard<'_, HashMap<TerminalId, Instant>> {
+    times.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether `bytes` hold an Esc or a Ctrl-C, plain or as a terminal with the

@@ -13422,10 +13422,12 @@ fn a_later_phases_table_changes_only_the_milestones() {
         "patch.start",
     );
     fixture.notes_with("phase 1 finished");
+    // A shell step takes no Follow up text, so phase 2 is an agent step, whose
+    // fake `claude` exits and leaves an ask.
     let second = WorkflowSource {
-        text: conducted(
-            "model = \"haiku\"\nmilestones = [\"phase-ended\"]\n",
-            "true",
+        text: AGENT.replace(
+            "start = \"work\"\n",
+            "start = \"work\"\n\n[conductor]\nmodel = \"haiku\"\nmilestones = [\"ask-opened\"]\n",
         ),
         path: "/nowhere/second.toml".to_string(),
     };
@@ -13435,8 +13437,9 @@ fn a_later_phases_table_changes_only_the_milestones() {
         "patch.follow_up",
     );
 
-    let notes = fixture.notes_with("phase 2 finished");
-    assert!(!notes.contains("p2/"), "{notes}");
+    let notes = fixture.notes_with("ask opened");
+    assert!(!notes.contains("p2/work#1 started"), "{notes}");
+    assert!(!notes.contains("p2/work#1 finished"), "{notes}");
     assert_eq!(fixture.conductor_launches(), 1);
     or_panic(daemon.child.kill(), "kill serve");
     or_panic(daemon.child.wait(), "wait serve");
@@ -13602,8 +13605,8 @@ fn only_the_listed_milestones_are_sent() {
     fixture.notes_with("finished: success");
     settle();
     let notes = fixture.notes().join("\n");
-    assert!(!notes.contains("started"), "{notes}");
-    assert!(!notes.contains("phase 1"), "{notes}");
+    assert!(!notes.contains("(Check) started"), "{notes}");
+    assert!(!notes.contains("[patchbay] phase"), "{notes}");
 }
 
 #[test]

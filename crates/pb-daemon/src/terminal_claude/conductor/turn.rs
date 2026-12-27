@@ -27,7 +27,7 @@ const BEFORE_ENTER: Duration = Duration::from_millis(100);
 
 /// How long after an Enter that sent nothing, as while `claude` starts,
 /// another is sent.
-const ENTER_AGAIN: Duration = Duration::from_secs(2);
+pub(super) const ENTER_AGAIN: Duration = Duration::from_secs(2);
 
 /// How long after a turn's end its status line, with the turn's cost, may come.
 const COST_WITHIN: Duration = Duration::from_secs(1);
@@ -202,7 +202,8 @@ impl Conductor<'_> {
                                 .to_string(),
                         );
                     }
-                    Message::Waits if !busy => {
+                    // Typed notes have yet to begin their turn.
+                    Message::Waits if !busy && !open.noting_in_time() => {
                         start = open.counts();
                         on(AgentSignal::Starting);
                         let text = open.told(&turn);
@@ -358,7 +359,7 @@ impl Open {
 }
 
 /// Types `message` into `terminal` as a paste, then sends it with Enter.
-fn type_in(
+pub(super) fn type_in(
     host: &dyn TerminalHost,
     terminal: TerminalId,
     message: &str,
