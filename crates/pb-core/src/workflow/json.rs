@@ -108,6 +108,7 @@ impl Workflow {
             start: raw.start,
             max_runs: raw.max_runs,
             max_phases: raw.max_phases,
+            conductor: None,
             steps,
             edges: raw.edges,
             layout: raw.layout,

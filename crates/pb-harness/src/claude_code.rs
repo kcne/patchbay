@@ -370,6 +370,12 @@ pub struct FirstMessage<'a> {
     pub report: ReportRule<'a>,
 }
 
+/// How every first message begins: the skill's call with the prompt as its
+/// arguments, or the prompt alone, then the brief.
+pub fn opening_message(skill: Option<&SkillRef>, prompt: Option<&str>, brief: &str) -> String {
+    todo!("{skill:?} {prompt:?} {brief}")
+}
+
 /// The first message of a fresh session.
 pub fn first_message(input: &FirstMessage<'_>) -> String {
     let mut parts = Vec::new();

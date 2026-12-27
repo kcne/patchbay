@@ -138,6 +138,7 @@ impl ValidWorkflow {
                 start: id,
                 max_runs: None,
                 max_phases: None,
+                conductor: None,
                 steps: vec![step],
                 edges: Vec::new(),
                 layout: Layout::default(),

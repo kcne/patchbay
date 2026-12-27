@@ -26,6 +26,8 @@ pub struct ConductorRun<'a> {
     pub model: Option<&'a str>,
     /// The session driver's effort.
     pub effort: Option<Effort>,
+    /// The plugin that carries the skill it starts with.
+    pub plugin_dir: Option<&'a Path>,
     /// Build jobs and test threads its commands may use.
     pub jobs: u32,
     /// The `claude` program.
