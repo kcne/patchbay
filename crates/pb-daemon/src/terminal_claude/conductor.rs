@@ -496,7 +496,19 @@ impl<'a> Conductor<'a> {
         let workdir = ledger.workdir().context("the patch has no workdir")?;
         let settings = self.write_settings()?;
         let opening = ledger.carried.opening();
-        let plugin = self.write_plugin(ledger, &opening)?;
+        // Only the opening message calls the skill, and no run is launched with
+        // it. Any other launch goes on without one that is gone by now.
+        let calls_skill = !launched && !message.is_empty();
+        let plugin = match self.write_plugin(ledger, &opening) {
+            Ok(plugin) => plugin,
+            Err(error) if !calls_skill => {
+                ledger.events.warning(&format!(
+                    "opening the Conductor without its skill: {error:#}"
+                ));
+                None
+            }
+            Err(error) => return Err(error),
+        };
         let autonomy = ledger
             .carried
             .autonomy()

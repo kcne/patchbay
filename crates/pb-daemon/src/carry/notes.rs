@@ -17,7 +17,7 @@ const QUOTED: usize = 2048;
 
 /// What the events of one `append_to` are told against: the patch before them.
 pub(super) struct Before {
-    finished: bool,
+    phase_done: bool,
     started: bool,
 }
 
@@ -37,7 +37,7 @@ impl CarriedPatch {
             _ => false,
         };
         Before {
-            finished: self.is_finished(),
+            phase_done: self.phase_done,
             started,
         }
     }
@@ -45,7 +45,7 @@ impl CarriedPatch {
     /// Keeps the note `event`, just applied, makes, if the phase's
     /// `[conductor]` lists its milestone.
     pub(super) fn note(&mut self, event: &PatchEvent, before: &Before, warn: &mut dyn FnMut(&str)) {
-        let finished = self.is_finished() && !before.finished;
+        let finished = self.phase_done && !before.phase_done;
         match event {
             PatchEvent::TerminalStarted { key, .. } if !before.started => {
                 let text = format!("{NOTE}{} started", self.run_name(key));
@@ -78,7 +78,7 @@ impl CarriedPatch {
                 self.keep_note(Milestone::AskOpened, note);
             }
             // One that finished was told as it did.
-            PatchEvent::PhaseEnded { phase, .. } if !before.finished => {
+            PatchEvent::PhaseEnded { phase, .. } if !before.phase_done => {
                 let text = format!("{NOTE}phase {} ended", number(*phase));
                 self.keep_note(Milestone::PhaseEnded, text);
             }
