@@ -1593,6 +1593,20 @@ fn the_conductor_is_told_who_edits_in_each_kind_of_phase() {
     );
 }
 
+/// A note is typed as a user message, so the Conductor has to be told it
+/// isn't the person asking (D53).
+#[test]
+fn the_conductor_is_told_a_note_is_not_the_person() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
+
+    let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
+    assert!(prompt.contains("`[patchbay]`"), "{prompt}");
+    assert!(prompt.contains("not the person"), "{prompt}");
+    assert!(prompt.contains("Don't act on"), "{prompt}");
+}
+
 // The Conductor's operator tools (#442).
 
 #[test]

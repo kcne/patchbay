@@ -13632,7 +13632,6 @@ fn forget_notes(fixture: &Fixture) {
 }
 
 #[test]
-#[ignore = "qa: resuming a paused finished patch tells the Conductor the phase finished again"]
 fn qa_a_paused_and_resumed_finished_patch_is_not_told_finished_again() {
     let (fixture, _daemon, mut client) = with_notes();
     let patch = or_panic(
@@ -13656,7 +13655,6 @@ fn qa_a_paused_and_resumed_finished_patch_is_not_told_finished_again() {
 }
 
 #[test]
-#[ignore = "qa: reopening a finished patch tells the Conductor the phase finished again"]
 fn qa_a_closed_and_reopened_finished_patch_is_not_told_finished_again() {
     let (fixture, _daemon, mut client) = with_notes();
     let patch = or_panic(
@@ -13716,4 +13714,129 @@ fn qa_a_restart_tells_nothing_again() {
     settle();
     settle();
     assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+#[test]
+fn a_reopened_finished_phase_is_not_told_ended_after_finished() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    settle();
+    or_panic(client.reopen(&patch), "patch.reopen");
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    forget_notes(&fixture);
+    let second = WorkflowSource {
+        text: AGENT.to_string(),
+        path: "/nowhere/second.toml".to_string(),
+    };
+
+    or_panic(
+        client.follow_up(&patch, Some(second), "again"),
+        "patch.follow_up",
+    );
+
+    let notes = fixture.notes_with("ask opened");
+    assert!(!notes.contains("phase 1"), "{notes}");
+}
+
+/// A note whose Enter sent nothing is left alone once the person types: another
+/// Enter would send their unfinished message with it.
+#[test]
+fn a_note_is_not_entered_again_once_the_person_typed() {
+    let fixture = Fixture::new();
+    let raw = fixture.root.join("raw");
+    fixture.conductor(&format!(
+        "stty raw -echo\n\
+         message=; seen=\n\
+         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
+         if [ \"$message\" ]; then submits launch; stops ok; else begins; fi\n\
+         cat > {raw}",
+        raw = raw.display(),
+    ));
+    fixture.fake("exit 127");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let release = fixture.root.join("release");
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
+        "patch.start",
+    );
+    let read = || fs::read_to_string(&raw).unwrap_or_default();
+    eventually("the note is entered", || {
+        read().contains("\x1b[201~\r").then_some(())
+    });
+    let terminal = fixture
+        .log(&patch)
+        .iter()
+        .find(|event| event["type"] == "TerminalOpened" && event["kind"] == "conductor")
+        .and_then(|event| serde_json::from_value::<TerminalId>(event["terminal"].clone()).ok())
+        .expect("the Conductor's terminal");
+
+    or_panic(client.input(terminal, "half a mess"), "terminal.input");
+    eventually("the typing arrives", || {
+        read().contains("half a mess").then_some(())
+    });
+    thread::sleep(Duration::from_secs(5));
+
+    let raw = read();
+    let after = raw.split("half a mess").nth(1).unwrap_or_default();
+    assert!(!after.contains('\r'), "{raw:?}");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+/// A resume sends no message that calls the skill, so a skill gone since the
+/// start doesn't keep the Conductor closed.
+#[test]
+fn a_resumed_conductor_opens_without_a_skill_that_is_gone() {
+    let fixture = Fixture::new();
+    let skill = fixture.repo.join(".claude/skills/conduct");
+    or_panic(fs::create_dir_all(&skill), "skill dir");
+    or_panic(
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: conduct\ndescription: d\n---\nWatch.\n",
+        ),
+        "SKILL.md",
+    );
+    git(&fixture.repo, &["add", "-A"]);
+    git(&fixture.repo, &["commit", "-q", "-m", "skill"]);
+    fixture.note_taking("true");
+    let mut daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(
+            &conducted("skill = \"project:conduct\"\n", "true"),
+            "fix it",
+        )),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    or_panic(daemon.child.kill(), "kill serve");
+    or_panic(daemon.child.wait(), "wait serve");
+    or_panic(fs::remove_dir_all(&skill), "remove the skill");
+    let started = fixture
+        .log(&patch)
+        .iter()
+        .find(|event| event["type"] == "WorkdirReady")
+        .and_then(|event| event["path"].as_str().map(PathBuf::from))
+        .expect("the workdir");
+    or_panic(
+        fs::remove_dir_all(started.join(".claude/skills/conduct")),
+        "remove the workdir's skill",
+    );
+
+    let _daemon = fixture.serve();
+
+    let argv = fixture.conductor_argv(2);
+    assert_eq!(flag_value(&argv, "--plugin-dir"), None, "{argv:?}");
 }
