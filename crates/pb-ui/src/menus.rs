@@ -35,7 +35,8 @@ actions!(
         ThemeSystem,
         MinimizeWindow,
         ZoomWindow,
-        ReportIssue
+        ReportIssue,
+        OpenInGhostty
     ]
 );
 

@@ -870,6 +870,11 @@ impl Terminal {
         }
     }
 
+    /// The title the program set for its terminal, if it has one.
+    pub fn title(&self) -> Option<&str> {
+        todo!("the terminal's title")
+    }
+
     /// A palette entry, unless the program overrode it (OSC 4, 10, 11, 12).
     fn color_at(&self, index: usize) -> Rgb {
         match self.term.colors()[index] {

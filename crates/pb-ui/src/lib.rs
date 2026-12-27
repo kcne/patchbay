@@ -22,5 +22,6 @@ pub mod shell;
 pub mod shots;
 pub mod skin;
 pub mod store;
+mod tabs;
 pub(crate) mod toolbar;
 pub mod window;

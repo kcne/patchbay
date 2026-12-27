@@ -133,6 +133,8 @@ pub struct Shell {
     /// The whole graph shrunk into its panel, as each patch is first shown
     /// and through resizes; ⌘0 toggles it with the graph at its size.
     graph_fitted: bool,
+    /// Opens Ghostty in a workdir; false when it can't.
+    pub(crate) ghostty: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
 
 impl Shell {
@@ -298,6 +300,7 @@ impl Shell {
             picked_step: None,
             graph_scroll: ScrollHandle::new(),
             graph_fitted: true,
+            ghostty: std::sync::Arc::new(|_| todo!("open Ghostty")),
         };
         let rail = shell.rail.clone();
         shell.hear_rail(&rail, cx);

@@ -1944,3 +1944,15 @@ fn the_input_method_opens_where_composed_text_is_drawn(cx: &mut gpui::TestAppCon
     pane.update(cx, |pane, _| show(pane.terminal_mut(), "\x1b[5;1H"));
     assert_eq!(told(cx), 4.25);
 }
+
+#[test]
+fn the_title_is_the_one_the_program_sets() {
+    let (mut terminal, _) = screen(&dark());
+    assert_eq!(terminal.title(), None);
+
+    show(&mut terminal, "\x1b]0;vim notes\x07");
+    assert_eq!(terminal.title(), Some("vim notes"));
+
+    show(&mut terminal, "\x1b]2;\x07");
+    assert_eq!(terminal.title(), None);
+}
