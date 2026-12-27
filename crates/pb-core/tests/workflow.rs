@@ -1555,3 +1555,12 @@ fn the_conductor_table_round_trips_through_phase_started() {
 
     assert_eq!(json_roundtrip(&workflow), workflow);
 }
+
+#[test]
+fn qa_an_empty_milestone_list_survives_toml() {
+    let workflow = parse(&conducted("milestones = []\n"));
+
+    let read = parse(&to_toml(&workflow));
+    assert_eq!(read, workflow);
+    assert_eq!(conductor_of(&read).milestones, []);
+}
