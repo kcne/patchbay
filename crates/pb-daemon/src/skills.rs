@@ -101,6 +101,11 @@ pub(crate) fn skills_present(
             })?;
         }
     }
+    let conductor = workflow.workflow().conductor.as_ref();
+    if let Some(skill) = conductor.and_then(|table| table.skill.as_ref()) {
+        skill_folder(skill, workdir, repo, home)
+            .map_err(|missing| WorkflowFileError::Invalid(format!("`[conductor]`: {missing}")))?;
+    }
     Ok(())
 }
 

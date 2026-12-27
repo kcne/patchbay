@@ -22,9 +22,9 @@ pub struct ConductorRun<'a> {
     pub workdir: &'a Path,
     /// The patch's autonomy.
     pub autonomy: Autonomy,
-    /// The session driver's model; none is the person's default.
+    /// The model; none is the person's default.
     pub model: Option<&'a str>,
-    /// The session driver's effort.
+    /// How hard the model thinks.
     pub effort: Option<Effort>,
     /// The plugin that carries the skill it starts with.
     pub plugin_dir: Option<&'a Path>,
@@ -65,6 +65,9 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
     }
     if let Some(effort) = run.effort {
         args.extend(strings(&["--effort", effort_name(effort)]));
+    }
+    if let Some(plugin) = run.plugin_dir {
+        args.extend(strings(&["--plugin-dir", &plugin.to_string_lossy()]));
     }
     args.extend(strings(&[
         "--permission-mode",
