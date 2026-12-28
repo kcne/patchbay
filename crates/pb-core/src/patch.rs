@@ -1501,6 +1501,11 @@ impl PatchState {
         &self.terminals
     }
 
+    /// Whether `ask` is open.
+    pub fn has_open_ask(&self, ask: AskId) -> bool {
+        self.asks.iter().any(|open| open.ask == ask)
+    }
+
     /// The edges the current phase took, in order, repeats kept.
     pub fn edges_taken(&self) -> &[EdgeId] {
         &self.edges
@@ -2303,9 +2308,8 @@ impl PatchState {
             .find(|open| waits_in_harness(open.kind) && open.run.as_ref() == Some(key))
     }
 
-    /// Run `key` ended or reached a decision point: the harness is no longer
-    /// waiting, so its `permission` or `question` ask leaves the queue with
-    /// no event.
+    /// Run `key` ended: the harness is no longer waiting, so its `permission`
+    /// or `question` ask leaves the queue with no event.
     fn close_harness_ask(&mut self, key: &RunKey) {
         self.asks
             .retain(|open| !(waits_in_harness(open.kind) && open.run.as_ref() == Some(key)));
@@ -2701,7 +2705,8 @@ impl PatchState {
                     // A passed stop ends the turn; the next one logs afresh.
                     run.logged = None;
                 }
-                self.close_harness_ask(key);
+                // The run isn't over: a background subagent's hook may still
+                // wait, so its ask stays open.
             }
             PatchEvent::OutcomeReported { key, outcome, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
@@ -2712,7 +2717,6 @@ impl PatchState {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.blocks = run.blocks.saturating_add(1);
                 }
-                self.close_harness_ask(key);
             }
             PatchEvent::HandoffWritten { key, path, sha, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
