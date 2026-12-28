@@ -280,3 +280,28 @@ fn qa_vt_cargo_points_the_bindings_at_the_unpacked_library() {
         assert_eq!(PathBuf::from(value), root.join(dir), "{name}");
     }
 }
+
+#[test]
+fn vt_run_twice_at_once_fetches_once() {
+    let fixture = Fixture::new();
+    let pins = fixture.pins();
+    let archive = fixture.archive();
+    let dest = fixture.dest();
+
+    std::thread::scope(|scope| {
+        let mut second = None;
+        let first = vt::fetch(&pins, TARGET, &dest, |_, to| {
+            let target = fs::File::open(dest.parent().expect("target"))?;
+            assert!(target.try_lock().is_err(), "a second run would not wait");
+            second = Some(
+                scope.spawn(|| vt::fetch(&pins, TARGET, &dest, |_, _| bail!("downloaded again"))),
+            );
+            fs::copy(&archive, to)?;
+            Ok(())
+        });
+
+        assert_eq!(first.expect("the first run"), Outcome::Fetched);
+        let second = second.expect("started").join().expect("no panic");
+        assert_eq!(second.expect("the second run"), Outcome::AlreadyThere);
+    });
+}
