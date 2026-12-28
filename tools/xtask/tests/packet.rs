@@ -277,13 +277,12 @@ fn an_unquoted_path_with_spaces_is_redacted_whole() {
 
     let packet = fixture.packet();
 
-    for leak in ["Secret", "Folder", "Jane", "Doe", "Notes", "Diary", "Drafts"] {
+    for leak in [
+        "Secret", "Folder", "Jane", "Doe", "Notes", "Diary", "Drafts",
+    ] {
         assert!(!packet.contains(leak), "{leak}:\n{packet}");
     }
-    assert!(
-        packet.contains("reads [path] → unfixed: #12"),
-        "{packet}"
-    );
+    assert!(packet.contains("reads [path] → unfixed: #12"), "{packet}");
     assert!(packet.contains("[path] -> fixed (abc1234)"), "{packet}");
     assert!(packet.contains("opens '[path]' → unfixed: #12"), "{packet}");
 }
