@@ -501,6 +501,11 @@ impl TerminalPane {
         }
     }
 
+    /// The screen, for the owner that reads it.
+    pub fn terminal(&self) -> &Terminal {
+        &self.terminal
+    }
+
     /// The screen, for the owner that feeds it the program's output.
     pub fn terminal_mut(&mut self) -> &mut Terminal {
         &mut self.terminal

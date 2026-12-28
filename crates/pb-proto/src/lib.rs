@@ -26,7 +26,7 @@ pub use method::{
 };
 pub use pb_core::{
     AskId, AskKind, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, ReviewScope, RunKey, StepId,
-    StepKind, TerminalId,
+    StepKind, TerminalId, TerminalKind,
 };
 pub use schema::protocol_schema;
 pub use subscribe::{
