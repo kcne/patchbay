@@ -42,6 +42,7 @@ pub(crate) mod agent;
 mod carried_tests;
 mod harness_ask;
 mod interrupt;
+mod review;
 mod notes;
 
 pub(crate) use notes::{Kept, Queue};
@@ -284,6 +285,8 @@ pub(crate) struct LiveAnswer {
     /// The answer carries an action or a review, which a `permission` or
     /// `question` ask does not take.
     pub(crate) acts: bool,
+    /// The answer to a review ask.
+    pub(crate) review: Option<pb_core::ReviewAnswer>,
     pub(crate) by: pb_core::By,
     pub(crate) via: pb_core::Via,
 }

@@ -978,6 +978,7 @@ mod tests {
             choice: Some("allow".to_string()),
             text: None,
             acts,
+            review: None,
             via: Via::Cli,
         }
     }
