@@ -14566,3 +14566,106 @@ fn qa_what_the_person_types_during_a_woken_turn_lifts_the_hold() {
         held(&mut conductor, ask).is_none().then_some(())
     });
 }
+
+/// Another session's agent wrote it with `SendMessage`: 2.1.358 submits it as a
+/// prompt, in this wrapping, and nobody typed.
+#[test]
+#[ignore = "qa: a message from another Claude session lifts the hold"]
+fn qa_a_message_from_another_session_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({
+            "prompt": "<cross-session-message from=\"uds:/tmp/cc-socks/54029.sock\" \
+                       from-name=\"other\" from-mode=\"prompting\">\nrerun it\n\
+                       </cross-session-message>",
+            "prompt_id": "2f0c",
+        }),
+    );
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// The hold comes back with a note of its own, in a new turn, though the person
+/// typed in the turn before: a stale `prompt_id` joins nothing.
+#[test]
+fn qa_a_note_in_a_later_turn_than_the_persons_holds() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("mute", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflow = conducted("milestones = [\"ask-opened\"]\n", "false");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let note = fixture.notes_with("ask opened");
+    let mut conductor = fixture.as_conductor(&patch);
+    let first = note.lines().next().unwrap_or_default();
+
+    for (prompt, turn) in [
+        ("what failed?".to_string(), "a1"),
+        (format!("<task-notification> {first}"), "b2"),
+    ] {
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": prompt, "prompt_id": turn}),
+        );
+    }
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// `/resume` inside the Conductor brings that session's cron jobs along, which
+/// only its own transcript tells of.
+#[test]
+fn qa_a_prompt_scheduled_in_a_session_it_resumed_into_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let session = "7a5f0f0e-2f0e-4a53-9d0e-0a1b2c3d4e5f";
+    let transcript = fixture.root.join(format!("{session}.jsonl"));
+    let call = serde_json::json!({"type": "assistant", "timestamp": "2026-12-01T10:00:00Z",
+        "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "CronCreate",
+            "input": {"cron": "* * * * *", "prompt": "  rerun it\n\n", "recurring": true}}]}});
+    or_panic(fs::write(&transcript, format!("{call}\n")), "a transcript");
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": "  rerun it\n\n", "prompt_id": "c3",
+            "session_id": session, "transcript_path": transcript}),
+    );
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// The notice a Conductor asked for with `SendMessage`'s `notify_when_idle`:
+/// 2.1.358 submits it as a prompt too, though it is no `<task-notification>`.
+#[test]
+#[ignore = "qa: another session's idle notice lifts the hold"]
+fn qa_another_sessions_idle_notice_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({
+            "prompt": "[Cross-session idle notice] \"other\", which you asked to be notified \
+                       about, is idle now \u{2014} it finished a turn at 21:24.",
+            "prompt_id": "51ab",
+        }),
+    );
+
+    assert!(held(&mut conductor, ask).is_some());
+}
