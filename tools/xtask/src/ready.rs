@@ -270,6 +270,12 @@ fn fields(body: &str) -> BTreeMap<String, String> {
         let Some((key, value)) = part.split_once(':') else {
             continue;
         };
+        // The fields may also be a list, one item each.
+        let key = key.trim_start();
+        let key = key
+            .strip_prefix("- ")
+            .or_else(|| key.strip_prefix("* "))
+            .unwrap_or(key);
         let (key, value) = (key.trim(), value.trim());
         if CONTRACT_FIELDS.contains(&key) && !value.is_empty() {
             fields
@@ -292,9 +298,9 @@ fn test_names(section: &str) -> Vec<String> {
         .collect()
 }
 
-/// The issue numbers a `Blocked by` value names, and what is wrong in it: the
-/// words that are neither a number nor `nothing`, or the whole value when it
-/// names neither or both.
+/// The issue numbers a `Blocked by` value names, each once, and what is wrong
+/// in it: the words that are neither a number nor `nothing`, or the whole value
+/// when it names neither or both.
 fn blockers(value: &str) -> (Vec<u32>, Vec<&str>) {
     let mut numbers = Vec::new();
     let mut nothing = false;
@@ -305,6 +311,7 @@ fn blockers(value: &str) -> (Vec<u32>, Vec<&str>) {
         .filter(|word| !word.is_empty());
     for word in words {
         match word.trim_start_matches('#').parse() {
+            Ok(number) if numbers.contains(&number) => {}
             Ok(number) => numbers.push(number),
             Err(_) if word.eq_ignore_ascii_case("nothing") => nothing = true,
             // A list item's bullet, or the "and" before the last one.
