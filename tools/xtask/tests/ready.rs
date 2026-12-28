@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use xtask::ready::{self, Contract, Issue};
 
 /// The body the issue form renders, with one `### <label>` section per field.
@@ -90,6 +90,23 @@ fn a_contract_line_stands_for_the_four_fields() -> Result<()> {
 }
 
 #[test]
+fn a_contract_may_be_a_list() -> Result<()> {
+    for bullet in ["-", "*"] {
+        let text = body(&COMPLETE[..3])
+            + &format!(
+                "### Contract\n\n{bullet} Size: S\n{bullet} Files: `a/`\n{bullet} Blocked by: nothing\n{bullet} Risk: low\n"
+            );
+        let contract = check(&[(1, open(text))])?.map_err(|found| anyhow!("{found:?}"))?;
+
+        assert_eq!(contract.size, "S");
+        assert_eq!(contract.files, "`a/`");
+        assert_eq!(contract.blocked_by, Vec::<u32>::new());
+        assert_eq!(contract.risk, "low");
+    }
+    Ok(())
+}
+
+#[test]
 fn each_missing_field_is_named() -> Result<()> {
     let found = problems(&[(1, open(String::new()))])?;
 
@@ -155,6 +172,17 @@ fn an_open_blocker_is_named() -> Result<()> {
     ])?;
 
     assert_eq!(found, ["Blocked by: #3 is still open"]);
+    Ok(())
+}
+
+#[test]
+fn a_blocker_named_twice_counts_once() -> Result<()> {
+    let text = with("Blocked by", "#2, #3, #2");
+    let contract = check(&[(1, open(text.clone())), (2, closed()), (3, closed())])?.ok();
+    assert_eq!(contract.context("not ready")?.blocked_by, [2, 3]);
+
+    let found = problems(&[(1, open(text)), (2, open(body(&COMPLETE))), (3, closed())])?;
+    assert_eq!(found, ["Blocked by: #2 is still open"]);
     Ok(())
 }
 
