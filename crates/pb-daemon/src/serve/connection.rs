@@ -32,7 +32,8 @@ struct Session {
     token: Option<RunToken>,
     /// The patch whose Conductor this connection is, when the token was one's.
     conductor: Option<PatchId>,
-    /// Whether a note woke that Conductor.
+    /// Whether the person hasn't typed since a note woke that Conductor or it
+    /// was reopened.
     woken: NoteWoken,
     subscriptions: Subscriptions,
 }

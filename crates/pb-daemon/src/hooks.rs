@@ -33,8 +33,8 @@ impl RunToken {
 }
 
 /// Whether the person hasn't typed since a milestone note woke a Conductor or
-/// it was reopened on its session: it may read then, but not act (D53). The Conductor's carry thread
-/// writes it, and its connections read it.
+/// it was reopened on its session: it may read then, but not act (D53). The
+/// Conductor's carry thread writes it, and its connections read it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NoteWoken(Arc<AtomicBool>);
 
@@ -60,7 +60,8 @@ pub(crate) trait RunTokens: Send {
     /// A token for a terminal: its hooks arrive on `calls`.
     fn issue(&self, calls: Sender<HookCall>) -> RunToken;
     /// A token for `patch`'s Conductor, which also lets its connection act on
-    /// that patch (D53) while `woken` doesn't say a note woke it.
+    /// that patch (D53), except while `woken` says the person hasn't typed
+    /// since a note woke it or it was reopened.
     fn issue_conductor(
         &self,
         patch: PatchId,
