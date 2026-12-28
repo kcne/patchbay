@@ -1,5 +1,5 @@
 //! Crates to test after a change: the crates whose files changed, plus every
-//! crate that depends on them. Used by `just test-touched` and the Stop hook.
+//! crate that depends on them. Used by `just test-touched` and `just gate`.
 //! The integration tests of [`LEFT_TO_CI`] run here only for changed files.
 
 use std::path::{Path, PathBuf};

@@ -18,7 +18,7 @@ test:
 test-touched:
     @just _test-selected ""
 
-# Like test-touched, but only what changed since the last passing run in this worktree (the Stop hook)
+# Like test-touched, but only what changed since the last passing run in this worktree (what `gate` runs)
 test-since-green:
     @just _test-selected "--since-green"
 
@@ -40,6 +40,10 @@ _test-selected mode:
     fi
     {{nextest}} $packages
     cargo xtask green "$tree"
+
+# lint, then test-since-green, once per tree; locked tests must be as written
+gate:
+    @cargo xtask gate
 
 # fmt, clippy, dependency rule, licences, cargo-deny, cargo-machete
 lint:

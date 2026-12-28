@@ -5,10 +5,11 @@ use std::process::{Command, ExitCode, Stdio};
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
 use xtask::{
-    deps, green, ledger, licence, ready, schema, test_programs, tests_first, touched, workspace,
+    deps, gate, green, ledger, licence, lock, ready, schema, test_programs, tests_first, touched,
+    workspace,
 };
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -46,40 +47,7 @@ fn main() -> Result<ExitCode> {
             let Some(base) = args.get(1) else {
                 bail!(USAGE)
             };
-            // Three dots: diff against the merge base, so only this branch's changes count.
-            let diff = git(
-                &root,
-                &[
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--unified=0",
-                    // parse_diff needs a/ and b/, whatever diff.noprefix or mnemonicPrefix say.
-                    "--src-prefix=a/",
-                    "--dst-prefix=b/",
-                    &format!("{base}...HEAD"),
-                ],
-            )?;
-            let changed = tests_first::parse_diff(&diff);
-            let untested = tests_first::untested_crates(&members, &changed);
-            let commits = tests_first::commits_since(&root, base)?;
-            let misordered = tests_first::src_before_tests(&members, &commits);
-            if untested.is_empty() && misordered.is_empty() {
-                return Ok(ExitCode::SUCCESS);
-            }
-            for name in untested {
-                eprintln!(
-                    "{name}: src/ changed without a test change (label the PR no-tests-needed if none is needed)"
-                );
-            }
-            for wrong in misordered {
-                eprintln!(
-                    "{}: src/ changed in {} before any commit changed its tests (commit the red tests first)",
-                    wrong.member,
-                    &wrong.commit[..wrong.commit.len().min(7)]
-                );
-            }
-            Ok(ExitCode::FAILURE)
+            Ok(exit(run_tests_first(&root, &members, base)?))
         }
         Some("licences") => {
             let missing = licence::missing_licence(&members);
@@ -127,8 +95,102 @@ fn main() -> Result<ExitCode> {
             green::write_mark(&root, tree)?;
             Ok(ExitCode::SUCCESS)
         }
+        Some("gate") => run_gate(&root, &members),
+        Some("lock") => {
+            if args.len() < 2 {
+                bail!(USAGE)
+            }
+            lock::lock(&root, &args[1..])?;
+            Ok(ExitCode::SUCCESS)
+        }
         _ => bail!(USAGE),
     }
+}
+
+/// `tests-first <base>`: whether the branch's commits since `base` change tests
+/// with, and not after, the code they test.
+fn run_tests_first(root: &Path, members: &[workspace::Member], base: &str) -> Result<bool> {
+    // Three dots: diff against the merge base, so only this branch's changes count.
+    let diff = git(
+        root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--unified=0",
+            // parse_diff needs a/ and b/, whatever diff.noprefix or mnemonicPrefix say.
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &format!("{base}...HEAD"),
+        ],
+    )?;
+    let changed = tests_first::parse_diff(&diff);
+    let untested = tests_first::untested_crates(members, &changed);
+    let commits = tests_first::commits_since(root, base)?;
+    let misordered = tests_first::src_before_tests(members, &commits);
+    if untested.is_empty() && misordered.is_empty() {
+        return Ok(true);
+    }
+    for name in untested {
+        eprintln!(
+            "{name}: src/ changed without a test change (label the PR no-tests-needed if none is needed)"
+        );
+    }
+    for wrong in misordered {
+        eprintln!(
+            "{}: src/ changed in {} before any commit changed its tests (commit the red tests first)",
+            wrong.member,
+            &wrong.commit[..wrong.commit.len().min(7)]
+        );
+    }
+    Ok(false)
+}
+
+fn exit(passed: bool) -> ExitCode {
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `gate`: `just lint`, then the tests changed since the last pass.
+fn run_gate(root: &Path, members: &[workspace::Member]) -> Result<ExitCode> {
+    let outcome = gate::run(
+        root,
+        || run_tests_first(root, members, &green::merge_base(root)?),
+        || Ok(just(root, "lint")? && just(root, "test-since-green")?),
+    )?;
+    match outcome {
+        gate::Outcome::Passed => Ok(ExitCode::SUCCESS),
+        gate::Outcome::AlreadyPassed => {
+            println!("gate: this tree already passed; nothing to run");
+            Ok(ExitCode::SUCCESS)
+        }
+        gate::Outcome::LocksBroken(lines) => {
+            eprintln!("gate: locked tests must stay as written (.work/locks.json):");
+            for line in lines {
+                eprintln!("  {line}");
+            }
+            Ok(ExitCode::FAILURE)
+        }
+        _ => Ok(ExitCode::FAILURE),
+    }
+}
+
+/// Runs a `just` recipe in `root`; true when it passed.
+fn just(root: &Path, recipe: &str) -> Result<bool> {
+    let mut just = Command::new("just");
+    just.current_dir(root).arg(recipe);
+    for (key, _) in std::env::vars_os() {
+        if set_by_cargo_run(&key.to_string_lossy()) {
+            just.env_remove(&key);
+        }
+    }
+    let status = just
+        .status()
+        .with_context(|| format!("running just {recipe}"))?;
+    Ok(status.success())
 }
 
 /// `ready <issue>`: prints the issue's contract, or what it lacks.
@@ -428,6 +490,22 @@ impl StageRunner for ClaudeStage {
     }
 }
 
+/// Whether `cargo run` set this variable to describe xtask. A recipe must not
+/// inherit them: a build script that watches one rebuilds under the recipe and
+/// again outside it, and `cargo-machete` takes `CARGO` without `CARGO_PKG_NAME`
+/// to mean it runs as `cargo machete`.
+fn set_by_cargo_run(name: &str) -> bool {
+    name == "CARGO"
+        || [
+            "CARGO_PKG_",
+            "CARGO_MANIFEST_",
+            "CARGO_BIN_",
+            "CARGO_CRATE_",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 /// `PATH` with cargo's own directory first, so stage agents find `cargo`,
 /// `just`'s cargo tools and nextest even when the caller's shell lacks them.
 fn path_with_cargo() -> std::ffi::OsString {
@@ -450,6 +528,16 @@ fn path_with_cargo() -> std::ffi::OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recipe_sees_the_users_cargo_settings_but_not_xtasks() {
+        for name in ["CARGO", "CARGO_PKG_NAME", "CARGO_MANIFEST_DIR"] {
+            assert!(set_by_cargo_run(name), "{name}");
+        }
+        for name in ["CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_TERM_QUIET"] {
+            assert!(!set_by_cargo_run(name), "{name}");
+        }
+    }
 
     #[test]
     fn rounds_advice_names_the_resolve_resume() {

@@ -9749,6 +9749,7 @@ dependencies = [
  "jiff",
  "pb-core",
  "pb-proto",
+ "proc-macro2",
  "serde",
  "serde_json",
  "tempfile",

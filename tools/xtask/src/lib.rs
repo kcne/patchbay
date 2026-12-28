@@ -4,9 +4,11 @@
 //! against fixtures; `main.rs` loads the real workspace and prints the result.
 
 pub mod deps;
+pub mod gate;
 pub mod green;
 pub mod ledger;
 pub mod licence;
+pub mod lock;
 pub mod ready;
 pub mod schema;
 pub mod ship;

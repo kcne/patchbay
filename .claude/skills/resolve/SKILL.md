@@ -24,7 +24,7 @@ disable-model-invocation: true
    - **A finding that is wrong** stays unfixed, with why in **Notes**.
    - Size alone never defers a fix: a large one goes through the recheck rule (step 7).
 4. Never edit, skip or weaken a test to make it pass.
-5. `just lint` and `just test-touched` must pass (CI runs the full suite on the PR), and `grep -rn 'ignore = "qa:' crates tools` must find nothing.
+5. `just gate` must pass (CI runs the full suite on the PR), and `grep -rn 'ignore = "qa:' crates tools` must find nothing.
 6. Move the reports aside so the next round starts clean: `qa.md` → `qa-<n>.md`, `inspect.md` → `inspect-<n>.md` (next free `n`).
 7. **Recheck rule.** If you changed production code to fix a qa failure, or your production-code changes total more than about 30 lines, nobody has reviewed that code yet. Push nothing, write the handoff, and report `recheck` with a scope:
    - `inspect` (only inspect reruns) when the production change is up to about 30 lines and what it changes is covered by qa's own failing tests, now passing.
