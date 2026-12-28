@@ -108,7 +108,7 @@ pub fn changed_since_main(dir: &Path) -> Result<Vec<PathBuf>> {
 }
 
 /// Where this branch left `origin/main`, or `main` when there is no remote.
-pub(crate) fn merge_base(dir: &Path) -> Result<String> {
+pub fn merge_base(dir: &Path) -> Result<String> {
     let remote = ["rev-parse", "--verify", "--quiet", "origin/main"];
     let base = if git(dir, &[], &remote).is_ok() {
         "origin/main"

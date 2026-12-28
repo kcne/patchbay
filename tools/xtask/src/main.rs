@@ -40,40 +40,7 @@ fn main() -> Result<ExitCode> {
             let Some(base) = args.get(1) else {
                 bail!(USAGE)
             };
-            // Three dots: diff against the merge base, so only this branch's changes count.
-            let diff = git(
-                &root,
-                &[
-                    "diff",
-                    "--no-color",
-                    "--no-ext-diff",
-                    "--unified=0",
-                    // parse_diff needs a/ and b/, whatever diff.noprefix or mnemonicPrefix say.
-                    "--src-prefix=a/",
-                    "--dst-prefix=b/",
-                    &format!("{base}...HEAD"),
-                ],
-            )?;
-            let changed = tests_first::parse_diff(&diff);
-            let untested = tests_first::untested_crates(&members, &changed);
-            let commits = tests_first::commits_since(&root, base)?;
-            let misordered = tests_first::src_before_tests(&members, &commits);
-            if untested.is_empty() && misordered.is_empty() {
-                return Ok(ExitCode::SUCCESS);
-            }
-            for name in untested {
-                eprintln!(
-                    "{name}: src/ changed without a test change (label the PR no-tests-needed if none is needed)"
-                );
-            }
-            for wrong in misordered {
-                eprintln!(
-                    "{}: src/ changed in {} before any commit changed its tests (commit the red tests first)",
-                    wrong.member,
-                    &wrong.commit[..wrong.commit.len().min(7)]
-                );
-            }
-            Ok(ExitCode::FAILURE)
+            Ok(exit(run_tests_first(&root, &members, base)?))
         }
         Some("licences") => {
             let missing = licence::missing_licence(&members);
@@ -121,7 +88,7 @@ fn main() -> Result<ExitCode> {
             green::write_mark(&root, tree)?;
             Ok(ExitCode::SUCCESS)
         }
-        Some("gate") => run_gate(&root),
+        Some("gate") => run_gate(&root, &members),
         Some("lock") => {
             if args.len() < 2 {
                 bail!(USAGE)
@@ -133,11 +100,58 @@ fn main() -> Result<ExitCode> {
     }
 }
 
+/// `tests-first <base>`: whether the branch's commits since `base` change tests
+/// with, and not after, the code they test.
+fn run_tests_first(root: &Path, members: &[workspace::Member], base: &str) -> Result<bool> {
+    // Three dots: diff against the merge base, so only this branch's changes count.
+    let diff = git(
+        root,
+        &[
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--unified=0",
+            // parse_diff needs a/ and b/, whatever diff.noprefix or mnemonicPrefix say.
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            &format!("{base}...HEAD"),
+        ],
+    )?;
+    let changed = tests_first::parse_diff(&diff);
+    let untested = tests_first::untested_crates(members, &changed);
+    let commits = tests_first::commits_since(root, base)?;
+    let misordered = tests_first::src_before_tests(members, &commits);
+    if untested.is_empty() && misordered.is_empty() {
+        return Ok(true);
+    }
+    for name in untested {
+        eprintln!(
+            "{name}: src/ changed without a test change (label the PR no-tests-needed if none is needed)"
+        );
+    }
+    for wrong in misordered {
+        eprintln!(
+            "{}: src/ changed in {} before any commit changed its tests (commit the red tests first)",
+            wrong.member,
+            &wrong.commit[..wrong.commit.len().min(7)]
+        );
+    }
+    Ok(false)
+}
+
+fn exit(passed: bool) -> ExitCode {
+    if passed {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
 /// `gate`: `just lint`, then the tests changed since the last pass.
-fn run_gate(root: &Path) -> Result<ExitCode> {
+fn run_gate(root: &Path, members: &[workspace::Member]) -> Result<ExitCode> {
     let outcome = gate::run(
         root,
-        || Ok(true),
+        || run_tests_first(root, members, &green::merge_base(root)?),
         || Ok(just(root, "lint")? && just(root, "test-since-green")?),
     )?;
     match outcome {

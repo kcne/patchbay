@@ -1,11 +1,15 @@
 //! Locked tests: acceptance tests that must stay as written.
 //!
 //! `.work/locks.json` holds each locked test as the tokens of the function with
-//! its attributes, so formatting and plain comments may change but code may
-//! not. It reads tokens rather than items to see tests inside `proptest!`.
+//! its attributes, so line breaks, wrapping and plain comments may change but
+//! code may not. rustfmt can also change code, such as the braces of a match
+//! arm, so only a test it would leave alone can be locked. Tokens rather than
+//! items, to see tests inside `proptest!`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::str::FromStr;
 
 use anyhow::{Context, Result, bail};
@@ -16,6 +20,9 @@ use crate::green;
 
 /// Where the locks are, under the worktree.
 const LOCKS: &str = ".work/locks.json";
+
+/// The workspace's edition, which rustfmt doesn't read from `Cargo.toml`.
+const EDITION: &str = "2024";
 
 /// One locked test.
 #[derive(Debug, Serialize, Deserialize)]
@@ -30,42 +37,49 @@ struct Lock {
 /// One function found in a file.
 struct Function {
     code: String,
-    attributes: String,
+    is_test: bool,
 }
 
 /// The functions of a file by their path, `module::name`.
 type Functions = BTreeMap<String, Vec<Function>>;
 
 /// Records each named test as it is written now in `.work/locks.json`.
-/// Records nothing when a name is no test anywhere.
+/// Records nothing when a name is no test anywhere, or when `cargo fmt` would
+/// change one of the tests: the lock would then forbid formatting it.
 pub fn lock(dir: &Path, names: &[String]) -> Result<()> {
     let mut locks = read(dir)?;
-    let mut found = vec![false; names.len()];
+    let wanted: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    let mut missing = wanted.clone();
     for file in green::rust_files(dir)? {
-        for (test, matches) in functions(&dir.join(&file))? {
-            let name = test.rsplit("::").next().unwrap_or(&test);
-            let Some(index) = names.iter().position(|wanted| wanted == name) else {
-                continue;
-            };
-            if !matches.iter().any(|f| f.attributes.contains("test")) {
-                continue;
+        let path = dir.join(&file);
+        let text = read_source(&path)?;
+        let mut tests = functions(&path, &text)?;
+        tests.retain(|test, matches| {
+            wanted.contains(name_of(test)) && matches.iter().any(|f| f.is_test)
+        });
+        if tests.is_empty() {
+            continue;
+        }
+        let mut formatted = functions(&path, &rustfmt(dir, &file, &text)?)?;
+        for (test, matches) in tests {
+            missing.remove(name_of(&test));
+            let code = codes(matches);
+            if codes(formatted.remove(&test).unwrap_or_default()) != code {
+                bail!(
+                    "{}: cargo fmt would change {test}; run it, then lock",
+                    file.display()
+                );
             }
-            found[index] = true;
             locks.retain(|lock| lock.file != file || lock.test != test);
             locks.push(Lock {
                 file: file.clone(),
                 test,
-                code: matches.into_iter().map(|f| f.code).collect(),
+                code,
             });
         }
     }
-    let missing: Vec<&str> = names
-        .iter()
-        .zip(found)
-        .filter(|(_, found)| !found)
-        .map(|(name, _)| name.as_str())
-        .collect();
     if !missing.is_empty() {
+        let missing: Vec<&str> = missing.into_iter().collect();
         bail!("no test named {}", missing.join(", "));
     }
     let path = dir.join(LOCKS);
@@ -80,7 +94,7 @@ pub fn broken(dir: &Path) -> Result<Vec<String>> {
     for lock in read(dir)? {
         let path = dir.join(&lock.file);
         let mut now = if path.exists() {
-            functions(&path)?
+            functions(&path, &read_source(&path)?)?
         } else {
             Functions::new()
         };
@@ -104,7 +118,7 @@ pub fn broken(dir: &Path) -> Result<Vec<String>> {
 
 /// Whether the tokens hold `#[ignore…]`, also behind `cfg_attr`.
 fn ignores(code: &str) -> bool {
-    code.contains("# [ignore") || (code.contains("# [cfg_attr") && code.contains("ignore"))
+    code.contains("# [ ignore ") || (code.contains("# [ cfg_attr ") && code.contains(" ignore "))
 }
 
 fn read(dir: &Path) -> Result<Vec<Lock>> {
@@ -118,10 +132,50 @@ fn read(dir: &Path) -> Result<Vec<Lock>> {
     }
 }
 
-fn functions(path: &Path) -> Result<Functions> {
-    let text =
-        std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))?;
-    let tokens = TokenStream::from_str(&text)
+fn read_source(path: &Path) -> Result<String> {
+    std::fs::read_to_string(path).with_context(|| format!("reading {}", path.display()))
+}
+
+/// `text` as `cargo fmt` would leave it. Goes through stdin, so rustfmt
+/// doesn't follow the file's `mod` lines into other files.
+fn rustfmt(dir: &Path, file: &Path, text: &str) -> Result<String> {
+    let mut child = Command::new("rustfmt")
+        .current_dir(dir)
+        .args(["--edition", EDITION])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .context("running rustfmt")?;
+    // rustfmt reads all of its input before it writes. Taking stdin closes it.
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(text.as_bytes())
+            .context("writing to rustfmt")?;
+    }
+    let output = child.wait_with_output().context("waiting for rustfmt")?;
+    if !output.status.success() {
+        bail!(
+            "rustfmt can't format {}: {}",
+            file.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8(output.stdout)?)
+}
+
+/// The last part of `module::name`.
+fn name_of(test: &str) -> &str {
+    test.rsplit("::").next().unwrap_or(test)
+}
+
+fn codes(functions: Vec<Function>) -> Vec<String> {
+    functions.into_iter().map(|f| f.code).collect()
+}
+
+/// The functions of `text`, the source at `path`.
+fn functions(path: &Path, text: &str) -> Result<Functions> {
+    let tokens = TokenStream::from_str(text)
         .map_err(|error| anyhow::anyhow!("parsing {}: {error}", path.display()))?;
     let mut found = Functions::new();
     collect(tokens, "", &mut found);
@@ -160,7 +214,7 @@ fn collect(tokens: TokenStream, module: &str, found: &mut Functions) {
 /// before it, and everything up to its body.
 fn function(tokens: &[TokenTree], at: usize) -> Function {
     let mut start = at;
-    let mut attributes = Vec::new();
+    let mut is_test = false;
     while start > 0 {
         match &tokens[start - 1] {
             // An attribute: `#` then `[…]`.
@@ -169,7 +223,7 @@ fn function(tokens: &[TokenTree], at: usize) -> Function {
                     && start >= 2
                     && is_punct(&tokens[start - 2], '#') =>
             {
-                attributes.push(group.to_string());
+                is_test |= is_test_attribute(group.stream());
                 start -= 2;
             }
             // `pub`, `(crate)`, `async`, `unsafe`, `extern "C"`.
@@ -186,13 +240,44 @@ fn function(tokens: &[TokenTree], at: usize) -> Function {
         })
         .map_or(tokens.len(), |offset| at + offset + 1);
     Function {
-        code: tokens[start..end]
-            .iter()
-            .cloned()
-            .collect::<TokenStream>()
-            .to_string(),
-        attributes: attributes.join(" "),
+        code: canonical(&tokens[start..end]),
+        is_test,
     }
+}
+
+/// Whether an attribute's path is `test` or ends in `::test`, as in
+/// `#[tokio::test(start_paused = true)]`.
+fn is_test_attribute(attribute: TokenStream) -> bool {
+    attribute
+        .into_iter()
+        .take_while(|token| matches!(token, TokenTree::Ident(_)) || is_punct(token, ':'))
+        .last()
+        .is_some_and(|token| is_ident(&token, "test"))
+}
+
+/// The tokens with one space between them. Leaves out what rustfmt changes
+/// when it wraps a line: whether punctuation touches the next token, and the
+/// comma before a closing delimiter.
+fn canonical(tokens: &[TokenTree]) -> String {
+    let mut words = Vec::new();
+    for token in tokens {
+        let TokenTree::Group(group) = token else {
+            words.push(token.to_string());
+            continue;
+        };
+        let (open, close) = match group.delimiter() {
+            Delimiter::Parenthesis => ("(", ")"),
+            Delimiter::Brace => ("{", "}"),
+            Delimiter::Bracket => ("[", "]"),
+            Delimiter::None => ("", ""),
+        };
+        let mut inner: Vec<TokenTree> = group.stream().into_iter().collect();
+        if inner.last().is_some_and(|last| is_punct(last, ',')) {
+            inner.pop();
+        }
+        words.extend([open.to_string(), canonical(&inner), close.to_string()]);
+    }
+    words.join(" ")
 }
 
 fn is_ident(token: &TokenTree, name: &str) -> bool {
