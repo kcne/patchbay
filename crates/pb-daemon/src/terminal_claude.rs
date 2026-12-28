@@ -153,6 +153,53 @@ const TRANSCRIPT_POLL: Duration = Duration::from_millis(250);
 /// The key a person presses to interrupt Claude Code's turn.
 const ESC: u8 = 0x1b;
 
+/// The most an idle Claude Code draws in a third of [`conductor::TAKEN_WITHIN`], 10 s. At
+/// work it draws 700 to 2400 bytes in every 3 s; at its prompt 2.1.358 drew
+/// 63 bytes in 35 s.
+const IDLE_DRAWS: usize = 500;
+
+/// Watches a resumed session that has shown no turn. A person's slow
+/// `SessionStart` hooks and `/compact` hold its first line back for as long as
+/// they take, but Claude Code draws all the while: so it is idle only once its
+/// time is over and its terminal is still too.
+struct Untaken {
+    /// How long the terminal is watched at a time.
+    window: Duration,
+    ends: Instant,
+    /// Windows until its time is over.
+    left: u32,
+    /// Bytes drawn in this window.
+    drawn: usize,
+}
+
+impl Untaken {
+    const WINDOWS: u32 = 3;
+
+    /// Of a session whose terminal started at `now` and that gets `within`.
+    fn from(now: Instant, within: Duration) -> Self {
+        let window = within / Self::WINDOWS;
+        Self {
+            window,
+            ends: now + window,
+            left: Self::WINDOWS,
+            drawn: 0,
+        }
+    }
+
+    /// Whether, at `now`, its time is over and it drew no more than an idle one
+    /// in the window that ended.
+    fn idle(&mut self, now: Instant) -> bool {
+        if now < self.ends {
+            return false;
+        }
+        let still = self.drawn <= IDLE_DRAWS;
+        self.drawn = 0;
+        self.ends = now + self.window;
+        self.left = self.left.saturating_sub(1);
+        self.left == 0 && still
+    }
+}
+
 /// Reads the interrupts Claude Code appends to the run's transcript. The
 /// session can change under a run (`/clear`, `/resume`), and its file with it.
 struct Tail {
@@ -317,9 +364,8 @@ impl TerminalClaude<'_> {
         let mut tail = Tail::from(launched_on.as_deref(), launch_offset);
         // A resumed session is judged by its transcript, so only one that is
         // where we look: else a working agent would look idle.
-        let mut turn_due = (spec.args.iter().any(|arg| arg == "--resume")
-            && launched_on.as_deref().is_some_and(Path::is_file))
-        .then(|| Instant::now() + self.taken_within);
+        let judged = spec.args.iter().any(|arg| arg == "--resume")
+            && launched_on.as_deref().is_some_and(Path::is_file);
         let mut took_no_turn = false;
         let mut env: Vec<(String, String)> = self
             .environment
@@ -363,6 +409,8 @@ impl TerminalClaude<'_> {
                 };
             }
         };
+        // From here, not from the version check: that takes its own time.
+        let mut untaken = judged.then(|| Untaken::from(Instant::now(), self.taken_within));
         on(AgentSignal::Spawned);
         // A fresh interactive run is launched with its session's id: no
         // stream says it, nor Claude Code's version.
@@ -392,8 +440,9 @@ impl TerminalClaude<'_> {
                 let sent = self.host.write(&terminal, &[ESC]);
                 on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
             }
-            if let Some(due) = turn_due
-                && Instant::now() >= due
+            if untaken
+                .as_mut()
+                .is_some_and(|untaken| untaken.idle(Instant::now()))
             {
                 if let Some(path) =
                     self.transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
@@ -401,7 +450,7 @@ impl TerminalClaude<'_> {
                     tail.read(&path, on);
                 }
                 took_no_turn = !hooked && !tail.began_turn;
-                turn_due = None;
+                untaken = None;
             }
             if (self.ending.asked() || gate.passed() || took_no_turn) && !killed {
                 killed = true;
@@ -413,7 +462,12 @@ impl TerminalClaude<'_> {
                 .handle
                 .block_on(async { tokio::time::timeout(HOOK_POLL, subscription.next()).await });
             match next {
-                Ok(Some(Output::Bytes(bytes))) => on(AgentSignal::Shown(bytes)),
+                Ok(Some(Output::Bytes(bytes))) => {
+                    if let Some(untaken) = &mut untaken {
+                        untaken.drawn += bytes.len();
+                    }
+                    on(AgentSignal::Shown(bytes));
+                }
                 Ok(Some(Output::Exited(report))) => break Some(report),
                 // Only a subscriber that reads too slowly misses output, and
                 // the spawning one never does.
@@ -452,10 +506,10 @@ impl TerminalClaude<'_> {
         }
         if !stopped && took_no_turn {
             // However the terminal we ended went: its run isn't done.
-            return ShellEnd::Unread(format!(
-                "the resumed session took no turn in {} s, so its terminal was ended",
-                self.taken_within.as_secs()
-            ));
+            return ShellEnd::Unread(
+                "the resumed session took no turn and sat still, so its terminal was ended"
+                    .to_string(),
+            );
         }
         ended(report, told.session_ended, stopped, on)
     }
@@ -1928,7 +1982,7 @@ mod tests {
     }
 
     /// Long enough for a script thread that a loaded machine holds up.
-    const QA_WITHIN: Duration = Duration::from_secs(3);
+    const QA_WITHIN: Duration = Duration::from_secs(2);
 
     impl Resumed<'_> {
         fn play(self, rig: &Rig, script: impl FnOnce(&Scene, &Path) + Send) -> ShellEnd {
