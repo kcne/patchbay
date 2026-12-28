@@ -8217,7 +8217,7 @@ fn qa_a_pause_that_kills_the_hook_with_claude_records_no_answer() {
     // As real Claude Code: SIGINT doesn't end it at once, and its
     // `patchbay hook` child is in its process group, so it dies first.
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; sleep 1; exit 130' INT TERM\n{}",
+        "trap 'touch {calls}/interrupted; sleep 1; exit 130' INT TERM\n{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\n{}",
         Fixture::init_line(),
         until_exists(&release),
         calls = calls.display()
@@ -8278,7 +8278,7 @@ fn qa_a_new_request_while_a_pause_ends_the_run_gets_no_decision_and_records_no_a
     // As real Claude Code: SIGINT doesn't end it at once. It exits only once
     // the second request was answered, however slow the machine.
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; {answered}; exit 130' INT TERM\n{}",
+        "trap 'touch {calls}/interrupted; {answered}; exit 130' INT TERM\n{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\n{}",
         Fixture::init_line(),
         until_exists(&release),
         calls = calls.display(),
