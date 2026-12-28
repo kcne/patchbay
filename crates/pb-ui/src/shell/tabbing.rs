@@ -1,5 +1,8 @@
 //! What the window does with its patch pages' tab bars.
 
+#[cfg(test)]
+use std::collections::VecDeque;
+
 use gpui::{
     AnyElement, App, Context, Focusable as _, InteractiveElement as _, IntoElement, ParentElement,
     Styled, Window, div,
@@ -100,6 +103,11 @@ impl Shell {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn shells_asked(&self) -> usize {
+        self.asked_shell.values().map(VecDeque::len).sum()
+    }
+
     /// The page's tabs, and where the selected one is.
     pub(crate) fn page_tabs(&self, key: &PageKey, cx: &App) -> (Vec<Tab>, Option<usize>) {
         let store = self.store.read(cx);
@@ -138,7 +146,14 @@ impl Shell {
 
     /// A tab key or menu item acts only on a patch page the person can see.
     fn tabs_key(&self, window: &Window, cx: &App) -> Option<PageKey> {
-        (!self.is_covered() && !self.review_in_front(cx)).then(|| self.keyed_page(window, cx))
+        if self.is_covered() || self.review_in_front(cx) {
+            return None;
+        }
+        let key = self.keyed_page(window, cx);
+        self.pages_in_front(cx)
+            .iter()
+            .any(|id| self.page_key(id) == key)
+            .then_some(key)
     }
 
     /// Shows the tab at `at`. Keys that were in a terminal go on into the new one.
@@ -195,7 +210,7 @@ impl Shell {
             TabKind::Shell if self.connected(cx) => {
                 self.command(Method::TerminalClose(TerminalClose::new(tab.terminal)));
             }
-            TabKind::Preview => {}
+            TabKind::Preview if tabs.len() > 1 => {}
             _ => return,
         }
         let neighbour = tabs.get(at.checked_sub(1).unwrap_or(1));
@@ -225,8 +240,8 @@ impl Shell {
         self.store.read(cx).link == Link::Connected
     }
 
-    /// Whether `patch` is there to take a shell tab.
-    fn open_for_shells(&self, patch: PatchId, cx: &App) -> bool {
+    /// Whether `patch` is there, with a workdir for a shell or Ghostty.
+    fn patch_open(&self, patch: PatchId, cx: &App) -> bool {
         self.store
             .read(cx)
             .patches
@@ -239,7 +254,7 @@ impl Shell {
         self.connected(cx)
             && self
                 .page_patch(key, cx)
-                .is_some_and(|patch| self.open_for_shells(patch, cx))
+                .is_some_and(|patch| self.patch_open(patch, cx))
     }
 
     fn open_shell(&mut self, key: PageKey, cx: &mut Context<'_, Self>) {
@@ -250,7 +265,7 @@ impl Shell {
             return;
         }
         self.shell_refused = None;
-        self.asked_shell.insert(patch, key);
+        self.asked_shell.entry(patch).or_default().push_back(key);
         self.command(Method::TerminalOpen(TerminalOpen::new(
             patch,
             TerminalKind::Shell,
@@ -264,6 +279,12 @@ impl Shell {
         }
     }
 
+    /// The oldest shell still owed on `patch`, and no longer owed: the daemon
+    /// answers in the order it was asked.
+    pub(super) fn forget_shell(&mut self, patch: PatchId) -> Option<PageKey> {
+        self.asked_shell.get_mut(&patch)?.pop_front()
+    }
+
     /// The shell the person asked for is there: its tab is shown, with the keys.
     pub(super) fn shell_opened(
         &mut self,
@@ -271,7 +292,7 @@ impl Shell {
         terminal: TerminalId,
         cx: &mut Context<'_, Self>,
     ) {
-        let Some(key) = self.asked_shell.remove(&patch) else {
+        let Some(key) = self.forget_shell(patch) else {
             return;
         };
         let page = self.tabs.entry((key.clone(), patch)).or_default();
@@ -303,7 +324,9 @@ impl Shell {
     }
 
     fn open_in_ghostty(&mut self, key: &PageKey, cx: &mut Context<'_, Self>) {
-        let patch = self.page_patch(key, cx);
+        let patch = self
+            .page_patch(key, cx)
+            .filter(|patch| self.patch_open(*patch, cx));
         let store = self.store.read(cx);
         let Some(workdir) = patch
             .and_then(|patch| store.patches.iter().find(|one| one.id == patch))
@@ -369,7 +392,7 @@ impl Shell {
                     });
                 }
             });
-        if patch.is_some_and(|patch| self.open_for_shells(patch, cx)) {
+        if patch.is_some_and(|patch| self.patch_open(patch, cx)) {
             bar = bar.plus(self.connected(cx), move |menu, _, _| {
                 let (new_shell, ghostty) = (shell.clone(), shell.clone());
                 let (first, second) = (key.clone(), key.clone());

@@ -111,6 +111,7 @@ impl PageTabs {
     /// Keeps the selection while it still stands for something; else shows the
     /// Conductor, else what the page would pick by itself.
     pub(crate) fn settle(&mut self, view: &PatchView) {
+        self.leave_preview(view);
         let closed = view.summary.status == PatchStatus::Closed;
         let stands = match &self.selected {
             None => false,
@@ -146,6 +147,28 @@ impl PageTabs {
                 }
             })
         };
+    }
+
+    /// A previewed run that is live again has its own tab, which takes the
+    /// preview's place and its selection.
+    fn leave_preview(&mut self, view: &PatchView) {
+        let Some((key, _)) = &self.preview else {
+            return;
+        };
+        let live = run_of(view, key)
+            .filter(|run| view.graph.is_some() && run.state == RunState::Live)
+            .and_then(|run| run.terminal)
+            .filter(|terminal| !conducts(view, *terminal));
+        let Some(terminal) = live else {
+            return;
+        };
+        if self.selected == Some(Selected::Preview) {
+            self.selected = Some(Selected::Run {
+                key: key.clone(),
+                terminal,
+            });
+        }
+        self.preview = None;
     }
 
     /// The terminal of the selected tab.
@@ -454,7 +477,8 @@ impl TabBar {
             pb_theme::SMALL
         };
         let hover = theme.bg_hover;
-        let close = (tab.kind == TabKind::Preview)
+        // Closing the only tab would open the same run again at once.
+        let close = (tab.kind == TabKind::Preview && self.tabs.len() > 1)
             .then(|| self.on_close.clone())
             .flatten()
             .map(|on_close| {
@@ -490,7 +514,13 @@ impl TabBar {
                 tab.on_click(move |_, window, cx| on_pick(&at, window, cx))
             })
             .children(mark)
-            .child(SharedString::from(tab.label.clone()))
+            .child(
+                div()
+                    // As wide as a graph step, which names the same things.
+                    .max_w(px(pb_theme::SIZE_STEP_W))
+                    .truncate()
+                    .child(SharedString::from(tab.label.clone())),
+            )
             .children(close)
     }
 }
@@ -587,11 +617,6 @@ impl crate::shell::Shell {
     /// The tabs of the window's patch page, and which one is selected.
     pub(crate) fn tab_list(&self, cx: &App) -> (Vec<Tab>, Option<usize>) {
         self.page_tabs(&None, cx)
-    }
-
-    /// The shells asked for and not yet there.
-    pub(crate) fn shells_owed(&self) -> usize {
-        self.asked_shell.len()
     }
 }
 

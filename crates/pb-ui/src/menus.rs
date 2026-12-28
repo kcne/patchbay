@@ -97,7 +97,7 @@ pub(crate) fn menu_state(store: &Store) -> MenuState {
     let paused = status == PatchStatus::Paused;
     MenuState {
         open: true,
-        ghostty: true,
+        ghostty: !closed,
         proceed: !paused && !closed && (status == PatchStatus::Finished || next.is_some()),
         pause: !paused && !closed,
         resume: paused || patch.stuck.is_some(),
@@ -191,7 +191,7 @@ fn terminal_items(state: &MenuState) -> Vec<MenuItem> {
     vec![
         when(state.new_shell, MenuItem::action("New shell", NewShell)),
         when(
-            state.open,
+            state.ghostty,
             MenuItem::action("Open in Ghostty", OpenInGhostty),
         ),
         when(state.close_tab, MenuItem::action("Close tab", CloseTab)),

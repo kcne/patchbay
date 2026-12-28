@@ -149,7 +149,7 @@ pub struct Shell {
     /// Each page's tabs for each patch it has shown.
     tabs: HashMap<(PageKey, PatchId), PageTabs>,
     /// The shell tabs asked for and not opened yet, and for which page.
-    pub(crate) asked_shell: HashMap<PatchId, PageKey>,
+    asked_shell: HashMap<PatchId, VecDeque<PageKey>>,
     /// Why the daemon opened no shell tab, and for which patch.
     shell_refused: Option<(PatchId, String)>,
     /// The terminal the next frame gives the keys.
@@ -267,7 +267,7 @@ impl Shell {
                             }
                             Heard::CommandRefused { call, why } => {
                                 if let Method::TerminalOpen(open) = &*call {
-                                    shell.asked_shell.remove(&open.patch);
+                                    shell.forget_shell(open.patch);
                                     shell.shell_refused = Some((open.patch, why.why));
                                     cx.notify();
                                     return;
@@ -279,6 +279,10 @@ impl Shell {
                             }
                             item => item,
                         };
+                        // A shell asked of a daemon that went is never told of.
+                        if let Heard::Lost(_) = &item {
+                            shell.asked_shell.clear();
+                        }
                         // Reads made while the daemon was away are lost.
                         if let (Heard::Back, Some(page)) = (&item, &shell.review) {
                             page.update(cx, |page, cx| page.refetch(cx));
@@ -1423,7 +1427,11 @@ impl Shell {
         let (tabs, selected) = self.page_tabs(&None, cx);
         let closes = selected
             .and_then(|at| tabs.get(at))
-            .is_some_and(|tab| matches!(tab.kind, TabKind::Shell | TabKind::Preview));
+            .is_some_and(|tab| match tab.kind {
+                TabKind::Shell => true,
+                TabKind::Preview => tabs.len() > 1,
+                _ => false,
+            });
         let state = MenuState {
             new_shell: self.takes_shell(&None, cx),
             close_tab: closes,
