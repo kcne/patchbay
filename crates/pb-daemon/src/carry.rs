@@ -8,8 +8,8 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tracing::info_span;
 
@@ -42,8 +42,8 @@ pub(crate) mod agent;
 mod carried_tests;
 mod harness_ask;
 mod interrupt;
-mod review;
 mod notes;
+mod review;
 
 pub(crate) use notes::{Kept, Queue};
 
@@ -175,6 +175,8 @@ pub(crate) struct AgentRun {
     pub(crate) gate: GatePassed,
     /// Set while a client's interrupt waits for the run's process to be sent it.
     pub(crate) interrupt: InterruptAsked,
+    /// What to type into a terminal run's terminal as its next message.
+    pub(crate) typing: TypeAsked,
 }
 
 /// One session run as a turn of the Conductor (D53).
@@ -203,6 +205,21 @@ impl InterruptAsked {
     }
 }
 
+/// A message waiting to be typed into the live run's terminal: a review's
+/// comments (D46).
+#[derive(Debug, Clone, Default)]
+pub(crate) struct TypeAsked(Arc<Mutex<Option<String>>>);
+
+impl TypeAsked {
+    pub(crate) fn ask(&self, message: String) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
+    }
+
+    pub(crate) fn take(&self) -> Option<String> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
+    }
+}
+
 /// Why the run's process wasn't sent an interrupt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum NotSent {
@@ -223,8 +240,9 @@ pub(crate) struct LiveInterrupt {
     pub(crate) reply: oneshot::Sender<Result<(), RpcError>>,
 }
 
-/// A workflow step's agent was let stop with a valid handoff. The carry sets
-/// it while the run's hook waits; the terminal the run is in reads it.
+/// The run is over for its terminal: a valid stop passed the handoff gate, a
+/// review's answer ended the run, or its comments couldn't be typed. The carry sets
+/// it; the terminal the run is in reads it and ends.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GatePassed(Arc<AtomicBool>);
 
@@ -258,6 +276,8 @@ pub(crate) enum AgentSignal {
     /// Something went wrong that doesn't end the run.
     Warned(String),
     /// The interrupt asked for was sent to the process, or why not.
+    /// A message asked for was typed into the terminal, or why it wasn't.
+    Typed(Result<(), String>),
     InterruptSent(Result<(), NotSent>),
     /// The session's transcript tells of an interrupt.
     TranscriptInterrupted(TranscriptInterrupt),
@@ -282,7 +302,7 @@ pub(crate) struct LiveAnswer {
     pub(crate) ask: AskId,
     pub(crate) choice: Option<String>,
     pub(crate) text: Option<String>,
-    /// The answer carries an action or a review, which a `permission` or
+    /// The answer carries an action, which a `permission`, `question` or
     /// `question` ask does not take.
     pub(crate) acts: bool,
     /// The answer to a review ask.
@@ -1030,6 +1050,7 @@ impl CarriedPatch {
         let paused = self.paused.contains(&key);
         // Before the exit: only a live run records an interrupt.
         self.record_missed_interrupts(log, world, &key)?;
+        let restore_point = self.review_point(&key).flatten();
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
             exit: None,
@@ -1037,7 +1058,7 @@ impl CarriedPatch {
             terminal,
             outcome: None,
             handoff: None,
-            restore_point: None,
+            restore_point,
             ask,
             now: world.clock.now(),
         };
@@ -1545,6 +1566,13 @@ impl CarriedPatch {
             }
             PatchEvent::Interrupted { key, at, .. } => {
                 self.transcripts.entry(key.clone()).or_default().interrupted = Some(*at);
+            }
+            // A run continued with a message isn't live until it has it: a
+            // terminal that ends first ends nothing of the run's.
+            PatchEvent::RunContinued {
+                key, text: Some(_), ..
+            } => {
+                self.live.remove(key);
             }
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);

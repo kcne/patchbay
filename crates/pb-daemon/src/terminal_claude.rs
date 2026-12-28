@@ -37,7 +37,7 @@ use crate::stop::Ending;
 
 mod conductor;
 
-pub(crate) use conductor::{Conductor, ConductorTools, Escapes, close_conductor};
+pub(crate) use conductor::{Conductor, ConductorTools, Escapes, close_conductor, type_in};
 
 /// Runs agent and route steps in terminals, in exactly the login shell's
 /// environment, with the step env and token on top.
@@ -289,6 +289,7 @@ impl TerminalClaude<'_> {
             session,
             gate,
             interrupt,
+            typing,
             ..
         } = run;
         let launched_on = self.transcript_of(&spec.cwd, session.as_str(), None);
@@ -363,6 +364,10 @@ impl TerminalClaude<'_> {
             if interrupt.take() {
                 let sent = self.host.write(&terminal, &[ESC]);
                 on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
+            }
+            if let Some(message) = typing.take() {
+                let typed = type_in(self.host, terminal, &message);
+                on(AgentSignal::Typed(typed.map_err(|error| error.to_string())));
             }
             if (self.ending.asked() || gate.passed()) && !killed {
                 killed = true;
@@ -600,7 +605,7 @@ mod tests {
     use super::*;
     use crate::carry::{
         Carried, CarriedPatch, GatePassed, InterruptAsked, LiveAnswer, LiveCommands, LiveInterrupt,
-        Quiet, Refused, ResultLine, ShellDone, ShellEnd, ShellRun, ShellRuns, World,
+        Quiet, Refused, ResultLine, ShellDone, ShellEnd, ShellRun, ShellRuns, TypeAsked, World,
     };
     use crate::hooks::{HookCall, RunToken, RunTokens};
     use crate::log::PatchLog;
@@ -759,6 +764,7 @@ mod tests {
                 session: self.session.clone(),
                 gate: GatePassed::default(),
                 interrupt: InterruptAsked::default(),
+                typing: TypeAsked::default(),
             }
         }
 
@@ -2274,6 +2280,30 @@ mod tests {
             .collect();
         assert_eq!(terminals, [terminals[0]; 2], "the same terminal");
         assert_eq!(done_outcomes(&events), [Some(pb_core::Outcome::Success)]);
+    }
+
+    #[test]
+    fn changes_wait_for_an_open_permission_ask() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let hook = run.ask_permission();
+
+            let changes = ReviewAnswer::Changes { fresh: false };
+            let refused = run.desk.review(changes, Some("rename X"));
+
+            assert!(refused.is_err(), "{refused:?}");
+            assert!(written(&run.scene.host).is_empty(), "nothing typed");
+            run.scene.ends_cleanly("other");
+            drop(hook);
+        });
+
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::RunContinued { .. })),
+            0
+        );
     }
 
     /// One reviewed run that stops, then `ends` how its terminal does; then the
