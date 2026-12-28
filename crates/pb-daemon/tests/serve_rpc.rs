@@ -14091,3 +14091,83 @@ fn qa_a_phase_finished_again_by_a_continue_is_told_again() {
             .then_some(())
     });
 }
+
+/// A workflow patch at its failed step's ask, whose note-taking Conductor was
+/// woken by a note and has ended that turn.
+fn woken_at_an_ask() -> (Fixture, Daemon, Client, String) {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "false"), "fix it")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    fixture.notes_with("ask");
+    let answered = fixture.root.join("calls/answered");
+    eventually("the woken turn ended", || answered.exists().then_some(()));
+    // Any later note of the same news has been handed over too.
+    settle();
+    (fixture, daemon, client, patch)
+}
+
+fn rerun(ask: AskId) -> Method {
+    Method::AskAnswer(AskAnswer {
+        ask,
+        choice: None,
+        text: None,
+        action: Some(AnswerAction::Rerun { from_start: false }),
+        review: None,
+        confirm: false,
+    })
+}
+
+#[test]
+fn a_turn_woken_by_a_note_cannot_act() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask();
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let events = fixture.log_types(&patch);
+    let id = patch_id(&patch);
+
+    let calls = [
+        Method::PatchContinue(pb_proto::PatchContinue {
+            patch: id,
+            text: "go".to_string(),
+        }),
+        Method::PatchFollowUp(pb_proto::PatchFollowUp {
+            patch: id,
+            workflow: None,
+            text: "go".to_string(),
+        }),
+        Method::PatchInterrupt(PatchInterrupt::new(id, None)),
+        rerun(ask),
+    ];
+    for call in calls {
+        let error = conductor.refusal_of(call.clone());
+
+        assert!(error.message.contains("note"), "{call:?}: {error:?}");
+    }
+    assert_eq!(fixture.log_types(&patch), events);
+}
+
+#[test]
+fn a_turn_the_person_started_can_act() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask();
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let refused = conductor.refusal_of(rerun(ask));
+    assert!(refused.message.contains("note"), "{refused:?}");
+
+    type_into_conductor(&fixture, &mut client, &patch, "rerun it");
+    eventually("the person's turn may act", || {
+        matches!(conductor.call(rerun(ask)), Line::Response(_)).then_some(())
+    });
+
+    assert_eq!(
+        actors(&fixture, &patch, "Answered"),
+        [by_conductor_via_mcp()]
+    );
+}
