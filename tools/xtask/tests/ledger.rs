@@ -1,5 +1,8 @@
 //! `cargo xtask ledger`, over fixture patch logs and transcripts.
 
+// expect is fine in tests, helpers included.
+#![allow(clippy::expect_used)]
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -356,4 +359,14 @@ fn the_summary_is_one_line_per_issue() {
         "#477: 2 runs, 1 extra round, 10 min, 2222 tokens\n\
          no issue: 1 run, 0 extra rounds, 5 min, 1111 tokens\n"
     );
+}
+
+#[test]
+fn an_issue_with_no_token_data_does_not_read_as_zero() {
+    let fixture = Fixture::new();
+    fixture.log(&build_run());
+
+    let text = ledger::summary(&fixture.update());
+
+    assert_eq!(text, "#477: 1 run, 0 extra rounds, 5 min, no token data\n");
 }
