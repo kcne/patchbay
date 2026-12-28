@@ -114,7 +114,7 @@ impl Render for SearchLayer {
                             .min_w_0()
                             .truncate()
                             .text_color(theme.text_1)
-                            .child(title(&patch).to_string()),
+                            .child(title(&patch)),
                     )
                     .child(
                         typeset(div(), pb_theme::MONO_XS)

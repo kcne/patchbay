@@ -595,7 +595,7 @@ impl Shell {
                 repos.sort();
                 repos.dedup();
                 let only = repos.into_iter().map(|repo| {
-                    let name = repo.rsplit('/').next().unwrap_or(repo);
+                    let name = crate::tree::repo_name(repo);
                     let repo = Some(repo.clone());
                     (format!("Only {name}"), Scope::All { repo })
                 });
@@ -614,7 +614,7 @@ impl Shell {
                     .patches
                     .iter()
                     .find(|summary| summary.id == patch)
-                    .map_or("this patch", |summary| summary.name.as_str());
+                    .map_or_else(|| "this patch".to_string(), crate::tree::name);
                 scopes.push((format!("Pin to {name}"), Scope::Pinned { patch }));
             }
         }

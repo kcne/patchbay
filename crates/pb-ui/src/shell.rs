@@ -1458,7 +1458,7 @@ impl Shell {
         if let Some(patch) = self.open_patch(cx) {
             let copied = self.copied.as_ref().is_some_and(|(id, _)| *id == patch.id);
             toolbar = toolbar
-                .patch(&patch.repo, &patch.name, &patch.branch)
+                .patch(&patch.repo, &crate::tree::name(&patch), &patch.branch)
                 .copied(copied)
                 .on_copy(cx.listener(|shell, _, _, cx| shell.copy_branch(cx)));
         }

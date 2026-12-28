@@ -56,16 +56,33 @@ impl TreeState {
     }
 
     /// Puts `repo` where `onto` is: above it when it came from below, below it
-    /// otherwise. `shown` is every repo in the order the tree lists them.
-    pub(crate) fn move_repo(&mut self, repo: &str, onto: &str, shown: &[String]) {
-        let at = |name: &str| shown.iter().position(|held| held == name);
+    /// otherwise. `patches` are all of them: the repos a filter or a scope
+    /// hides keep their places.
+    pub(crate) fn move_repo(&mut self, repo: &str, onto: &str, patches: &[PatchSummary]) {
+        let mut order = self.full_order(patches);
+        let at = |name: &str| order.iter().position(|held| held == name);
         let (Some(from), Some(to)) = (at(repo), at(onto)) else {
             return;
         };
-        let mut order = shown.to_vec();
         let moved = order.remove(from);
         order.insert(to, moved);
         self.repo_order = order;
+    }
+
+    /// Every repo, pins aside: the dragged ones, with those that have no patch
+    /// now, then the rest A→Z.
+    fn full_order(&self, patches: &[PatchSummary]) -> Vec<String> {
+        let mut rest: Vec<&str> = patches
+            .iter()
+            .map(|patch| patch.repo.as_str())
+            .filter(|repo| !self.repo_order.iter().any(|held| held == repo))
+            .collect();
+        rest.sort_by_key(|path| (repo_name(path).to_lowercase(), *path));
+        rest.dedup();
+        let dragged = self.repo_order.iter().cloned();
+        dragged
+            .chain(rest.into_iter().map(str::to_string))
+            .collect()
     }
 }
 
@@ -120,9 +137,12 @@ impl RowState {
         if patch.status == PatchStatus::Closed {
             return RowState::Closed;
         }
-        let failed = asks.iter().any(|ask| {
-            ask.patch == patch.id && ask.why.as_deref().is_some_and(|w| w.starts_with("failed"))
-        });
+        // The daemon's own work failed (`failed(workdir)`), or a run said it did.
+        let failed = asks
+            .iter()
+            .filter(|ask| ask.patch == patch.id)
+            .filter_map(|ask| ask.why.as_deref())
+            .any(|why| why.starts_with("failed") || why == "ended(fail)");
         if patch.stuck.is_some() || failed {
             return RowState::Failed;
         }
@@ -174,8 +194,11 @@ pub(crate) struct RepoNode<'a> {
     pub(crate) patches: Vec<PatchNode<'a>>,
 }
 
-/// The last part of a repo's path.
+/// The last part of a repo's path. A patch the daemon can't read has none.
 pub(crate) fn repo_name(path: &str) -> &str {
+    if path.is_empty() {
+        return "Unreadable";
+    }
     path.rsplit('/')
         .find(|part| !part.is_empty())
         .unwrap_or(path)
@@ -188,14 +211,13 @@ pub(crate) fn tree<'a>(
     state: &TreeState,
     filter: Filter,
 ) -> Vec<RepoNode<'a>> {
+    let order = state.full_order(patches);
     let mut paths: Vec<&str> = patches.iter().map(|patch| patch.repo.as_str()).collect();
-    paths.sort_by_key(|path| (repo_name(path).to_lowercase(), *path));
-    paths.dedup();
     paths.sort_by_key(|path| {
         let pinned = state.pinned_repos.iter().any(|held| held == path);
-        let dragged = state.repo_order.iter().position(|held| held == path);
-        (!pinned, dragged.unwrap_or(usize::MAX))
+        (!pinned, order.iter().position(|held| held == path))
     });
+    paths.dedup();
     paths
         .into_iter()
         .filter_map(|path| {
@@ -247,13 +269,23 @@ pub(crate) fn visible(tree: &[RepoNode<'_>]) -> Vec<PatchId> {
         .collect()
 }
 
-/// What a patch is called in a row: its title, else the brief's first line.
-pub(crate) fn title(patch: &PatchSummary) -> &str {
+/// A patch's name. One the daemon can't read has none: the start of its id.
+pub(crate) fn name(patch: &PatchSummary) -> String {
+    if patch.name.is_empty() {
+        patch.id.to_string().chars().take(8).collect()
+    } else {
+        patch.name.clone()
+    }
+}
+
+/// What a patch is called in a row: its title, else the brief's first line,
+/// else its name.
+pub(crate) fn title(patch: &PatchSummary) -> String {
     patch
         .title
         .as_deref()
         .or_else(|| patch.brief.lines().map(str::trim).find(|l| !l.is_empty()))
-        .unwrap_or(&patch.name)
+        .map_or_else(|| name(patch), str::to_string)
 }
 
 /// What the right of a row's second line says.
@@ -336,7 +368,7 @@ pub(crate) fn search<'a>(
     let finds = |patch: &PatchSummary| match number {
         Some(number) => !number.is_empty() && issue(patch) == Some(number),
         None => {
-            [title(patch), &patch.name, &patch.branch]
+            [&title(patch), &patch.name, &patch.branch]
                 .iter()
                 .any(|text| text.to_lowercase().contains(&query))
                 || issue(patch) == Some(query.as_str())
@@ -378,10 +410,10 @@ mod tests {
         let patches = [repo(1, "/a"), repo(2, "/b"), repo(3, "/c")];
         let mut state = TreeState::default();
 
-        state.move_repo("/c", "/a", &shown(&patches, &state));
+        state.move_repo("/c", "/a", &patches);
         assert_eq!(shown(&patches, &state), ["/c", "/a", "/b"]);
 
-        state.move_repo("/c", "/b", &shown(&patches, &state));
+        state.move_repo("/c", "/b", &patches);
         assert_eq!(shown(&patches, &state), ["/a", "/b", "/c"]);
     }
 

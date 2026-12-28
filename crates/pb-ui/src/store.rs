@@ -182,11 +182,11 @@ impl Store {
         self.views.get(&self.pick?)
     }
 
-    /// Moves the pick one row in display order; it stops at the ends.
+    /// Moves the pick one row in display order; it stops at the ends, and
+    /// stays when no row is visible.
     pub fn move_pick(&mut self, step: Step) {
         let order = visible(&tree(&self.patches, &self.asks, &self.tree, self.filter));
         if order.is_empty() {
-            self.pick = None;
             return;
         }
         let at = self
