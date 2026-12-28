@@ -366,6 +366,11 @@ impl Shell {
 
     fn install(&mut self, layout: Layout, window: &mut Window, cx: &mut Context<'_, Self>) {
         self.dock.widgets = layout.widgets;
+        self.store.update(cx, |store, cx| {
+            store.tree = layout.tree;
+            store.tree.note(&store.patches);
+            cx.notify();
+        });
         self.dock.panels.clear();
         let dropped: Vec<String> = self.dock.rails.drain().map(|(id, _)| id).collect();
         for id in &dropped {
@@ -830,6 +835,7 @@ impl Shell {
         let layout = Layout {
             widgets: self.dock.widgets.clone(),
             dock,
+            tree: self.store.read(cx).tree.clone(),
         };
         if let Err(error) = layout::write(path, &layout) {
             tracing::warn!(%error, "the layout was not saved");

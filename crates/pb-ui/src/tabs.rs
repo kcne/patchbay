@@ -21,6 +21,7 @@ use crate::components::{Led, Tone};
 use crate::menus::{NewShell, OpenInGhostty};
 use crate::session::{Picked, picked_run};
 use crate::skin::{tokens, typeset};
+use crate::tree::run_label;
 
 /// What a tab is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,14 +341,6 @@ fn run_of<'a>(view: &'a PatchView, key: &RunKey) -> Option<&'a RunView> {
         .iter()
         .flat_map(|step| &step.runs)
         .find(|run| run.key == *key)
-}
-
-/// `build#2`.
-fn run_label(key: &RunKey) -> String {
-    key.path.last().map_or_else(
-        || key.to_string(),
-        |last| format!("{}#{}", last.step, last.n),
-    )
 }
 
 /// What a session pane shows for `terminal`, a run's or a patch terminal's;

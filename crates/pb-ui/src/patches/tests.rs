@@ -190,7 +190,11 @@ fn nothing_expands_or_re_sorts_on_its_own(cx: &mut TestAppContext) {
     say(&tell, Heard::Patches(changed), cx);
 
     assert_column(cx, &["patch-row-patch-2", "patch-row-patch-1", "repo-beta"]);
-    assert_eq!(bounds(cx, "patch-row-patch-3"), None, "beta stays collapsed");
+    assert_eq!(
+        bounds(cx, "patch-row-patch-3"),
+        None,
+        "beta stays collapsed"
+    );
 }
 
 #[gpui::test]
@@ -217,7 +221,11 @@ fn a_filter_hides_patches_and_repos_left_empty(cx: &mut TestAppContext) {
 
     assert!(bounds(cx, "patch-row-patch-1").is_some());
     assert_eq!(bounds(cx, "repo-beta"), None);
-    assert_eq!(bounds(cx, "repo-gamma"), None, "stuck is failed, not running");
+    assert_eq!(
+        bounds(cx, "repo-gamma"),
+        None,
+        "stuck is failed, not running"
+    );
 
     click(cx, "filter-failed");
 
@@ -305,4 +313,58 @@ fn a_pinned_repo_stays_on_top_after_a_restart(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, Some(path.clone())));
 
     assert_column(cx, &["repo-zeta", "repo-alpha"]);
+}
+
+#[gpui::test]
+fn the_rows_that_say_what_runs_are_followed_once(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::skin::set(cx, pb_theme::Appearance::Dark);
+    });
+    let (tell, heard) = mpsc::channel();
+    let (watch, watched) = mpsc::channel();
+    let patches = vec![
+        patch(1, "running"),
+        patch(2, "needs-you"),
+        patch(3, "finished"),
+    ];
+    let _ = tell.send(Heard::Patches(patches.clone()));
+    let (_shell, cx) =
+        cx.add_window_view(|window, cx| Shell::build(window, cx, heard, Some(watch), None));
+    cx.run_until_parked();
+
+    say(&tell, Heard::Patches(patches), cx);
+
+    let followed: Vec<_> = watched.try_iter().collect();
+    assert_eq!(followed, [patch(1, "running").id, patch(2, "needs-you").id]);
+}
+
+#[gpui::test]
+fn a_repo_dragged_onto_another_takes_its_place(cx: &mut TestAppContext) {
+    let (_shell, _tell, cx) = open(
+        cx,
+        None,
+        vec![row(1, "running", "alpha", 1), row(2, "running", "zeta", 2)],
+    );
+    let from = bounds(cx, "repo-zeta").expect("zeta").center();
+    let onto = bounds(cx, "repo-alpha").expect("alpha").center();
+
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(onto, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(onto, gpui::MouseButton::Left, Modifiers::none());
+
+    assert_column(cx, &["repo-zeta", "repo-alpha"]);
+}
+
+#[gpui::test]
+fn the_search_key_opens_the_search_without_going_home(cx: &mut TestAppContext) {
+    let (shell, _tell, cx) = open(cx, None, vec![row(1, "running", "alpha", 1)]);
+    click(cx, "patch-row-patch-1");
+
+    click(cx, "search-key");
+
+    assert!(bounds(cx, "patch-search").is_some());
+    assert_eq!(picked(&shell, cx).as_deref(), Some("patch-1"));
+    cx.simulate_keystrokes("escape");
+    assert_eq!(bounds(cx, "patch-search"), None);
 }
