@@ -30,7 +30,7 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | --- | --- | --- |
 | D1 | GPUI via **gpui-component 0.7.1**, which pins `gpui-pre =0.3.8`. Pin exact versions; upgrade deliberately. | GPU text at terminal density; dock, virtual tables, editor included. Webviews fall short on terminal input and IME. |
 | D2 | **The app is macOS only** for v1, then Linux, then Windows. **The daemon and the CLI build and run on Linux** from M0 (D48). | Focus; cloud hosts run Linux |
-| D3 | Terminal: **alacritty\_terminal 0.26** + **portable-pty 0.9** | Same stack as Zed and Paneflow |
+| D3 | Terminal: **libghostty-vt 1.1.0** (libghostty-rs, a prebuilt library so no build needs Zig) + **portable-pty 0.9**. `pb-term` stays on alacritty\_terminal 0.26 until the swap after #503 | Stable C interface, maintained with Ghostty, with its own key and mouse encoders; changed on 2026-12-28 from alacritty\_terminal (#349) on the owner's call |
 | D4 | **App + daemon** (`patchbayd`) + **CLI** (`patchbay`). The daemon starts on first use. | Agents outlive the window; CLI for free; remote daemon later |
 | D5 | M0: the daemon owns PTYs behind `TerminalHost`. M2: a per-terminal shim (dtach-style, reattachable) that carries its terminal's run token (`PATCHBAY_TOKEN`, #218). Not tmux. | One decoder, exact rendering and replay |
 | D6 | **JSON-RPC 2.0 over a Unix socket**, with subscriptions (no polling) | Same shape as LSP, MCP, ACP; debuggable with `socat` |
