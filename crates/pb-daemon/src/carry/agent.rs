@@ -257,7 +257,11 @@ impl CarriedPatch {
                             gate.pass();
                             None
                         }
-                        Ok(Gated::Refused(reply)) => Some(reply),
+                        Ok(Gated::Refused(reply)) => {
+                            // Under review it idled; now it works again.
+                            running.get_or_insert_with(Running::enter);
+                            Some(reply)
+                        }
                         Ok(Gated::Reviewing) => {
                             // It idles until its answer, maybe for days.
                             running = None;
@@ -266,7 +270,13 @@ impl CarriedPatch {
                             }
                             None
                         }
-                        Ok(Gated::Not) => None,
+                        Ok(Gated::Not) => {
+                            // Out of blocks: the review stands and the run idles.
+                            if call.params.event == "stop" && self.review_ask(key).is_some() {
+                                running = None;
+                            }
+                            None
+                        }
                         Err(error) => {
                             failure.get_or_insert(error);
                             None
