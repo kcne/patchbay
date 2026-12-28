@@ -14094,14 +14094,14 @@ fn qa_a_phase_finished_again_by_a_continue_is_told_again() {
 
 /// A workflow patch at its failed step's ask, whose note-taking Conductor was
 /// woken by a note and has ended that turn.
-fn woken_at_an_ask() -> (Fixture, Daemon, Client, String) {
+fn woken_at_an_ask(table: &str) -> (Fixture, Daemon, Client, String) {
     let fixture = Fixture::new();
     fixture.note_taking("true");
     fixture.noting_tokens();
     let daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(
-        client.start(fixture.start_params(&conducted("", "false"), "fix it")),
+        client.start(fixture.start_params(&conducted(table, "false"), "fix it")),
         "patch.start",
     );
     client.ask_of(&patch);
@@ -14126,7 +14126,7 @@ fn rerun(ask: AskId) -> Method {
 
 #[test]
 fn a_turn_woken_by_a_note_cannot_act() {
-    let (fixture, _daemon, mut client, patch) = woken_at_an_ask();
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
     let ask = client.ask_of(&patch).id;
     let mut conductor = fixture.as_conductor(&patch);
     let events = fixture.log_types(&patch);
@@ -14155,7 +14155,7 @@ fn a_turn_woken_by_a_note_cannot_act() {
 
 #[test]
 fn a_turn_the_person_started_can_act() {
-    let (fixture, _daemon, mut client, patch) = woken_at_an_ask();
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
     let ask = client.ask_of(&patch).id;
     let mut conductor = fixture.as_conductor(&patch);
     let refused = conductor.refusal_of(rerun(ask));
@@ -14170,4 +14170,17 @@ fn a_turn_the_person_started_can_act() {
         actors(&fixture, &patch, "Answered"),
         [by_conductor_via_mcp()]
     );
+}
+
+/// The workflow's author wrote what it does on a milestone (D53).
+#[test]
+fn a_workflows_conductor_prompt_lets_it_act_on_a_note() {
+    let (fixture, _daemon, mut client, patch) =
+        woken_at_an_ask("prompt = \"Rerun a failed step once.\"\n");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    let line = conductor.call(rerun(ask));
+
+    assert!(matches!(line, Line::Response(_)), "{line:?}");
 }

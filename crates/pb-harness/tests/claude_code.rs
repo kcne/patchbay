@@ -1630,6 +1630,17 @@ fn the_conductor_acts_on_a_note_when_its_first_message_asked() {
     );
 }
 
+#[test]
+fn the_conductor_is_told_patchbay_holds_a_note_woken_turn() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
+
+    let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
+    let held = "Patchbay refuses its actions until the person types";
+    assert!(prompt.contains(held), "{prompt}");
+}
+
 // The Conductor's operator tools (#442).
 
 #[test]
