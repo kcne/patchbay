@@ -54,6 +54,9 @@ actions!(
 /// How long the toolbar says a branch was copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
+/// How often the window is drawn again for the ages it shows.
+const AGE_TICK: Duration = Duration::from_secs(30);
+
 /// Keys that work without a mouse.
 pub fn bind_keys(cx: &mut App) {
     cx.on_action(|_: &menus::Quit, cx| cx.quit());
@@ -312,6 +315,16 @@ impl Shell {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
+            }
+        })
+        .detach();
+        // The rows' ages move on with nothing heard.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AGE_TICK).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
             }
         })
         .detach();

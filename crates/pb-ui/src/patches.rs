@@ -77,11 +77,25 @@ fn pin_button(
         .child(icon("icons/pin.svg", color))
 }
 
+/// A long path as its last two folders, so the workdir's own name is never
+/// the part a narrow row cuts off.
+fn short_path(path: &str) -> String {
+    let parts: Vec<&str> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match parts[..] {
+        [_, _, .., parent, folder] => format!("…/{parent}/{folder}"),
+        _ => path.to_string(),
+    }
+}
+
 /// What a row says of where the patch lives and what runs or waits on it.
 fn second_line(theme: &Theme, patch: &PatchSummary, now: &Now) -> Div {
     // A workdir that is a plain folder has no branch.
     let dir = patch.branch.is_empty();
-    let place = if dir { &patch.workdir } else { &patch.branch };
+    let place = if dir {
+        short_path(&patch.workdir)
+    } else {
+        patch.branch.clone()
+    };
     let selector = format!("place-{}-{place}", patch.name);
     let kind = if dir {
         "icons/folder.svg"
@@ -99,7 +113,7 @@ fn second_line(theme: &Theme, patch: &PatchSummary, now: &Now) -> Div {
                 .debug_selector(|| selector)
                 .min_w_0()
                 .truncate()
-                .child(place.clone()),
+                .child(place),
         )
         .when(dir, |line| {
             line.child(
