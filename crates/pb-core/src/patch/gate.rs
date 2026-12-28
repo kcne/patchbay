@@ -95,6 +95,7 @@ impl PatchState {
                 restore_point: stop.restore_point,
                 exited: false,
                 exit: None,
+                reason: None,
             };
             return self.finish(key, run, &outcome, ending, ask, now);
         }

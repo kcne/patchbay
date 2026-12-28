@@ -445,7 +445,11 @@ impl CarriedPatch {
             self.fail_run(log, world, error)?;
             return Ok(RunEnd::Ended);
         }
-        if let ShellEnd::NotStarted(reason) | ShellEnd::Unread(reason) = &done.end {
+        let reason = match &done.end {
+            ShellEnd::NotStarted(reason) | ShellEnd::Unread(reason) => Some(reason.clone()),
+            _ => None,
+        };
+        if let Some(reason) = &reason {
             world.warn(&format!("{key}: {reason}"));
         }
         let end_point = take_restore_point(world, &points, &point(RunBoundary::End));
@@ -457,6 +461,7 @@ impl CarriedPatch {
             return Ok(RunEnd::Ended);
         }
         let cmd = PatchCommand::TerminalExited {
+            reason,
             exit: exit_code(&done.end),
             key: key.clone(),
             terminal,

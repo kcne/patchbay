@@ -250,6 +250,7 @@ fn terminal_started(id: &str, n: u32, terminal: TerminalId) -> PatchCommand {
 
 fn terminal_exited(id: &str, n: u32, outcome: Outcome) -> PatchCommand {
     PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key(id, n),
         terminal: terminal_id(),
@@ -263,6 +264,7 @@ fn terminal_exited(id: &str, n: u32, outcome: Outcome) -> PatchCommand {
 
 fn exited_without_outcome(id: &str, n: u32, terminal: TerminalId) -> PatchCommand {
     PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key(id, n),
         terminal,
@@ -725,6 +727,7 @@ fn commands_for_a_done_run_are_rejected() {
 
     given::<Patch>(history.clone())
         .when(PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key("plan", 1),
             terminal: other_terminal_id(),
@@ -756,6 +759,7 @@ fn a_repeat_from_a_done_runs_own_terminal_changes_nothing() {
 #[test]
 fn terminal_exited_from_another_terminal_is_rejected() {
     let when = given::<Patch>(start_live(AGENT, "impl")).when(PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("impl", 1),
         terminal: other_terminal_id(),
@@ -1011,6 +1015,7 @@ proptest! {
                     },
                     // Exits without an outcome come often, so Continue does too.
                     Some(terminal) if pick % 7 == 1 => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         outcome: None,
                         handoff: None,
@@ -1045,6 +1050,7 @@ proptest! {
                         }
                     }
                     Some(terminal) => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         outcome: Some(outcome_for(kind_of(&key), *pick)),
                         handoff: None,
@@ -1253,6 +1259,7 @@ fn an_exited_ask_says_the_reason_the_daemon_gave() {
 #[test]
 fn an_exited_ask_names_the_exit_and_its_signal() {
     let exit = |code| PatchCommand::TerminalExited {
+        reason: None,
         exit: Some(code),
         key: key("impl", 1),
         terminal: terminal_id(),
@@ -1457,6 +1464,7 @@ fn continued_run_that_finishes_routes_as_usual() {
     ]);
 
     let when = given::<Patch>(exited).when(PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("plan", 1),
         terminal: other_terminal_id(),
@@ -1495,6 +1503,7 @@ fn continuing_an_exited_shell_step_runs_it_again_in_the_same_run() {
     ]);
 
     let when = given::<Patch>(continued_run).when(PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("tc", 1),
         terminal: other_terminal_id(),
@@ -1519,6 +1528,7 @@ fn exit_reported_again_after_the_run_exited_changes_nothing() {
     for again in [
         exited_without_outcome("impl", 1, terminal_id()),
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key("impl", 1),
             terminal: terminal_id(),
@@ -1551,6 +1561,7 @@ fn impl_live_again() -> Vec<PatchEvent> {
 #[test]
 fn exit_from_left_terminal_changes_nothing() {
     let left_exit = |outcome: Option<Outcome>| PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("impl", 1),
         terminal: terminal_id(),
@@ -2021,6 +2032,7 @@ proptest! {
                 (_, Some(key)) => match state.runs[&key].state {
                     RunState::Live { terminal } => match pick % 6 {
                         0 => PatchCommand::TerminalExited {
+                            reason: None,
                             exit: None,
                             key,
                             terminal,
@@ -2047,6 +2059,7 @@ proptest! {
                             now: at(3),
                         },
                         _ => PatchCommand::TerminalExited {
+                            reason: None,
                             exit: None,
                             key,
                             terminal,
@@ -2575,6 +2588,7 @@ fn block_count_spans_terminals_of_a_run() {
 #[test]
 fn shell_run_done_carries_patchbay_handoff() {
     let when = given::<Patch>(start_live(SHELL, "tc")).when(PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("tc", 1),
         terminal: terminal_id(),
@@ -2607,6 +2621,7 @@ fn terminal_exited_with_a_handoff_but_no_outcome_is_rejected() {
     // Only a run that ends with an outcome leaves a handoff.
     given::<Patch>(start_live(SHELL, "tc"))
         .when(PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key("tc", 1),
             terminal: terminal_id(),
@@ -2918,6 +2933,7 @@ fn handoff_path_that_isnt_utf8_is_rejected() {
         .then_err(PatchError::HandoffPathNotUtf8(path.clone()));
     given::<Patch>(start_live(SHELL, "tc"))
         .when(PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key("tc", 1),
             terminal: terminal_id(),
@@ -3652,6 +3668,7 @@ fn replay_of_follow_up_close_and_reopen_equals_live_state() {
         answer(Some("t"), follow_up("agent", AGENT)),
         terminal_started_in(2, "impl"),
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key_in(2, "impl", 1),
             terminal: terminal_id(),
@@ -4622,6 +4639,7 @@ fn qa_typed_changes_count_as_rounds() {
 fn qa_headless_exit_after_the_stop_refreshes_the_review_and_exits() {
     let mut history = impl_reviewing(REVIEWED);
     let exit = PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("impl", 1),
         terminal: terminal_id(),
@@ -5951,6 +5969,7 @@ proptest! {
                 }
             } else if let Some((key, terminal)) = live {
                 PatchCommand::TerminalExited {
+                    reason: None,
                     exit: None,
                     outcome: Some(Outcome::Success),
                     handoff: None,
@@ -6383,6 +6402,7 @@ proptest! {
             });
             let command = if let Some((key, terminal)) = live {
                 PatchCommand::TerminalExited {
+                    reason: None,
                     exit: None,
                     outcome: Some(Outcome::Success),
                     handoff: None,
@@ -6506,6 +6526,7 @@ fn qa_rerun_from_start_on_failed_run_restores_to_this_phases_start() {
     act(
         &mut history,
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key_in(2, "impl", 1),
             terminal: other_terminal_id(),
@@ -7932,6 +7953,7 @@ proptest! {
                 },
                 1 | 2 => match running {
                     Some((key, terminal)) => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         key,
                         terminal,
@@ -7972,6 +7994,7 @@ proptest! {
                 },
                 _ => match left {
                     Some((key, terminal)) => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         key,
                         terminal,

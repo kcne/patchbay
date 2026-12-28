@@ -1029,6 +1029,7 @@ impl CarriedPatch {
         self.record_missed_interrupts(log, world, &key)?;
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key.clone(),
             terminal,
@@ -1397,6 +1398,7 @@ impl CarriedPatch {
             log,
             world,
             PatchCommand::TerminalExited {
+                reason: None,
                 exit: None,
                 key: key.clone(),
                 terminal,
