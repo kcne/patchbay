@@ -2308,8 +2308,9 @@ impl PatchState {
             .find(|open| waits_in_harness(open.kind) && open.run.as_ref() == Some(key))
     }
 
-    /// Run `key` ended: the harness is no longer waiting, so its `permission`
-    /// or `question` ask leaves the queue with no event.
+    /// Run `key` ended, or waits for a new terminal with comments: the harness
+    /// is no longer waiting, so its `permission` or `question` ask leaves the
+    /// queue with no event.
     fn close_harness_ask(&mut self, key: &RunKey) {
         self.asks
             .retain(|open| !(waits_in_harness(open.kind) && open.run.as_ref() == Some(key)));
@@ -2762,6 +2763,10 @@ impl PatchState {
                 self.answering = None;
                 if let Some(run) = self.runs.get_mut(key) {
                     run.continued(text, *by);
+                }
+                // Without text the run stays live, and its harness may wait.
+                if text.is_some() {
+                    self.close_harness_ask(key);
                 }
             }
         }
