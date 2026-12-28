@@ -123,6 +123,9 @@ struct Open {
     /// Claude Code keeps a wake until the turn under way ends, so a `Stop`
     /// doesn't say it was taken.
     wakes: Vec<String>,
+    /// The prompts of its cron jobs and `/loop` wakeups, as its last `Stop`
+    /// listed them: each comes back as if the person had typed it.
+    scheduled: Vec<String>,
     /// How long it gets to take a message.
     taken_within: Duration,
     /// When its terminal last drew.
@@ -648,6 +651,7 @@ impl<'a> Conductor<'a> {
             talk: Talk::launched(!message.is_empty()),
             woken,
             wakes: Vec::new(),
+            scheduled: Vec::new(),
             taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", TAKEN_WITHIN),
             drawn: drawn.clone(),
             escapes: self.tools.escapes.clone(),
@@ -949,11 +953,17 @@ fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
         }
         "user-prompt-submit" | "stop" => {
             if let Some(prompt) = payload["prompt"].as_str() {
-                if !is_notification(prompt) {
+                if is_notification(prompt) {
+                    if open.wakes_on(prompt) {
+                        open.woken.set(true);
+                    }
+                } else if !open.scheduled.iter().any(|own| own == prompt) {
                     open.woken.set(false);
-                } else if open.wakes_on(prompt) {
-                    open.woken.set(true);
                 }
+            }
+            if let Some(crons) = payload["session_crons"].as_array() {
+                let prompts = crons.iter().filter_map(|cron| cron["prompt"].as_str());
+                open.scheduled = prompts.map(str::to_string).collect();
             }
             open.heard = true;
             open.read_transcript();
