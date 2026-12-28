@@ -108,3 +108,47 @@ fn a_branch_that_tracks_another_one_is_not_on_origin() -> Setup<()> {
     assert!(!on_origin(&clone, "pb/one"));
     Ok(())
 }
+
+/// Git splits a config key at its first and last dot, so a branch with dots,
+/// capitals or `=` in its name must still be found by it.
+#[test]
+fn qa_an_unusual_branch_name_pushed_from_a_single_branch_clone_is_on_origin() -> Setup<()> {
+    let origin = repo()?;
+    let tmp = TempDir::new()?;
+    let url = origin.path().display().to_string();
+    git(tmp.path(), &["clone", "-q", "--single-branch", &url, "app"])?;
+    let clone = tmp.path().join("app");
+    for branch in ["pb/v1.2.remote", "Fix=It", "432", "pb/ćilim"] {
+        git(&clone, &["checkout", "-q", "-b", branch])?;
+        assert!(!on_origin(&clone, branch), "{branch} before");
+
+        git(&clone, &["push", "-q", "-u", "origin", branch])?;
+
+        assert!(on_origin(&clone, branch), "{branch}");
+    }
+    Ok(())
+}
+
+/// Pushed to a fork, or to `origin` under another name: `gh` asked for this
+/// name there would answer for someone else's branch.
+#[test]
+fn qa_a_branch_pushed_elsewhere_or_under_another_name_is_not_on_origin() -> Setup<()> {
+    let origin = repo()?;
+    let fork = TempDir::new()?;
+    git(fork.path(), &["init", "-q", "--bare"])?;
+    let tmp = TempDir::new()?;
+    let url = origin.path().display().to_string();
+    git(tmp.path(), &["clone", "-q", "--single-branch", &url, "app"])?;
+    let clone = tmp.path().join("app");
+    let fork_url = fork.path().display().to_string();
+    git(&clone, &["remote", "add", "fork", &fork_url])?;
+    git(&clone, &["branch", "pb/fork"])?;
+    git(&clone, &["branch", "pb/renamed"])?;
+
+    git(&clone, &["push", "-q", "-u", "fork", "pb/fork"])?;
+    git(&clone, &["push", "-q", "-u", "origin", "pb/renamed:other"])?;
+
+    assert!(!on_origin(&clone, "pb/fork"));
+    assert!(!on_origin(&clone, "pb/renamed"));
+    Ok(())
+}
