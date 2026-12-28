@@ -47,6 +47,7 @@ lint:
     cargo clippy --workspace --all-targets -- -D warnings
     cargo xtask check-deps
     cargo xtask licences
+    cargo xtask test-programs
     # What CI's tests-first job checks; the PR label that waives it counts only there.
     cargo xtask tests-first "$(git merge-base origin/main HEAD)"
     cargo deny check licenses bans

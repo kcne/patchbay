@@ -4,7 +4,6 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
 #[cfg(target_os = "macos")]
@@ -33,11 +32,7 @@ fn with_recording_osascript(fixture: Fixture) -> (Fixture, PathBuf) {
         "#!/bin/sh\nshift 6\nprintf '%s|%s\\n' \"$2\" \"$1\" >> '{}'\n",
         calls.display()
     );
-    or_panic(fs::write(&script, body), "osascript script");
-    or_panic(
-        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)),
-        "chmod osascript",
-    );
+    common::script(&script, &body);
     let path = format!(
         "{}:{}",
         bin.display(),

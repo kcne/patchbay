@@ -30,6 +30,7 @@ jobs:
       - run: cargo nextest run --no-tests=warn --workspace --exclude pb-theme --exclude pb-term --exclude pb-ui
       - run: cargo xtask check-deps
       - run: cargo xtask licences
+      - run: cargo xtask test-programs
       - run: cargo deny check licenses bans
       # Called directly: cargo-machete 0.9 reads the `machete` arg from `cargo machete` as a path.
       - run: cargo-machete
