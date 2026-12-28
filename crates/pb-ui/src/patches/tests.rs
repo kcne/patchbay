@@ -368,3 +368,12 @@ fn the_search_key_opens_the_search_without_going_home(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     assert_eq!(bounds(cx, "patch-search"), None);
 }
+
+#[test]
+fn a_long_workdir_keeps_its_own_name() {
+    assert_eq!(
+        super::short_path("/work/patchbay/.worktrees/5"),
+        "…/.worktrees/5"
+    );
+    assert_eq!(super::short_path("/home/dotfiles"), "/home/dotfiles");
+}
