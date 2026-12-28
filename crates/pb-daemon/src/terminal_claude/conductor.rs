@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::BufReader;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -19,11 +20,13 @@ use pb_core::{
     StepMode, TerminalId, TerminalKind, Via,
 };
 use pb_harness::claude_code::{
-    ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings, is_notification,
-    opening_message, transcript_interrupts, transcript_refusal, transcript_turns, transcript_usage,
+    ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings, is_loop_tick,
+    is_notification, opening_message, transcript_interrupts, transcript_refusal,
+    transcript_scheduled, transcript_turns, transcript_usage,
 };
 use pb_proto::{RunHookParams, RunHookResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
+use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 
@@ -123,9 +126,12 @@ struct Open {
     /// Claude Code keeps a wake until the turn under way ends, so a `Stop`
     /// doesn't say it was taken.
     wakes: Vec<String>,
-    /// The prompts of its cron jobs and `/loop` wakeups, as its last `Stop`
-    /// listed them: each comes back as if the person had typed it.
-    scheduled: Vec<String>,
+    /// The turn the person last typed into, by its `prompt_id`.
+    typed: Option<String>,
+    /// The prompts of the cron jobs and `/loop` wakeups it ever made: each
+    /// comes back as if the person had typed it. One stays once it is gone from
+    /// a `Stop`'s list, as its last prompt may still wait for the turn's end.
+    scheduled: HashSet<String>,
     /// How long it gets to take a message.
     taken_within: Duration,
     /// When its terminal last drew.
@@ -265,6 +271,27 @@ impl Open {
         );
         if let Some(why) = transcript_refusal(lines.as_slice()) {
             self.refusal = Some(why);
+        }
+        self.scheduled
+            .extend(transcript_scheduled(lines.as_slice()));
+    }
+
+    /// Whether the prompt `payload` tells of is a note's, which holds it, or
+    /// the person's, which lets it act (D53).
+    fn hears_prompt(&mut self, payload: &Value) {
+        let Some(prompt) = payload["prompt"].as_str() else {
+            return;
+        };
+        let turn = payload["prompt_id"].as_str();
+        if is_notification(prompt) {
+            // One taken into the turn the person typed into is part of it.
+            let joins = turn.is_some() && turn == self.typed.as_deref();
+            if self.wakes_on(prompt) && !joins {
+                self.woken.set(true);
+            }
+        } else if !is_loop_tick(prompt) && !self.scheduled.contains(prompt) {
+            self.typed = turn.map(str::to_string);
+            self.woken.set(false);
         }
     }
 
@@ -583,6 +610,9 @@ impl<'a> Conductor<'a> {
         // A workflow's `[conductor]` prompt or skill may say what to do on a
         // milestone, so its connections are never held by a note (D53).
         let woken = NoteWoken::default();
+        // `--resume` brings its cron jobs back, so a turn may start with nobody
+        // there, and what the person typed before is over.
+        woken.set(resume);
         let prompted = opening
             .prompt
             .as_ref()
@@ -627,6 +657,12 @@ impl<'a> Conductor<'a> {
             .as_deref()
             .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
         let tail = Tail::from(kept.as_deref(), length);
+        let scheduled = kept
+            .as_deref()
+            .filter(|_| resume)
+            .and_then(|path| fs::File::open(path).ok())
+            .map(|file| transcript_scheduled(BufReader::new(file)))
+            .unwrap_or_default();
         let since = tail.launched;
         let spawned = self.tools.host.spawn(
             terminal,
@@ -651,7 +687,8 @@ impl<'a> Conductor<'a> {
             talk: Talk::launched(!message.is_empty()),
             woken,
             wakes: Vec::new(),
-            scheduled: Vec::new(),
+            typed: None,
+            scheduled: scheduled.into_iter().collect(),
             taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", TAKEN_WITHIN),
             drawn: drawn.clone(),
             escapes: self.tools.escapes.clone(),
@@ -952,21 +989,15 @@ fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
             }
         }
         "user-prompt-submit" | "stop" => {
-            if let Some(prompt) = payload["prompt"].as_str() {
-                if is_notification(prompt) {
-                    if open.wakes_on(prompt) {
-                        open.woken.set(true);
-                    }
-                } else if !open.scheduled.iter().any(|own| own == prompt) {
-                    open.woken.set(false);
-                }
-            }
+            open.heard = true;
+            // First, as only the transcript tells of a cron job that a turn
+            // with no `Stop` made.
+            open.read_transcript();
+            open.hears_prompt(payload);
             if let Some(crons) = payload["session_crons"].as_array() {
                 let prompts = crons.iter().filter_map(|cron| cron["prompt"].as_str());
-                open.scheduled = prompts.map(str::to_string).collect();
+                open.scheduled.extend(prompts.map(str::to_string));
             }
-            open.heard = true;
-            open.read_transcript();
         }
         "stop-failure" => open.read_transcript(),
         "session-end" => {

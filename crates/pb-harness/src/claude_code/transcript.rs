@@ -279,6 +279,36 @@ pub fn transcript_refusal(reader: impl BufRead) -> Option<String> {
         .last()
 }
 
+/// The prompts that the cron jobs and `/loop` wakeups made in the whole lines of
+/// `reader` will submit, each as if the person had typed it.
+pub fn transcript_scheduled(reader: impl BufRead) -> Vec<String> {
+    reader
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_slice::<Value>(&line).ok())
+        .filter(|entry| entry["type"] == "assistant")
+        .flat_map(|entry| scheduled_by(&entry))
+        .collect()
+}
+
+/// What the tool calls of the `assistant` line `entry` scheduled.
+fn scheduled_by(entry: &Value) -> Vec<String> {
+    let blocks = entry["message"]["content"].as_array();
+    blocks
+        .into_iter()
+        .flatten()
+        .filter(|block| {
+            block["type"] == "tool_use"
+                && matches!(
+                    block["name"].as_str(),
+                    Some("CronCreate" | "ScheduleWakeup")
+                )
+        })
+        .filter_map(|block| block["input"]["prompt"].as_str())
+        .map(str::to_string)
+        .collect()
+}
+
 fn system_step_of(entry: &Value) -> Option<TurnStep> {
     // `blocked_by_hook`, or `stopped_by_hook` for its `"continue": false`.
     if entry["promptSubmitEnding"]["ending"].is_object() {
@@ -310,6 +340,15 @@ fn system_step_of(entry: &Value) -> Option<TurnStep> {
 /// nobody sent anything.
 pub fn is_notification(prompt: &str) -> bool {
     prompt.trim_start().starts_with("<task-notification>")
+}
+
+/// Whether `prompt` is a tick of a `/loop` that named no prompt of its own:
+/// Claude Code schedules a name like `<<autonomous-loop>>` for it, and submits
+/// these instructions in its place, as if the person had typed them.
+pub fn is_loop_tick(prompt: &str) -> bool {
+    ["# Autonomous loop ", "# /loop tick "]
+        .iter()
+        .any(|heading| prompt.starts_with(heading))
 }
 
 #[cfg(test)]
@@ -593,5 +632,26 @@ mod tests {
         let found = transcript_interrupts(transcript.as_bytes());
 
         assert_eq!(found, []);
+    }
+
+    #[test]
+    fn transcript_scheduled_finds_what_cron_jobs_and_wakeups_will_submit() {
+        let call = |name: &str, prompt: &str| {
+            serde_json::json!({"type": "assistant", "message": {"id": "m", "content": [
+                {"type": "text", "text": "ok"},
+                {"type": "tool_use", "id": "t", "name": name, "input": {"prompt": prompt}},
+            ]}})
+        };
+        let typed = serde_json::json!({"type": "user", "message": {"content": "say PING"}});
+        let transcript = format!(
+            "{typed}\n{}\nnot json\n{}\n{}\n",
+            call("CronCreate", "say PING"),
+            call("ScheduleWakeup", "/loop check it"),
+            call("Agent", "look around"),
+        );
+
+        let found = transcript_scheduled(transcript.as_bytes());
+
+        assert_eq!(found, ["say PING", "/loop check it"]);
     }
 }
