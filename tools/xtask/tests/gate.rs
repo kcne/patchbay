@@ -72,10 +72,14 @@ fn repo() -> TempDir {
 /// whether the checks ran.
 fn gate_with(dir: &Path, passes: bool) -> (Outcome, bool) {
     let ran = Cell::new(false);
-    let outcome = gate::run(dir, || {
-        ran.set(true);
-        Ok(passes)
-    })
+    let outcome = gate::run(
+        dir,
+        || Ok(true),
+        || {
+            ran.set(true);
+            Ok(passes)
+        },
+    )
     .unwrap();
     (outcome, ran.get())
 }
@@ -139,7 +143,7 @@ fn a_failed_gate_records_nothing() {
 #[test]
 fn checks_that_error_record_nothing() {
     let repo = repo();
-    gate::run(repo.path(), || anyhow::bail!("no just")).unwrap_err();
+    gate::run(repo.path(), || Ok(true), || anyhow::bail!("no just")).unwrap_err();
 
     assert_eq!(gate_with(repo.path(), true), (Outcome::Passed, true));
 }
@@ -160,15 +164,34 @@ fn a_moved_merge_base_is_checked_again() {
 fn a_file_edited_during_the_checks_is_not_recorded() {
     let repo = repo();
     let dir = repo.path();
-    gate::run(dir, || {
-        write(dir, "crates/pb-git/src/late.rs", "// late\n");
-        Ok(true)
-    })
+    gate::run(
+        dir,
+        || Ok(true),
+        || {
+            write(dir, "crates/pb-git/src/late.rs", "// late\n");
+            Ok(true)
+        },
+    )
     .unwrap();
 
     assert_eq!(gate_with(dir, true), (Outcome::Passed, true));
     std::fs::remove_file(dir.join("crates/pb-git/src/late.rs")).unwrap();
     assert_eq!(gate_with(dir, true), (Outcome::Passed, true));
+}
+
+#[test]
+fn a_passed_tree_with_wrong_commits_fails_the_gate() {
+    let repo = repo();
+    gate_with(repo.path(), true);
+
+    // Committing the work leaves the tree as it was, but not the commits.
+    let wrong = gate::run(repo.path(), || Ok(false), || panic!("the tree passed")).unwrap();
+
+    assert_eq!(wrong, Outcome::Failed);
+    assert_eq!(
+        gate_with(repo.path(), true),
+        (Outcome::AlreadyPassed, false)
+    );
 }
 
 #[test]
@@ -259,4 +282,76 @@ fn a_name_that_is_no_test_locks_nothing() {
 
     assert!(error.to_string().contains("helper"), "{error}");
     assert!(!repo.path().join(".work/locks.json").exists());
+}
+
+/// Locks `t` in a file of `before`, rewrites the file to `after` and returns
+/// the broken locks.
+fn broken_after(before: &str, after: &str) -> Vec<String> {
+    let repo = repo();
+    write(repo.path(), FILE, before);
+    lock::lock(repo.path(), &["t".into()]).unwrap();
+    write(repo.path(), FILE, after);
+    lock::broken(repo.path()).unwrap()
+}
+
+#[test]
+fn a_method_chain_split_over_lines_keeps_the_lock() {
+    let broken = broken_after(
+        "#[test]\nfn t() -> Option<()> {\n    a()?.b()\n}\n",
+        "#[test]\nfn t() -> Option<()> {\n    a()?\n        .b()\n}\n",
+    );
+
+    assert_eq!(broken, Vec::<String>::new());
+}
+
+#[test]
+fn a_call_wrapped_with_a_trailing_comma_keeps_the_lock() {
+    let broken = broken_after(
+        "#[test]\nfn t() {\n    a(1, 2);\n}\n",
+        "#[test]\nfn t() {\n    a(\n        1,\n        2,\n    );\n}\n",
+    );
+
+    assert_eq!(broken, Vec::<String>::new());
+}
+
+/// rustfmt drops the braces of the match arm, so a lock on this test could
+/// not outlive `cargo fmt`.
+#[test]
+fn a_test_that_cargo_fmt_would_change_is_not_locked() {
+    let repo = repo();
+    let unformatted = "#[test]\nfn t() {\n    match 1 {\n        _ => { a() }\n    }\n}\n";
+    write(repo.path(), FILE, unformatted);
+
+    let error = lock::lock(repo.path(), &["t".into()]).unwrap_err();
+
+    assert!(error.to_string().contains("cargo fmt"), "{error}");
+    assert!(!repo.path().join(".work/locks.json").exists());
+}
+
+#[test]
+fn a_helper_that_only_mentions_tests_is_not_locked() {
+    for attribute in [
+        "/// A helper for the tests.",
+        "#[cfg(test)]",
+        "#[doc = \"test\"]",
+        "#[test_only]",
+    ] {
+        let repo = repo();
+        write(repo.path(), FILE, &format!("{attribute}\nfn t() {{}}\n"));
+
+        let error = lock::lock(repo.path(), &["t".into()]).unwrap_err();
+
+        assert!(error.to_string().contains("no test named t"), "{error}");
+    }
+}
+
+#[test]
+fn a_name_given_twice_is_locked_once() {
+    let repo = repo();
+    let name = "a_diff_is_empty".to_string();
+
+    lock::lock(repo.path(), &[name.clone(), name]).unwrap();
+    write(repo.path(), FILE, "");
+
+    assert_eq!(lock::broken(repo.path()).unwrap().len(), 1);
 }

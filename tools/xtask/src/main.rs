@@ -135,9 +135,11 @@ fn main() -> Result<ExitCode> {
 
 /// `gate`: `just lint`, then the tests changed since the last pass.
 fn run_gate(root: &Path) -> Result<ExitCode> {
-    let outcome = gate::run(root, || {
-        Ok(just(root, "lint")? && just(root, "test-since-green")?)
-    })?;
+    let outcome = gate::run(
+        root,
+        || Ok(true),
+        || Ok(just(root, "lint")? && just(root, "test-since-green")?),
+    )?;
     match outcome {
         gate::Outcome::Passed => Ok(ExitCode::SUCCESS),
         gate::Outcome::AlreadyPassed => {

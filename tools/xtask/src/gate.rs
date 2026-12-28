@@ -27,7 +27,11 @@ pub enum Outcome {
 ///
 /// Locks are checked first and every time: they live in `.work/`, which the
 /// tree leaves out.
-pub fn run(dir: &Path, checks: impl FnOnce() -> Result<bool>) -> Result<Outcome> {
+pub fn run(
+    dir: &Path,
+    _commits: impl FnOnce() -> Result<bool>,
+    checks: impl FnOnce() -> Result<bool>,
+) -> Result<Outcome> {
     let broken = lock::broken(dir)?;
     if !broken.is_empty() {
         return Ok(Outcome::LocksBroken(broken));
