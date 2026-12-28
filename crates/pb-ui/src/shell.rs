@@ -1425,15 +1425,17 @@ impl Shell {
             })
             .collect();
         let (tabs, selected) = self.page_tabs(&None, cx);
-        let closes = selected
-            .and_then(|at| tabs.get(at))
-            .is_some_and(|tab| match tab.kind {
-                TabKind::Shell => true,
-                TabKind::Preview => tabs.len() > 1,
-                _ => false,
-            });
+        let seen = self.page_seen(&None, cx);
+        let closes = seen
+            && selected
+                .and_then(|at| tabs.get(at))
+                .is_some_and(|tab| match tab.kind {
+                    TabKind::Shell => true,
+                    TabKind::Preview => tabs.len() > 1,
+                    _ => false,
+                });
         let state = MenuState {
-            new_shell: self.takes_shell(&None, cx),
+            new_shell: seen && self.takes_shell(&None, cx),
             close_tab: closes,
             tabs: tabs.len(),
             shown,
