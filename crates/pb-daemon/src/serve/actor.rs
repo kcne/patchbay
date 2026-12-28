@@ -615,7 +615,7 @@ fn carry(
         finishes = carried.finishes();
         // Closing deletes the workdir, which a turn under way may be using.
         let check_now = check_landed && !conductor.borrow_mut().busy();
-        // Notes wait for a quiet moment, which no hook tells of.
+        // Notes wait for the Conductor to be free, which no hook may tell of.
         let notes_again = conductor.borrow().notes_pending().then_some(NOTES_AGAIN);
         match carry {
             Carried::Waits(asks) if !asks.is_empty() => {

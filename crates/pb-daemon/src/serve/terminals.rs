@@ -21,7 +21,8 @@ pub(super) enum RunOf {
     Ended,
 }
 
-/// Types `bytes_b64` (base64) into `terminal`, and notes an Esc in `escapes`.
+/// Types `bytes_b64` (base64) into `terminal`, and notes in `escapes` what it
+/// tells of an Esc and of the person's typing.
 pub(super) fn input(
     (host, escapes): (&dyn TerminalHost, &Escapes),
     run: RunOf,
@@ -38,7 +39,7 @@ pub(super) fn input(
     host.write(&terminal, &bytes)
         .map_err(|error| refusal(error, run, terminal))?;
     escapes.sent(terminal, &bytes);
-    escapes.typed(terminal);
+    escapes.typed(terminal, &bytes);
     Ok(())
 }
 

@@ -612,12 +612,14 @@ impl crate::carry::AgentRuns for AsksAgainAtOnce {
         on(crate::carry::AgentSignal::Spawned);
         let (reply, first) = tokio::sync::oneshot::channel();
         on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+            at: std::time::Instant::now(),
             params: request(),
             reply,
         }));
         drop(first);
         let (reply, second) = tokio::sync::oneshot::channel();
         on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+            at: std::time::Instant::now(),
             params: request(),
             reply,
         }));
@@ -695,6 +697,7 @@ impl crate::carry::AgentRuns for AsksOnceTheLogFails {
         on(crate::carry::AgentSignal::Spawned);
         let (reply, mut first) = tokio::sync::oneshot::channel();
         on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+            at: std::time::Instant::now(),
             params: request(),
             reply,
         }));
@@ -710,6 +713,7 @@ impl crate::carry::AgentRuns for AsksOnceTheLogFails {
         ));
         let (reply, mut second) = tokio::sync::oneshot::channel();
         on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+            at: std::time::Instant::now(),
             params: request(),
             reply,
         }));
