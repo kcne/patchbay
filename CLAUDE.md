@@ -40,6 +40,7 @@ Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/t
 | `just lint` | fmt, clippy `-D warnings`, dependency rule, licences, cargo-deny, cargo-machete |
 | `just ledger` | A row per run of this repo's patches (time, outcome, tokens, meta-harness version) in the main checkout's `.ledger/runs.jsonl` |
 | `just gen` | Regenerate `pb-theme` and `schema/` |
+| `just vt` | Download the pinned, prebuilt libghostty-vt into `target/vt` (no Zig needed) |
 | `just ui` / `just gallery` | Run the app / the component gallery |
 | `just e2e` | Real Claude Code against `mock-anthropic` |
 | `cargo check -p <crate>` | Fast feedback on one crate |

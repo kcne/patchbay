@@ -1,0 +1,111 @@
+# Builds the libghostty-vt that `just vt` downloads. Run by hand it publishes a
+# release; on a pull request that changes this file it only builds. After a run
+# by hand, commit the release's SHA256SUMS lines to tools/xtask/vt.sha256.
+name: libghostty-vt
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: [.github/workflows/libghostty-vt.yml]
+
+permissions:
+  contents: read
+
+env:
+  # tools/xtask/src/vt.rs spells the version too.
+  VERSION: "1.1.0"
+  # The commit of Ghostty's vt-1.1.0 tag.
+  GHOSTTY_COMMIT: 58deb5fb92503433c9da25047f9e7932b0ef1a2c
+  ZIG_VERSION: "0.17.0"
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            zig_target: aarch64-macos
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            zig_target: x86_64-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: ghostty-org/ghostty
+          ref: ${{ env.GHOSTTY_COMMIT }}
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Build
+        run: |
+          zig build -Demit-lib-vt=true -Doptimize=ReleaseFast -Dcpu=baseline \
+            -Dtarget=${{ matrix.zig_target }} -Demit-xcframework=false -Dapp-runtime=none \
+            -Dlib-version-string="$VERSION" --prefix "$PWD/prefix"
+      # The bindings link this one file, so it must hold its C++ dependencies.
+      - name: Check the archive links on its own
+        run: |
+          test -f prefix/include/ghostty/vt.h
+          printf '%s\n' 'extern void ghostty_terminal_new(void);' \
+            'int main(void) { return (void *)ghostty_terminal_new == 0; }' > smoke.c
+          cc smoke.c prefix/lib/libghostty-vt.a -o smoke
+          ./smoke
+      # The archive holds compiled code of these projects, whose licences ask for
+      # their notices with it. A package this step doesn't know fails the build.
+      - name: Collect the licences
+        run: |
+          keep() { mkdir -p "pack/licenses/$1"; cp "${@:2}" "pack/licenses/$1/"; }
+          for package in zig-pkg/*/; do
+            case "$package" in
+              zig-pkg/aro-*|zig-pkg/translate_c-*) continue ;; # only run during the build
+              zig-pkg/uucode-*) name=uucode ;;
+              *) if [ -f "${package}hwy/highway.h" ]; then name=highway
+                 elif [ -d "${package}release/c" ]; then name=wuffs
+                 else echo "unknown package: $package"; exit 1; fi ;;
+            esac
+            keep "$name" "$package"LICENSE*
+          done
+          keep simdutf pkg/simdutf/vendor/LICENSE-*
+          keep zig "$(dirname "$(command -v zig)")/LICENSE"
+          # uucode's package leaves out the Unicode and UTF-8 decoder notices it names.
+          commit=$(grep -A 12 '\.uucode = ' build.zig.zon | grep -oE '[0-9a-f]{40}' | head -1)
+          for file in LICENSE_unicode LICENSE_Bjoern_Hoehrmann; do
+            curl -fsSL --retry 3 -o "pack/licenses/uucode/$file" \
+              "https://raw.githubusercontent.com/jacobsandlund/uucode/$commit/licenses/$file"
+          done
+          for name in highway wuffs uucode simdutf zig; do test -d "pack/licenses/$name"; done
+      - name: Pack
+        run: |
+          mkdir -p pack/lib
+          cp prefix/lib/libghostty-vt.a pack/lib/
+          cp -R prefix/include pack/include
+          cp LICENSE pack/
+          tar -czf "libghostty-vt-$VERSION-${{ matrix.target }}.tar.gz" -C pack lib include LICENSE licenses
+          tar -tzf libghostty-vt-*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: libghostty-vt-*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum libghostty-vt-*.tar.gz > SHA256SUMS
+          { echo '```'; cat SHA256SUMS; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          gh release create "libghostty-vt-$VERSION" libghostty-vt-*.tar.gz SHA256SUMS \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+            --title "libghostty-vt $VERSION (prebuilt)" \
+            --notes "Built from ghostty-org/ghostty@$GHOSTTY_COMMIT with Zig $ZIG_VERSION, ReleaseFast, baseline CPU."
