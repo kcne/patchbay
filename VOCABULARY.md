@@ -169,7 +169,7 @@ The one harness session per daemon that belongs to no patch (D56): the chat for 
 Code: `by = "main-conductor"` (`By::MainConductor`), `conductor.open`, `conductor.close`. _Avoid:_ global conductor, root conductor, dispatcher, orchestrator (that one answers on its own).
 
 **Milestone note**
-A short line the daemon tells the Conductor when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. A hook of the Conductor's `claude` waits for them and wakes it: nothing is typed, and those that came together arrive together. A workflow's `[conductor]` table picks which it gets. After one wakes it, the Conductor can't act on the patch until the person types, unless the patch's first workflow gave it a prompt or skill.
+A short line the daemon tells the Conductor when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. A hook of the Conductor's `claude` waits for them and wakes it: nothing is typed, and those that came together arrive together. A workflow's `[conductor]` table picks which it gets. After one wakes it, or after it is reopened on its session, the Conductor can't act on the patch until the person types, unless the patch's first workflow gave it a prompt or skill.
 Code: `milestones` in `[conductor]`, `patchbay hook wake`. _Avoid:_ notification (that is the macOS one), event (that is the log's), ping.
 
 **Patch title**

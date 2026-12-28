@@ -21,8 +21,8 @@ use pb_core::{
 };
 use pb_harness::claude_code::{
     ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings, is_loop_tick,
-    is_notification, opening_message, transcript_interrupts, transcript_refusal,
-    transcript_scheduled, transcript_turns, transcript_usage,
+    is_notification, is_sent_by_no_person, opening_message, transcript_interrupts,
+    transcript_refusal, transcript_scheduled, transcript_turns, transcript_usage,
 };
 use pb_proto::{RunHookParams, RunHookResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
@@ -120,7 +120,7 @@ struct Open {
     under_way: Option<UnderWay>,
     /// The turn it is in, a run's or not.
     talk: Talk,
-    /// Whether a note woke it and the person hasn't typed since.
+    /// Whether the person hasn't typed since a note woke it or it was reopened.
     woken: NoteWoken,
     /// The first line of each wake handed to it whose own prompt hasn't come.
     /// Claude Code keeps a wake until the turn under way ends, so a `Stop`
@@ -289,7 +289,10 @@ impl Open {
             if self.wakes_on(prompt) && !joins {
                 self.woken.set(true);
             }
-        } else if !is_loop_tick(prompt) && !self.scheduled.contains(prompt) {
+        } else if !is_loop_tick(prompt)
+            && !is_sent_by_no_person(prompt)
+            && !self.scheduled.contains(prompt)
+        {
             self.typed = turn.map(str::to_string);
             self.woken.set(false);
         }

@@ -21,8 +21,8 @@ pub use question::{
 };
 pub use transcript::{
     QueueStep, Queued, TranscriptInterrupt, TranscriptUsage, TurnLine, TurnStep, is_loop_tick,
-    is_notification, transcript_interrupts, transcript_refusal, transcript_scheduled,
-    transcript_turns, transcript_usage,
+    is_notification, is_sent_by_no_person, transcript_interrupts, transcript_refusal,
+    transcript_scheduled, transcript_turns, transcript_usage,
 };
 
 pub use run_settings::{

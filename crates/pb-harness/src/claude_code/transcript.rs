@@ -351,6 +351,20 @@ pub fn is_loop_tick(prompt: &str) -> bool {
         .any(|heading| prompt.starts_with(heading))
 }
 
+/// Whether `prompt` is another Claude session's message, a notice about one,
+/// or Claude Code going on after a usage limit: it submits these as prompts
+/// too, though nobody typed. The words are 2.1.358's.
+pub fn is_sent_by_no_person(prompt: &str) -> bool {
+    [
+        "<cross-session-message",
+        "[Cross-session idle notice]",
+        "[Cross-session delivery notice]",
+        "Your claude.ai usage limit has reset.",
+    ]
+    .iter()
+    .any(|start| prompt.starts_with(start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -32,8 +32,8 @@ impl RunToken {
     }
 }
 
-/// Whether a milestone note woke a Conductor and the person hasn't typed
-/// since: it may read then, but not act (D53). The Conductor's carry thread
+/// Whether the person hasn't typed since a milestone note woke a Conductor or
+/// it was reopened on its session: it may read then, but not act (D53). The Conductor's carry thread
 /// writes it, and its connections read it.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct NoteWoken(Arc<AtomicBool>);
