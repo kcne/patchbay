@@ -14,16 +14,18 @@ use pb_theme::{Appearance, SPACE_1, SPACE_2, SPACE_4, SPACE_6, Theme};
 use gpui::prelude::FluentBuilder as _;
 
 use crate::card::Answering;
-use crate::components::{GroupHead, Key, Led, PatchRow, Tone};
+use crate::components::{Key, Led, Tone};
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::WorkflowGraph;
+use crate::patches::{PatchRow, indented, repo_row};
 use crate::rail::{AskRail, Form};
 use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
-use crate::store::{GroupKind, Heard, Link, Refusal, Store};
+use crate::store::{Heard, Link, Refusal, Store};
 use crate::tabs::{Tab, TabBar, TabKind};
 use crate::toolbar::Toolbar;
+use crate::tree::{Filter, Now, RowState, TreeState, tree};
 
 /// The groups of the sidebar, in order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,15 +148,15 @@ pub(crate) fn entries() -> Vec<Entry> {
         entry(Group::Shell, "key", "Key", key_specimen),
         entry(
             Group::PatchList,
-            "group-head",
-            "Group head",
-            group_head_specimen,
-        ),
-        entry(
-            Group::PatchList,
             "patch-row",
             "Patch row",
             patch_row_specimen,
+        ),
+        entry(
+            Group::PatchList,
+            "patch-tree",
+            "Patch tree",
+            patch_tree_specimen,
         ),
         Entry {
             group: Group::PatchPage,
@@ -1066,21 +1068,48 @@ fn key_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
         .into_any_element()
 }
 
-fn group_head_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .bg(s.theme.bg_panel)
-        .children(
-            [
-                (GroupKind::NeedsYou, 2),
-                (GroupKind::Stuck, 1),
-                (GroupKind::Running, 3),
-                (GroupKind::Finished, 1),
-            ]
-            .map(|(kind, count)| GroupHead::new(kind, count).theme(s.theme.clone())),
-        )
-        .into_any_element()
+/// The made-up rows: one per state a row can be in.
+fn sample_rows() -> Vec<(PatchSummary, RowState, Now)> {
+    let ask = |run: &str, text: &str| Now::Ask {
+        run: Some(run.to_string()),
+        text: text.to_string(),
+    };
+    let run = |label: &str, session| Now::Run {
+        label: label.to_string(),
+        session,
+    };
+    let mut stuck = sample(2, "restore-point", PatchStatus::Running);
+    stuck.stuck = Some(Stuck {
+        error: "carry loop ended".into(),
+    });
+    let mut dir = sample(5, "zsh-prompt", PatchStatus::Running);
+    dir.branch = String::new();
+    vec![
+        (
+            sample(1, "ask-queue", PatchStatus::NeedsYou),
+            RowState::NeedsYou,
+            ask("qa#1", "allow Bash?"),
+        ),
+        (stuck, RowState::Failed, Now::Nothing),
+        (
+            sample(3, "title-bar", PatchStatus::Running),
+            RowState::Running,
+            run("build#2", false),
+        ),
+        (dir, RowState::Running, run("session#3", true)),
+        (
+            sample(4, "reconnect", PatchStatus::Finished),
+            RowState::Finished,
+            Now::Nothing,
+        ),
+    ]
+}
+
+/// The gallery's clock: an hour after the samples' status time.
+const SAMPLE_NOW: i64 = 1_793_617_200;
+
+fn sample_row(theme: &Theme, (patch, state, now): (PatchSummary, RowState, Now)) -> PatchRow {
+    PatchRow::new(&patch, state, now, SAMPLE_NOW).theme(theme.clone())
 }
 
 fn patch_row_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
@@ -1088,31 +1117,39 @@ fn patch_row_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyEleme
     div()
         .flex()
         .flex_col()
+        .w(px(pb_theme::SIZE_PATCH_LIST))
         .bg(theme.bg_panel)
-        .child(
-            PatchRow::new(
-                &sample(1, "ask-queue", PatchStatus::NeedsYou),
-                GroupKind::NeedsYou,
-            )
-            .theme(theme.clone()),
-        )
-        .child(stuck_row(theme))
-        .child(
-            PatchRow::new(
-                &sample(3, "title-bar", PatchStatus::Running),
-                GroupKind::Running,
-            )
-            .picked(true)
-            .theme(theme.clone()),
-        )
-        .child(
-            PatchRow::new(
-                &sample(4, "reconnect", PatchStatus::Finished),
-                GroupKind::Finished,
-            )
-            .theme(theme.clone()),
+        .children(
+            sample_rows()
+                .into_iter()
+                .enumerate()
+                .map(|(at, row)| sample_row(theme, row).picked(at == 2).pinned(at == 3)),
         )
         .into_any_element()
+}
+
+fn patch_tree_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    let theme = s.theme;
+    let rows = sample_rows();
+    let patches: Vec<PatchSummary> = rows.iter().map(|(patch, ..)| patch.clone()).collect();
+    let mut other = sample(6, "carpet-seed", PatchStatus::Running);
+    other.repo = "/work/bai-pilot".to_string();
+    let all: Vec<PatchSummary> = patches.iter().cloned().chain([other]).collect();
+    let mut state = TreeState::default();
+    state.collapse("/work/bai-pilot");
+    let mut list = div()
+        .flex()
+        .flex_col()
+        .w(px(pb_theme::SIZE_PATCH_LIST))
+        .bg(theme.bg_panel);
+    for repo in tree(&all, &[], &state, Filter::All) {
+        list = list.child(repo_row(theme, &repo));
+        if !repo.collapsed {
+            let shown = rows.iter().cloned().map(|row| sample_row(theme, row));
+            list = list.child(indented(theme).children(shown));
+        }
+    }
+    list.into_any_element()
 }
 
 fn tab_bar_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
@@ -1470,14 +1507,6 @@ fn session_view() -> PatchView {
         asks: Vec::new(),
         terminals: Vec::new(),
     }
-}
-
-fn stuck_row(theme: &Theme) -> PatchRow {
-    let mut patch = sample(2, "restore-point", PatchStatus::Running);
-    patch.stuck = Some(Stuck {
-        error: "carry loop ended".into(),
-    });
-    PatchRow::new(&patch, GroupKind::Stuck).theme(theme.clone())
 }
 
 /// A made-up patch for the gallery, never one from the daemon.

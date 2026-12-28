@@ -463,7 +463,7 @@ Code: `PullRequest`, `PrState`. _Avoid:_ merge request.
 
 **Views**
 - **Plan**: where work is prepared, the inbox of briefs and the workflow editor.
-- **Patches**: the main screen, every live patch as a row with its **step bar** (one box per step, the current one lit) and status. Open a patch for its terminals, the step view and the review.
+- **Patches**: the main screen, the patches as a tree, repo → patch, each row with its state, where it lives and what runs or waits now. Open a patch for its terminals, the step view and the review.
 - **History**: the person's prior (closed) patches, searchable, each opened read-only: the Conductor's transcript, the final diff, the handoffs. The timeline and replay come in M2.
 - **Settings**: settings and first run.
 

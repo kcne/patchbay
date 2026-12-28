@@ -360,7 +360,7 @@ impl Open {
 }
 
 /// Types `message` into `terminal` as a paste, then sends it with Enter.
-fn type_in(
+pub(crate) fn type_in(
     host: &dyn TerminalHost,
     terminal: TerminalId,
     message: &str,

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 use common::{Fixture, Started, git, or_panic, set_mode};
-use pb_proto::{ErrorData, code};
+use pb_proto::{ErrorData, Line, Method, Request, RequestId, code};
 
 /// The start went through and the patch waits on one ask, or a panic showing why not.
 fn assert_waits_on_ask(started: &Started) {
@@ -2278,7 +2278,7 @@ fn lines_after_a_refused_start_fail_the_test() {
 
 #[test]
 fn the_daemon_ends_when_a_test_panics() {
-    use std::io::Read;
+    use std::io::{BufRead, BufReader, Read, Write};
     use std::os::unix::net::UnixStream;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -2295,6 +2295,17 @@ fn the_daemon_ends_when_a_test_panics() {
             stream.set_read_timeout(Some(Duration::from_secs(5))),
             "read timeout",
         );
+        // One reply first, so the daemon has accepted this connection: Linux
+        // resets one still waiting to be accepted, where a served one gets EOF.
+        let request = Line::Request(Request {
+            id: RequestId::Number(1),
+            method: Method::AskList,
+        });
+        let request = or_panic(pb_proto::to_line(&request), "request line");
+        or_panic(writeln!(&stream, "{request}"), "write request");
+        let mut reply = String::new();
+        or_panic(BufReader::new(&stream).read_line(&mut reply), "read reply");
+        assert!(reply.ends_with('\n'), "no reply: {reply:?}");
         if let Ok(mut slot) = connected.lock() {
             *slot = Some(stream);
         }

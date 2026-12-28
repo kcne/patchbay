@@ -16,4 +16,5 @@ pub mod ship;
 pub mod test_programs;
 pub mod tests_first;
 pub mod touched;
+pub mod vt;
 pub mod workspace;

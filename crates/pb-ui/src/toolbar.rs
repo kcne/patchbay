@@ -10,6 +10,7 @@ use pb_theme::{SPACE_1, SPACE_2, SPACE_3, Theme};
 
 use crate::skin::{tokens, typeset};
 use crate::store::Link;
+use crate::tree::repo_name;
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
@@ -82,13 +83,6 @@ impl Toolbar {
         self.theme = Some(theme);
         self
     }
-}
-
-/// The last part of a repo's path.
-fn repo_name(path: &str) -> &str {
-    path.rsplit('/')
-        .find(|part| !part.is_empty())
-        .unwrap_or(path)
 }
 
 /// What the toolbar says about the link; nothing while connected.

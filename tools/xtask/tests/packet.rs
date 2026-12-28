@@ -264,3 +264,79 @@ fn runs_and_tokens_are_the_issues_own() {
     );
     assert!(field(&packet, "Tokens").ends_with(" 32"), "{packet}");
 }
+
+#[test]
+fn an_unquoted_path_with_spaces_is_redacted_whole() {
+    let fixture = Fixture::new();
+    fixture.ledger(
+        "- qa gap 1: reads /tmp/a/My Secret Folder → unfixed: #12\n\
+         - qa gap 2: /Users/someone/Jane Doe Notes -> fixed (abc1234)\n\
+         - qa gap 3: opens '/Users/someone/Jane's Diary/x' → unfixed: #12\n\
+         - qa gap 4: writes ~/a/Old Drafts, then stops",
+    );
+
+    let packet = fixture.packet();
+
+    for leak in [
+        "Secret", "Folder", "Jane", "Doe", "Notes", "Diary", "Drafts",
+    ] {
+        assert!(!packet.contains(leak), "{leak}:\n{packet}");
+    }
+    assert!(packet.contains("reads [path] → unfixed: #12"), "{packet}");
+    assert!(packet.contains("[path] -> fixed (abc1234)"), "{packet}");
+    assert!(packet.contains("opens '[path]' → unfixed: #12"), "{packet}");
+}
+
+#[test]
+fn findings_read_as_not_reviewed_without_a_review() {
+    let fixture = Fixture::new();
+    fixture.ledger("none");
+    let light = fixture.packet();
+    fixture.ledger("- CI: clippy → fixed (abc1234)");
+    let fixed_in_ci = fixture.packet();
+
+    // Resolve moves the reports aside before it makes the packet.
+    fixture.write(".work/inspect-1.md", "Reviewed: abc\n");
+    fixture.ledger("none");
+    let reviewed = fixture.packet();
+
+    assert_eq!(field(&light, "Findings"), "**Findings:** no review ran");
+    let findings = field(&fixed_in_ci, "Findings");
+    assert!(findings.contains("no review ran"), "{findings}");
+    assert!(findings.contains("0 left open, 1 fixed"), "{findings}");
+    assert_eq!(field(&reviewed, "Findings"), "**Findings:** none");
+}
+
+#[test]
+fn declared_files_are_read_as_issues_write_them() {
+    let fixture = Fixture::new();
+    fixture.write(".claude/skills/owner/SKILL.md", "x\n");
+    fixture.write(".claude/skills/verify/SKILL.md", "x\n");
+    fixture.write("crates/pb-git/src/a.rs", "// a\n");
+    fixture.write("design/tokens.json", "{}\n");
+    fixture.write("crates/pb-ui/src/c.rs", "// c\n");
+    fixture.commit();
+    let body = "### Files\n\n`.claude/skills/{owner,verify}/`, pb-git; design/**. \
+                No `crates/pb-git` API changes, and nothing in crates or tools.\n";
+
+    let packet = packet(&fixture.sources(Some(body)));
+
+    let files = field(&packet, "Files");
+    assert!(files.contains("1 outside"), "{files}");
+    assert!(files.contains("`crates/pb-ui/src/c.rs`"), "{files}");
+}
+
+#[test]
+fn a_negated_files_entry_declares_nothing() {
+    let fixture = Fixture::new();
+    fixture.write("crates/pb-git/src/a.rs", "// a\n");
+    fixture.write("crates/pb-ui/src/c.rs", "// c\n");
+    fixture.write("tools/xtask/src/d.rs", "// d\n");
+    fixture.commit();
+    let body = "### Files\n\n`tools/xtask/`. No `pb-git` changes, and not `pb-ui`.\n";
+
+    let packet = packet(&fixture.sources(Some(body)));
+
+    let files = field(&packet, "Files");
+    assert!(files.contains("2 outside"), "{files}");
+}

@@ -55,19 +55,35 @@ pub fn packet(sources: &Sources) -> String {
     redact(&text, &[&sources.worktree, &sources.repo])
 }
 
-/// The findings line, then the ledger's items, open ones first.
+/// The findings line, then the ledger's items, open ones first. Without a qa or
+/// inspect report the line says so, as no findings there isn't a clean review.
 fn findings(worktree: &Path) -> String {
     let report = fs::read_to_string(worktree.join(".work/resolve.md")).unwrap_or_default();
     let Some(items) = finding_items(&report) else {
         return "**Findings:** unknown\n\n".to_string();
     };
+    let unreviewed = if reviewed(worktree) {
+        ""
+    } else {
+        "no review ran"
+    };
     // Anything not plainly fixed is shown as open.
     let (fixed, open): (Vec<&String>, Vec<&String>) = items.iter().partition(|item| fixed(item));
     if items.is_empty() {
-        return "**Findings:** none\n\n".to_string();
+        let none = if unreviewed.is_empty() {
+            "none"
+        } else {
+            unreviewed
+        };
+        return format!("**Findings:** {none}\n\n");
     }
+    let note = if unreviewed.is_empty() {
+        String::new()
+    } else {
+        format!("{unreviewed}; ")
+    };
     let mut text = format!(
-        "**Findings:** {} left open, {} fixed\n\n",
+        "**Findings:** {note}{} left open, {} fixed\n\n",
         open.len(),
         fixed.len()
     );
@@ -76,6 +92,25 @@ fn findings(worktree: &Path) -> String {
     }
     text.push('\n');
     text
+}
+
+/// Whether qa or inspect left a report in `.work/`, where resolve renames them
+/// `qa-<n>.md` and `inspect-<n>.md`.
+fn reviewed(worktree: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(worktree.join(".work")) else {
+        return false;
+    };
+    entries.filter_map(Result::ok).any(|entry| {
+        let name = entry.file_name();
+        let Some(stem) = name.to_str().and_then(|name| name.strip_suffix(".md")) else {
+            return false;
+        };
+        let stage = match stem.rsplit_once('-') {
+            Some((stage, round)) if round.parse::<u32>().is_ok() => stage,
+            _ => stem,
+        };
+        matches!(stage, "qa" | "inspect")
+    })
 }
 
 /// The items under `## Findings ledger`, a wrapped one joined into one line;
@@ -162,15 +197,8 @@ fn size(worktree: &Path, estimate: Option<&String>) -> String {
 
 /// The changed files the issue didn't declare.
 fn files(worktree: &Path, declared: Option<&String>) -> String {
-    let declared: Vec<&str> = declared
-        .map(|value| {
-            value
-                .split([',', ' ', '\n'])
-                // A leading dot, as of `.claude/`, is part of the name.
-                .map(|word| word.trim_matches('`').trim_end_matches(['/', '.']))
-                .filter(|word| !word.is_empty())
-                .collect()
-        })
+    let declared = declared
+        .map(|value| declared_entries(value))
         .unwrap_or_default();
     let Ok(changes) = changes(worktree) else {
         return "changed files unknown".to_string();
@@ -204,6 +232,95 @@ fn files(worktree: &Path, declared: Option<&String>) -> String {
         outside.len(),
         outside.join(", ")
     )
+}
+
+/// The paths and names a `Files` value declares. `cargo xtask ready` takes any
+/// text there, so prose declares nothing: an item is its backticked words, or
+/// else the one word it is, and one saying what stays unchanged is neither. Reading too little only lists a file as outside;
+/// reading a stray "crates" would hide one.
+fn declared_entries(value: &str) -> Vec<String> {
+    let mut entries = Vec::new();
+    for item in items(value).iter().filter(|item| !negated(item)) {
+        let quoted: Vec<&str> = item.split('`').skip(1).step_by(2).collect();
+        let words = if quoted.is_empty() {
+            // A list item's bullet, and a note in brackets, aren't the entry.
+            let item = item.trim().trim_start_matches(['-', '*', ' ']);
+            let item = item.split(" (").next().unwrap_or_default().trim();
+            match item.contains(char::is_whitespace) {
+                true => Vec::new(),
+                false => vec![item],
+            }
+        } else {
+            quoted
+        };
+        for word in words.into_iter().flat_map(expand_braces) {
+            // `dir/**` is the folder; a leading dot, as of `.claude/`, stays.
+            let entry = word
+                .trim_start_matches("./")
+                .trim_end_matches(['/', '.', '*']);
+            if !entry.is_empty() {
+                entries.push(entry.to_string());
+            }
+        }
+    }
+    entries
+}
+
+/// Whether an item says what stays as it is, as "no `pb-git` changes" does.
+fn negated(item: &str) -> bool {
+    // Only the words outside backticks: a name there isn't the sentence's.
+    item.split('`').step_by(2).any(|prose| {
+        prose.split(|c: char| !c.is_alphabetic()).any(|word| {
+            [
+                "no",
+                "not",
+                "without",
+                "except",
+                "never",
+                "unchanged",
+                "untouched",
+            ]
+            .contains(&word.to_ascii_lowercase().as_str())
+        })
+    })
+}
+
+/// A `Files` value cut at commas, semicolons, new lines, sentences and "and",
+/// but not inside `{…}`.
+fn items(value: &str) -> Vec<String> {
+    let value = value.replace(". ", "\n").replace(" and ", "\n");
+    let mut items = vec![String::new()];
+    let mut depth = 0_u32;
+    for c in value.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth = depth.saturating_sub(1),
+            ',' | ';' | '\n' if depth == 0 => {
+                items.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        if let Some(item) = items.last_mut() {
+            item.push(c);
+        }
+    }
+    items
+}
+
+/// `a/{b,c}/d` as `a/b/d` and `a/c/d`.
+fn expand_braces(word: &str) -> Vec<String> {
+    let parts = word.split_once('{').and_then(|(head, rest)| {
+        let (names, tail) = rest.split_once('}')?;
+        Some((head, names, tail))
+    });
+    let Some((head, names, tail)) = parts else {
+        return vec![word.to_string()];
+    };
+    names
+        .split(',')
+        .flat_map(|name| expand_braces(&format!("{head}{}{tail}", name.trim())))
+        .collect()
 }
 
 /// How many of the contract's tests are in the code. Whether they pass is the
@@ -350,28 +467,26 @@ fn starts_absolute(before: Option<char>, rest: &str) -> bool {
 }
 
 /// How many bytes of `rest` the path at its start takes. A quoted one ends at
-/// its quote. Another may hold spaces, as `Application Support/…` does, so it
-/// goes on while the next word has a `/`.
+/// its quote. Where another ends can't be told, as a folder's name may hold
+/// spaces, so it takes the rest of the line, up to a ledger item's arrow: too
+/// much rather than too little, as the repo is public.
 fn path_length(quote: Option<char>, rest: &str) -> usize {
-    if let Some(end) = quote.and_then(|quote| rest.find(quote)) {
+    let closing = quote.and_then(|quote| {
+        rest.match_indices(quote)
+            // The apostrophe in `Jane's` closes nothing.
+            .find(|(at, _)| !rest[at + 1..].starts_with(char::is_alphanumeric))
+    });
+    if let Some((end, _)) = closing {
         return end;
     }
-    let word_end = |from: usize| {
-        rest[from..]
-            .find(char::is_whitespace)
-            .map_or(rest.len(), |at| from + at)
-    };
-    let mut end = word_end(0);
-    while let Some(next) = rest[end..].strip_prefix(' ') {
-        let next_end = word_end(end + 1);
-        let word = &rest[end + 1..next_end];
-        if next.is_empty() || !word.contains('/') || word.contains("://") {
-            break;
-        }
-        end = next_end;
-    }
-    // Punctuation after the path is the sentence's.
+    let end = [" →", " ->"]
+        .iter()
+        .filter_map(|arrow| rest.find(arrow))
+        .min()
+        .unwrap_or(rest.len());
+    // Punctuation after the path is the sentence's, and a trailing backslash is
+    // Markdown's line break.
     rest[..end]
-        .trim_end_matches(['.', ',', ';', ':', ')'])
+        .trim_end_matches(['.', ',', ';', ':', ')', '\\', ' '])
         .len()
 }

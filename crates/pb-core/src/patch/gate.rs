@@ -93,7 +93,10 @@ impl PatchState {
             let ending = Ending {
                 handoff,
                 restore_point: stop.restore_point,
-                exited: false,
+                // A harness that can't refuse the stop has ended. With an
+                // ask of its open, a review records that end too: only the
+                // run's end closes the ask.
+                exited: !stop.can_block && self.harness_ask_of(key).is_some(),
                 exit: None,
             };
             return self.finish(key, run, &outcome, ending, ask, now);
