@@ -11386,6 +11386,56 @@ fn conductor_that_never_begins(fixture: &Fixture, client: &mut Client, flow: &st
 }
 
 #[test]
+fn a_conductor_that_never_reaches_its_session_is_reported() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+
+    let patch = conductor_that_never_begins(&fixture, &mut client, &shell_flow("true"));
+
+    let error = eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(|stuck| stuck.error)
+    });
+    assert!(error.contains("hasn't reached its session"), "{error}");
+    assert!(error.contains("log in or to trust"), "{error}");
+    // Its terminal stays for the person to answer, and nothing was typed.
+    let view = or_panic(client.get(&patch), "patch.get");
+    assert!(
+        view.terminals
+            .iter()
+            .any(|tab| tab.kind == TerminalKind::Conductor && tab.closed.is_none()),
+        "{:?}",
+        view.terminals
+    );
+    assert_eq!(view.summary.stuck.map(|stuck| stuck.error), Some(error));
+    assert!(!fixture.root.join("got").exists());
+}
+
+#[test]
+fn a_reported_conductor_is_no_longer_stuck_once_it_reaches_its_session() {
+    let fixture = Fixture::new();
+    let go = fixture.root.join("go");
+    fixture.conductor(&format!(
+        "while [ ! -e {} ]; do sleep 0.05; done\nsubmits hello\nexec cat > /dev/null",
+        go.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    eventually("the patch is stuck", || client.listed(&patch).stuck);
+
+    or_panic(fs::write(&go, ""), "the login");
+
+    eventually("the patch is no longer stuck", || {
+        client.listed(&patch).stuck.is_none().then_some(())
+    });
+}
+
+#[test]
 fn qa_a_follow_up_into_a_conductor_that_never_began_fails_in_time() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
