@@ -67,6 +67,9 @@ pub(super) struct Actors {
     pub(super) notify: Arc<dyn Notify>,
 }
 
+/// How often notes that wait for the Conductor are tried again.
+const NOTES_AGAIN: Duration = Duration::from_millis(250);
+
 /// How often a landed check held back by a turn of the Conductor's looks
 /// whether that turn is over.
 const CHECK_LANDED_AGAIN: Duration = Duration::from_secs(1);
@@ -137,15 +140,15 @@ impl Queue<'_> {
         mem::take(&mut self.asked)
     }
 
-    /// Waits until something is asked; false once no client can ask. A
-    /// command the live run took off the channel but did not own is
-    /// answered first: waiting on the channel would leave its client
-    /// hanging. The daemon's stop is a command too.
+    #[cfg(test)]
     fn wait(&mut self, handle: &Handle) -> bool {
         self.wait_at_most(handle, None)
     }
 
-    /// Waits as [`Self::wait`] does, no longer than `at_most` if given.
+    /// Waits until something is asked, no longer than `at_most` if given;
+    /// false once no client can ask. A command the live run took off the
+    /// channel but did not own is answered first: waiting on the channel would
+    /// leave its client hanging. The daemon's stop is a command too.
     fn wait_at_most(&mut self, handle: &Handle, at_most: Option<Duration>) -> bool {
         if !self.asked.is_empty() {
             return true;
@@ -612,9 +615,12 @@ fn carry(
         finishes = carried.finishes();
         // Closing deletes the workdir, which a turn under way may be using.
         let check_now = check_landed && !conductor.borrow_mut().busy();
+        // Notes wait for the Conductor to be free and its wake hook to have waited
+        // long enough, which no hook tells of.
+        let notes_again = conductor.borrow().notes_pending().then_some(NOTES_AGAIN);
         match carry {
             Carried::Waits(asks) if !asks.is_empty() => {
-                if !queue.borrow_mut().wait(&tools.handle) {
+                if !queue.borrow_mut().wait_at_most(&tools.handle, notes_again) {
                     break;
                 }
             }
@@ -628,7 +634,7 @@ fn carry(
             // Its Conductor goes on: keep hearing it. A turn can end with no
             // hook to wake this for the check it holds back.
             Carried::Waits(_) if carried.wants_conductor() => {
-                let at_most = check_landed.then_some(CHECK_LANDED_AGAIN);
+                let at_most = notes_again.or(check_landed.then_some(CHECK_LANDED_AGAIN));
                 if !queue.borrow_mut().wait_at_most(&tools.handle, at_most) {
                     break;
                 }

@@ -1,6 +1,8 @@
 //! `patchbay hook <event>`: Claude Code's hook payload goes to the daemon as
 //! `run.hook`, identified by the run token, and the daemon's reply is printed
-//! as-is. No failure ever exits 2: on a Stop hook that would block Claude.
+//! as-is. No failure ever exits 2: on a Stop hook that would block Claude. Only
+//! `wake`, which Claude Code runs in the background, exits 2, to wake the
+//! Conductor with what the daemon hands it (D53).
 
 use std::env;
 use std::io::Read;
@@ -30,6 +32,8 @@ pub enum HookEvent {
     UserPromptSubmit,
     /// An API error ended the Conductor's turn, with no `Stop` (D53).
     StopFailure,
+    /// The Conductor's background hook: waits for its next milestone notes (D53).
+    Wake,
 }
 
 impl HookEvent {
@@ -44,6 +48,7 @@ impl HookEvent {
             Self::PostToolUseFailure => "post-tool-use-failure",
             Self::UserPromptSubmit => "user-prompt-submit",
             Self::StopFailure => "stop-failure",
+            Self::Wake => "wake",
         }
     }
 }
@@ -54,6 +59,8 @@ enum End {
     Silent,
     /// The daemon's reply, printed as-is.
     Reply(String),
+    /// The text to wake Claude with: on stderr, then exit 2.
+    Wake(String),
     /// The daemon couldn't be reached or hung up: Claude goes on, no error shown.
     Unreachable(String),
     /// The daemon refused, or the run's environment is wrong: Claude shows a hook error.
@@ -67,6 +74,10 @@ impl End {
             Self::Reply(text) => {
                 println!("{text}");
                 ExitCode::SUCCESS
+            }
+            Self::Wake(text) => {
+                eprintln!("{text}");
+                ExitCode::from(2)
             }
             Self::Unreachable(why) => {
                 eprintln!("patchbay hook {}: {why}; carrying on", event.name());
@@ -104,7 +115,11 @@ fn forward(event: HookEvent) -> End {
     match client.call::<RunHookResult>(Method::RunHook(params)) {
         Ok(RunHookResult {
             reply: Some(reply), ..
-        }) => End::Reply(reply.to_string()),
+        }) => match (event, reply) {
+            (HookEvent::Wake, serde_json::Value::String(text)) => End::Wake(text),
+            (HookEvent::Wake, _) => End::Silent,
+            (_, reply) => End::Reply(reply.to_string()),
+        },
         Ok(_) => End::Silent,
         Err(CallError::Rpc(error)) => End::Refused(error.message),
         Err(error) => End::Unreachable(error.to_string()),

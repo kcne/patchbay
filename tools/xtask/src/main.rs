@@ -4,15 +4,18 @@ use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
-use xtask::{deps, green, licence, schema, tests_first, touched, workspace};
+use xtask::{deps, green, ledger, licence, schema, test_programs, tests_first, touched, workspace};
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ship <issue> [--from build|qa|inspect|resolve]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ship <issue> [--from build|qa|inspect|resolve] | ledger>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = workspace::root().canonicalize()?;
     if args.first().map(String::as_str) == Some("ship") {
         return run_ship(&root, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("ledger") {
+        return run_ledger(&root);
     }
     let members = workspace::load(&root)?;
 
@@ -83,6 +86,18 @@ fn main() -> Result<ExitCode> {
             }
             Ok(ExitCode::FAILURE)
         }
+        Some("test-programs") => {
+            let found = test_programs::check(&root)?;
+            if found.is_empty() {
+                return Ok(ExitCode::SUCCESS);
+            }
+            for place in found {
+                eprintln!(
+                    "{place}: makes its own program; use script() or program::write (macOS scans each new one)"
+                );
+            }
+            Ok(ExitCode::FAILURE)
+        }
         Some("schema") => {
             schema::write(&root)?;
             Ok(ExitCode::SUCCESS)
@@ -109,6 +124,35 @@ fn main() -> Result<ExitCode> {
         }
         _ => bail!(USAGE),
     }
+}
+
+/// The main checkout, also when run from a worktree.
+fn main_checkout(root: &Path) -> Result<PathBuf> {
+    let common_dir = git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common_dir = Path::new(common_dir.trim());
+    Ok(common_dir.parent().unwrap_or(root).to_path_buf())
+}
+
+/// `ledger`: updates `.ledger/runs.jsonl` and prints a line per issue.
+/// `PATCHBAY_HOME` and `CLAUDE_CONFIG_DIR` point the sources elsewhere.
+fn run_ledger(root: &Path) -> Result<ExitCode> {
+    let folder = |variable: &str, default: &str| -> Result<PathBuf> {
+        if let Some(dir) = std::env::var_os(variable) {
+            return Ok(dir.into());
+        }
+        let home = std::env::var_os("HOME").context("HOME is not set")?;
+        Ok(PathBuf::from(home).join(default))
+    };
+    let sources = ledger::Sources {
+        patches: folder("PATCHBAY_HOME", "Library/Application Support/Patchbay")?.join("patches"),
+        transcripts: folder("CLAUDE_CONFIG_DIR", ".claude")?.join("projects"),
+        repo: main_checkout(root)?,
+    };
+    print!("{}", ledger::summary(&ledger::update(&sources)?));
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Files that differ from the last green run in this worktree; without a
@@ -151,12 +195,7 @@ fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
         .with_context(|| format!("issue must be a number: {issue}"))?;
     let from = Stage::parse(from).with_context(|| format!("unknown stage {from}\n{USAGE}"))?;
     // Worktrees live under the main checkout, also when `ship` runs from a worktree.
-    let common_dir = git(
-        root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let repo = Path::new(common_dir.trim()).parent().unwrap_or(root);
-    let worktree = ship::planned_worktree(repo, issue)?;
+    let worktree = ship::planned_worktree(&main_checkout(root)?, issue)?;
     if from == Stage::Build {
         fast_forward_fresh_branch(&worktree)?;
     }
@@ -299,6 +338,8 @@ impl StageRunner for ClaudeStage {
             // A stage started from inside a Claude Code session is still a fresh session.
             .env_remove("CLAUDECODE")
             .env("PATH", path_with_cargo())
+            // `.claude/hooks/merge-guard.py` refuses it a merge.
+            .envs([ship::stage_env(stage)])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()

@@ -2,6 +2,9 @@
 //! `patch.pause` and `patch.resume` (#225). The real binary on a temp
 //! `PATCHBAY_HOME` with a fake `claude` (`PATCHBAY_CLAUDE`).
 
+#[path = "common/program.rs"]
+mod program;
+
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -80,7 +83,7 @@ impl Fixture {
         let bin = self.root.join("bin");
         or_panic(fs::create_dir(&bin), "bin dir");
         let program = bin.join("patchbayd");
-        or_panic(fs::copy(&self.program, &program), "copy patchbayd");
+        or_panic(program::link(&self.program, &program), "copy patchbayd");
         or_panic(fs::write(bin.join("patchbay"), ""), "patchbay stand-in");
         self.program = program;
         self
@@ -130,11 +133,7 @@ impl Fixture {
             calls = calls.display(),
             conductor = conductor.display()
         );
-        or_panic(fs::write(&self.claude, text), "fake claude");
-        or_panic(
-            fs::set_permissions(&self.claude, fs::Permissions::from_mode(0o755)),
-            "chmod",
-        );
+        or_panic(program::write(&self.claude, text), "fake claude");
     }
 
     /// What the Conductor's launch of the fake `claude` runs, sourced with its
@@ -186,6 +185,7 @@ impl Fixture {
             )],
         );
         let ran = r#"writes '"type":"system","subtype":"stop_hook_summary","hookCount":1,"hookErrors":[],"hookAdditionalContext":[],"preventedContinuation":false'"#;
+        let arms = self.write_wakes();
         // `claude` writes a session's transcript once it got a message, and
         // only then can `--resume` find it.
         let begins = "[ \"$sid\" ] || return 0; mkdir -p \"$HOME/.claude/projects/fake\"; : >> \"$HOME/.claude/projects/fake/$sid.jsonl\"";
@@ -193,8 +193,44 @@ impl Fixture {
             "begins() {{ {begins}; }}\nsubmits() {{ begins; {submits}; }}\n\
              {}\nstopping() {{ begins; {stopping}; }}\n\
              hooks_ran() {{ [ \"$sid\" ] || return 0; {ran}; }}\n\
-             stops() {{ stopping \"$1\"; hooks_ran; }}",
+             stops() {{ stopping \"$1\"; hooks_ran; }}\n\
+             {arms}",
             writes_lines()
+        )
+    }
+
+    /// Writes [`WAKES`] and its request lines, and returns the shell function
+    /// `arms`, which starts a wake hook beside the script.
+    fn write_wakes(&self) -> String {
+        let wakes = self.root.join("wakes.pl");
+        or_panic(fs::write(&wakes, WAKES), "the wake hook");
+        let initialize = Method::Initialize(InitializeParams {
+            client: "patchbay-hook".to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            token: Some("@TOKEN@".to_string()),
+        });
+        let hook = Method::RunHook(RunHookParams::new(
+            HarnessId::ClaudeCode,
+            "@EVENT@",
+            serde_json::json!("@PAYLOAD@"),
+        ));
+        let lines: String = [initialize, hook]
+            .into_iter()
+            .zip(1..)
+            .map(|(method, id)| {
+                let id = RequestId::Number(id);
+                let request = Line::Request(Request { id, method });
+                or_panic(pb_proto::to_line(&request), "request line") + "\n"
+            })
+            .collect();
+        let requests = self.root.join("wake-requests");
+        or_panic(fs::write(&requests, lines), "the wake requests");
+        let calls = self.root.join("calls");
+        format!(
+            "arms() {{ perl {} {} {calls} \"$HOME/.claude/projects/fake/$sid.jsonl\" \"$sid\" </dev/null >>{calls}/wake.log 2>&1 & }}",
+            wakes.display(),
+            requests.display(),
+            calls = calls.display(),
         )
     }
 
@@ -284,7 +320,8 @@ impl Fixture {
             .env("PATCHBAY_CLAUDE", &self.claude)
             .env("SHELL", "/bin/sh")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
-            .env("PATCHBAY_KILL_AFTER_MS", "300");
+            .env("PATCHBAY_KILL_AFTER_MS", "300")
+            .env("PATCHBAY_WAKE_AGE_MS", "300");
         command
     }
 
@@ -1834,7 +1871,7 @@ fn patch_list_answers_while_a_start_is_checked() {
     // A login shell that waits for the test: finding a bare `claude` reads it.
     let shell = fixture.root.join("slow-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             format!(
                 "#!/bin/sh\ntouch {}\n{}\nexec /bin/sh \"$@\"\n",
@@ -1843,10 +1880,6 @@ fn patch_list_answers_while_a_start_is_checked() {
             ),
         ),
         "slow shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     let _daemon = fixture.serve_with(&[
         ("SHELL", shell.as_path()),
@@ -1986,7 +2019,7 @@ fn a_start_checked_while_the_daemon_stops_writes_nothing() {
     // A login shell that waits for the test, then finds the fake `claude`.
     let shell = fixture.root.join("slow-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             format!(
                 "#!/bin/sh\ntouch {}\n{}\nPATH={}:$PATH exec /bin/sh \"$@\"\n",
@@ -1996,10 +2029,6 @@ fn a_start_checked_while_the_daemon_stops_writes_nothing() {
             ),
         ),
         "slow shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     let mut daemon = fixture.serve_with(&[
         ("SHELL", shell.as_path()),
@@ -2043,15 +2072,11 @@ fn a_stopping_daemon_ends_a_login_shell_a_start_still_reads() {
     // A login shell that never prints: only the daemon's stop ends it.
     let shell = fixture.root.join("hung-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             format!("#!/bin/sh\ntouch {}\nexec sleep 60\n", started.display()),
         ),
         "hung shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     // A bare `claude` makes the start's check read the login shell to find it.
     let mut daemon = fixture.serve_with(&[
@@ -2099,15 +2124,11 @@ fn qa_two_starts_checked_while_the_daemon_stops_both_hear_it() {
     // A login shell that never prints; each one marks that it started.
     let shell = fixture.root.join("hung-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             format!("#!/bin/sh\ntouch {}/$$\nexec sleep 60\n", shells.display()),
         ),
         "hung shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     let mut daemon = fixture.serve_with(&[
         ("SHELL", shell.as_path()),
@@ -7609,18 +7630,14 @@ fn qa_hooks_run_when_patchbay_sits_in_a_folder_with_a_space() {
     let bin = fixture.root.join("my bin");
     or_panic(fs::create_dir(&bin), "bin dir");
     let program = bin.join("patchbayd");
-    or_panic(fs::copy(&fixture.program, &program), "copy patchbayd");
+    or_panic(program::link(&fixture.program, &program), "copy patchbayd");
     let ran = fixture.root.join("calls").join("ran");
     or_panic(
-        fs::write(
-            bin.join("patchbay"),
+        program::write(
+            &bin.join("patchbay"),
             format!("#!/bin/sh\necho \"$@\" > '{}'\n", ran.display()),
         ),
         "patchbay stand-in",
-    );
-    or_panic(
-        fs::set_permissions(bin.join("patchbay"), fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     fixture.program = program;
     // The fake runs the Stop hook's command as Claude Code does: through a shell.
@@ -9541,15 +9558,11 @@ fn terminal_open_spawns_the_login_shell_in_the_workdir() {
     // (`-l -i -c ...`) doesn't leak into the tab's.
     let shell = fixture.root.join("login-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             "#!/bin/sh\nPB_SHELL_ARGS=\"$*\"\nexport PB_SHELL_ARGS\nexec /bin/sh \"$@\"\n",
         ),
         "login shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     let _daemon = fixture.serve_with(&[("SHELL", shell.as_path())]);
     let mut client = fixture.connect();
@@ -13275,4 +13288,806 @@ fn renaming_a_stuck_patch_carries_it_again_and_lists_it_unstuck() {
 
     assert!(renamed.stuck.is_none(), "{renamed:?}");
     assert!(client.listed(&patch).stuck.is_none());
+}
+
+// #443: the workflow's `[conductor]` table and milestone notes.
+
+/// A workflow of one shell step `test`, labelled `Check`, that runs `command`,
+/// with `conductor`'s lines as its `[conductor]` table.
+fn conducted(conductor: &str, command: &str) -> String {
+    format!(
+        "name = \"Check\"\nstart = \"test\"\n\n[conductor]\n{conductor}\n[[step]]\nid = \"test\"\nlabel = \"Check\"\nkind = \"shell\"\ncommand = '''{command}'''\n"
+    )
+}
+
+/// Shell that waits for `file` to be there.
+fn until(file: &Path) -> String {
+    format!("while [ ! -f {} ]; do sleep 0.05; done", file.display())
+}
+
+/// A fake Conductor's wake hook: it waits at patchbayd, and handed a note,
+/// saves it as `calls/note-<n>` and takes it as a turn, as Claude Code does,
+/// then waits again, as that turn's `Stop` hook would. Let go instead, it
+/// leaves `calls/let-go-<pid>`. With `calls/mute` it takes no turn on the note,
+/// with `calls/untold` no `UserPromptSubmit` tells of its turn, and the turn
+/// goes on while `calls/hold-woken` is there.
+const WAKES: &str = r#"use strict; use warnings;
+use IO::Socket::UNIX; use JSON::PP; use POSIX qw(strftime); use Time::HiRes qw(time sleep);
+my ($requests, $calls, $transcript, $sid) = @ARGV;
+my $json = JSON::PP->new->utf8->allow_nonref;
+open my $in, "<", $requests or die; my ($hello, $hook) = <$in>; close $in;
+$hello =~ s/\@TOKEN\@/$ENV{PATCHBAY_TOKEN}/;
+my $socket = IO::Socket::UNIX->new(Peer => $ENV{PATCHBAY_SOCKET}) or exit;
+sub ask { print $socket $_[0]; my $answer = <$socket>; exit unless defined $answer; return $json->decode($answer); }
+sub hook {
+  my ($event, $payload) = @_;
+  my $line = $hook;
+  my $text = $json->encode({session_id => $sid, transcript_path => $transcript, %$payload});
+  $line =~ s/\@EVENT\@/$event/;
+  $line =~ s/"\@PAYLOAD\@"/$text/;
+  return ask($line);
+}
+ask($hello);
+while (1) {
+  my $note = hook("wake", {})->{result}{reply};
+  if (!defined $note) { open my $f, ">", "$calls/let-go-$$" or die; exit; }
+  my $n = 1; $n++ while -e "$calls/note-$n";
+  open my $f, ">:encoding(UTF-8)", "$calls/note.tmp" or die; print $f $note; close $f;
+  rename "$calls/note.tmp", "$calls/note-$n" or die;
+  exit if -e "$calls/mute";
+  hook("user-prompt-submit", {prompt => "<task-notification>\n<summary>Patchbay milestone</summary>\n</task-notification>\n<system-reminder>\nPatchbay milestone note: $note\n</system-reminder>"}) unless -e "$calls/untold";
+  sleep 0.05 while -e "$calls/hold-woken";
+  hook("stop", {last_assistant_message => "noted"});
+  # A line's time is cut to the millisecond, so one written at once would read as
+  # older than the turn that the `Stop` told of.
+  sleep 0.01;
+  my $t = time; open my $h, ">>", $transcript or die;
+  printf $h "{\"timestamp\":\"%s.%03dZ\",\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"hookCount\":1,\"hookErrors\":[],\"preventedContinuation\":false}\n", strftime("%Y-%m-%dT%H:%M:%S", gmtime $t), ($t - int $t) * 1000;
+  close $h;
+  { open my $a, ">", "$calls/answered" or die; }
+}"#;
+
+impl Fixture {
+    /// A Conductor whose wake hook is armed as Claude Code arms it: at its
+    /// start, and at each prompt and `Stop`. It takes each line typed into it
+    /// as a turn, kept in `calls/typed`. Its launch's turn lasts as long as
+    /// `held` runs.
+    fn note_taking(&self, held: &str) {
+        let typed = self.root.join("calls").join("typed");
+        self.conductor(&format!(
+            "message=; seen=\n\
+             for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
+             arms\n\
+             if [ \"$message\" ]; then submits launch; arms; {held}; stops ok; arms; else begins; fi\n\
+             while IFS= read -r line; do\n\
+             line=$(printf '%s' \"$line\" | tr -d '\\033' | sed 's/\\[20[01]~//g')\n\
+             [ \"$line\" ] || continue\n\
+             printf '%s\\n' \"$line\" >> {typed}\n\
+             submits \"$line\"; arms; stops 'did it'; arms\n\
+             done",
+            typed = typed.display(),
+        ));
+        self.fake("exit 127");
+    }
+
+    /// The notes a fake Conductor's wake hook was handed, in order.
+    fn notes(&self) -> Vec<String> {
+        (1..)
+            .map_while(|n| {
+                fs::read_to_string(self.root.join("calls").join(format!("note-{n}"))).ok()
+            })
+            .collect()
+    }
+
+    /// All the notes so far, once they hold `wanted`.
+    fn notes_with(&self, wanted: &str) -> String {
+        eventually(
+            &format!("a note says {wanted:?}: {:?}", self.notes()),
+            || Some(self.notes().join("\n")).filter(|notes| notes.contains(wanted)),
+        )
+    }
+
+    /// Creates or removes `calls/<name>`, which [`WAKES`] looks for.
+    fn flag(&self, name: &str, set: bool) {
+        let file = self.root.join("calls").join(name);
+        match set {
+            true => or_panic(fs::write(file, ""), "set a flag"),
+            false => or_panic(fs::remove_file(file), "clear a flag"),
+        }
+    }
+
+    /// How many wake hooks patchbayd let go.
+    fn let_go(&self) -> usize {
+        or_panic(fs::read_dir(self.root.join("calls")), "calls")
+            .filter_map(Result::ok)
+            .filter(|file| file.file_name().to_string_lossy().starts_with("let-go-"))
+            .count()
+    }
+}
+
+/// A fixture, its daemon and a client, with a note-taking Conductor.
+fn with_notes() -> (Fixture, Daemon, Client) {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    let daemon = fixture.serve();
+    let client = fixture.connect();
+    (fixture, daemon, client)
+}
+
+/// Long enough for a note that should not be there to have been handed over.
+fn settle() {
+    thread::sleep(Duration::from_millis(1500));
+}
+
+/// The value after `flag` in `argv`.
+fn flag_value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = argv.iter().position(|arg| arg == flag)?;
+    argv.get(at + 1).map(String::as_str)
+}
+
+#[test]
+fn the_conductor_takes_harness_model_and_effort_from_the_first_phase() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let table = "harness = \"claude-code\"\nmodel = \"opus\"\neffort = \"high\"\n";
+
+    or_panic(
+        client.start(fixture.start_params(&conducted(table, "true"), "fix it")),
+        "patch.start",
+    );
+
+    let argv = fixture.conductor_argv(1);
+    assert_eq!(flag_value(&argv, "--model"), Some("opus"), "{argv:?}");
+    assert_eq!(flag_value(&argv, "--effort"), Some("high"), "{argv:?}");
+}
+
+#[test]
+fn the_conductor_starts_with_the_skill_then_the_prompt_then_the_brief() {
+    let fixture = Fixture::new();
+    let skill = fixture.repo.join(".claude/skills/conduct");
+    or_panic(fs::create_dir_all(&skill), "skill dir");
+    or_panic(
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: conduct\ndescription: d\n---\nWatch.\n",
+        ),
+        "SKILL.md",
+    );
+    git(&fixture.repo, &["add", "-A"]);
+    git(&fixture.repo, &["commit", "-q", "-m", "skill"]);
+    fixture.note_taking("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let table = "skill = \"project:conduct\"\nprompt = \"closely\"\n";
+
+    or_panic(
+        client.start(fixture.start_params(&conducted(table, "true"), "fix it")),
+        "patch.start",
+    );
+
+    let argv = fixture.conductor_argv(1);
+    assert_eq!(
+        argv.last().map(String::as_str),
+        Some("/patchbay-worker:conduct closely\n\nfix it"),
+        "{argv:?}"
+    );
+    let plugin = PathBuf::from(flag_value(&argv, "--plugin-dir").expect("a plugin"));
+    assert!(plugin.join("skills/conduct/SKILL.md").exists(), "{argv:?}");
+}
+
+#[test]
+fn a_later_phases_table_changes_only_the_milestones() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    let mut daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let first = conducted("model = \"opus\"\n", "true");
+    let patch = or_panic(
+        client.start(fixture.start_params(&first, "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    // A shell step takes no Follow up text, so phase 2 is an agent step, whose
+    // fake `claude` exits and leaves an ask.
+    let second = WorkflowSource {
+        text: AGENT.replace(
+            "start = \"work\"\n",
+            "start = \"work\"\n\n[conductor]\nmodel = \"haiku\"\nmilestones = [\"ask-opened\"]\n",
+        ),
+        path: "/nowhere/second.toml".to_string(),
+    };
+
+    or_panic(
+        client.follow_up(&patch, Some(second), "again"),
+        "patch.follow_up",
+    );
+
+    let notes = fixture.notes_with("ask opened");
+    assert!(!notes.contains("p2/work#1 started"), "{notes}");
+    assert!(!notes.contains("p2/work#1 finished"), "{notes}");
+    assert_eq!(fixture.conductor_launches(), 1);
+    or_panic(daemon.child.kill(), "kill serve");
+    or_panic(daemon.child.wait(), "wait serve");
+    let _daemon = fixture.serve();
+    let argv = fixture.conductor_argv(2);
+    assert_eq!(flag_value(&argv, "--model"), Some("opus"), "{argv:?}");
+}
+
+#[test]
+fn a_step_start_and_finish_reach_the_conductor() {
+    let (fixture, _daemon, mut client) = with_notes();
+
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+
+    let notes = fixture.notes_with("finished: success");
+    assert!(
+        notes.contains("[patchbay] p1/test#1 (Check) started"),
+        "{notes}"
+    );
+    assert!(
+        notes.contains("[patchbay] p1/test#1 (Check) finished: success"),
+        "{notes}"
+    );
+}
+
+#[test]
+fn a_finished_steps_note_carries_its_outcome_and_handoff() {
+    let (fixture, _daemon, mut client) = with_notes();
+
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "echo marker-$((40+2))"), "fix it")),
+        "patch.start",
+    );
+
+    let notes = fixture.notes_with("finished: success");
+    assert!(notes.contains("marker-42"), "{notes}");
+}
+
+#[test]
+fn a_long_handoff_is_cut_in_the_note() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let long = "i=0; while [ $i -lt 100 ]; do echo \"line-$i-................................\"; i=$((i+1)); done";
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", long), "fix it")),
+        "patch.start",
+    );
+
+    let notes = fixture.notes_with("(cut: read the rest with the `handoff` tool)");
+    let handoff = or_panic(client.handoff(&patch, "p1/test#1"), "patch.handoff").text;
+    assert!(handoff.len() > 2048, "{}", handoff.len());
+    assert!(notes.contains(&handoff[..1000]), "{notes}");
+    assert!(!notes.contains(&handoff[2100..]), "{notes}");
+}
+
+#[test]
+fn an_opened_ask_reaches_the_conductor() {
+    let (fixture, _daemon, mut client) = with_notes();
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "exit 1"), "fix it")),
+        "patch.start",
+    );
+
+    let notes = fixture.notes_with("ask opened");
+    let ask = client.ask_of(&patch);
+    let text = ask.text.unwrap_or_default();
+    let line = text.lines().next().unwrap_or_default();
+    let said = notes
+        .lines()
+        .find(|line| line.contains("ask opened"))
+        .unwrap_or_default();
+    assert!(said.starts_with("[patchbay] "), "{said}");
+    assert!(said.contains("next"), "{said}");
+    assert!(said.contains("ended(fail)"), "{said}");
+    assert!(said.contains(line), "{said}");
+}
+
+#[test]
+fn a_finished_phase_reaches_the_conductor() {
+    let (fixture, _daemon, mut client) = with_notes();
+
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+
+    let notes = fixture.notes_with("[patchbay] phase 1 finished");
+    assert_eq!(notes.matches("[patchbay] phase 1").count(), 1, "{notes}");
+}
+
+#[test]
+fn notes_wait_while_the_conductor_is_mid_turn_then_arrive_together() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fixture.note_taking(&until(&release));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    eventually("the run is done", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+
+    or_panic(fs::write(&release, ""), "release");
+
+    fixture.notes_with("phase 1 finished");
+    let notes = fixture.notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("(Check) started"), "{notes:?}");
+    assert!(notes[0].contains("(Check) finished"), "{notes:?}");
+}
+
+/// #474: nothing is typed for a note, so a draft the person has in the input
+/// box stays as it was, and the note arrives all the same.
+#[test]
+fn a_note_reaches_a_conductor_with_a_draft_and_is_typed_into_nothing() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let release = fixture.root.join("release");
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
+        "patch.start",
+    );
+    let tab = eventually("the Conductor's terminal", || {
+        conductor_terminals(&fixture, &patch).pop()
+    });
+    let tab = terminal(&tab);
+    fixture.notes_with("(Check) started");
+
+    or_panic(client.input(tab, "half a dra"), "terminal.input");
+    or_panic(fs::write(&release, ""), "release");
+    fixture.notes_with("finished: success");
+    or_panic(client.input(tab, "ft\r"), "terminal.input");
+
+    eventually("their line", || (!fixture.typed().is_empty()).then_some(()));
+    assert_eq!(fixture.typed(), ["half a draft"]);
+}
+
+/// Claude Code arms a new hook beside one that still waits: only the newest
+/// waits on, so a note is told once.
+#[test]
+fn only_the_newest_wake_hook_waits() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fixture.note_taking(&until(&release));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+
+    // Armed at its start, then at the launch's prompt.
+    eventually("the older one is let go", || {
+        (fixture.let_go() == 1).then_some(())
+    });
+    settle();
+    assert_eq!(fixture.let_go(), 1);
+    or_panic(fs::write(&release, ""), "release");
+    let notes = fixture.notes_with("phase 1 finished");
+    assert_eq!(notes.matches("phase 1 finished").count(), 1, "{notes}");
+}
+
+/// Claude Code ends a hook at its timeout, in silence: what comes after waits
+/// for the next one.
+#[test]
+fn a_note_waits_for_the_next_wake_hook_once_one_went_away() {
+    let fixture = Fixture::new();
+    let gone = fixture.root.join("gone");
+    let arm = fixture.root.join("arm");
+    fixture.conductor(&format!(
+        "message=; seen=\n\
+         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
+         submits launch\n\
+         arms; sleep 0.5; kill $!; wait $!; stops ok; : > {gone}\n\
+         {}; arms\n\
+         exec cat > /dev/null",
+        until(&arm),
+        gone = gone.display(),
+    ));
+    fixture.fake("exit 127");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let release = fixture.root.join("release");
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
+        "patch.start",
+    );
+    eventually("the hook is gone", || gone.exists().then_some(()));
+    or_panic(fs::write(&release, ""), "release");
+    eventually("the run is done", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
+    settle();
+    or_panic(fs::write(&arm, ""), "arm");
+
+    let notes = fixture.notes_with("phase 1 finished");
+    assert!(notes.contains("(Check) finished"), "{notes}");
+}
+
+/// A hook that exits 2 right after it started counts towards Claude Code's
+/// limit on wakes, so a note waits until the hook has waited a while.
+#[test]
+fn a_wake_hook_is_handed_no_note_before_it_has_waited() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_WAKE_AGE_MS", Path::new("3000"))]);
+    let mut client = fixture.connect();
+    let started = Instant::now();
+
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+
+    fixture.notes_with("phase 1 finished");
+    assert!(
+        started.elapsed() >= Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// #474: a woken turn is nobody's run, and a run's message isn't typed into
+/// it, whether or not a `UserPromptSubmit` told of the turn.
+fn nothing_is_typed_into_a_woken_turn(untold: bool) {
+    let (fixture, _daemon, mut client) = with_notes();
+    fixture.flag("hold-woken", true);
+    if untold {
+        fixture.flag("untold", true);
+    }
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("(Check) started");
+    eventually("the workflow is done", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
+
+    or_panic(client.follow_up(&patch, None, "again"), "patch.follow_up");
+    settle();
+    assert_eq!(fixture.typed(), Vec::<String>::new());
+    assert_eq!(runs_done(&fixture, &patch), 1);
+    fixture.flag("hold-woken", false);
+
+    eventually("the session run is done", || {
+        (runs_done(&fixture, &patch) == 2).then_some(())
+    });
+    assert_eq!(fixture.typed(), ["again"]);
+}
+
+#[test]
+fn nothing_is_typed_while_a_note_wakes_the_conductor() {
+    nothing_is_typed_into_a_woken_turn(false);
+}
+
+#[test]
+fn a_woken_turn_no_prompt_told_of_is_no_runs_turn() {
+    nothing_is_typed_into_a_woken_turn(true);
+}
+
+/// Kills the daemon, forgets the notes handed over so far, and serves again.
+fn restarted(fixture: &Fixture, daemon: Daemon) -> Daemon {
+    drop(daemon);
+    forget_notes(fixture);
+    let daemon = fixture.serve();
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    daemon
+}
+
+#[test]
+fn a_note_the_conductor_took_is_not_told_again_after_a_restart() {
+    let (fixture, daemon, mut client) = with_notes();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    let kept = fixture
+        .home
+        .join("patches")
+        .join(&patch)
+        .join("conductor/notes.json");
+    eventually("every note is taken", || {
+        let kept: Value = serde_json::from_str(&fs::read_to_string(&kept).ok()?).ok()?;
+        (kept == serde_json::json!({"pending": [], "released": []})).then_some(())
+    });
+    drop(client);
+
+    let _daemon = restarted(&fixture, daemon);
+
+    settle();
+    assert_eq!(fixture.notes(), Vec::<String>::new());
+}
+
+#[test]
+fn notes_the_daemon_never_saw_taken_are_told_after_a_restart() {
+    let (fixture, daemon, mut client) = with_notes();
+    // Handed over, and no hook ever tells of them.
+    fixture.flag("mute", true);
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("(Check) started");
+    eventually("the run is done", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
+    drop(client);
+    fixture.flag("mute", false);
+
+    let _daemon = restarted(&fixture, daemon);
+
+    let notes = fixture.notes_with("phase 1 finished");
+    assert_eq!(notes.matches("(Check) started").count(), 1, "{notes}");
+    assert_eq!(notes.matches("(Check) finished").count(), 1, "{notes}");
+}
+
+#[test]
+fn a_session_phase_sends_no_notes() {
+    let (fixture, _daemon, mut client) = with_notes();
+
+    let patch = or_panic(
+        client.start(fixture.start_session("add a --json flag")),
+        "patch.start",
+    );
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+/// Forgets the notes taken so far: a reopened Conductor counts them from 1.
+fn forget_notes(fixture: &Fixture) {
+    for n in 1..=fixture.notes().len() {
+        let file = fixture.root.join("calls").join(format!("note-{n}"));
+        or_panic(fs::remove_file(file), "forget a note");
+    }
+}
+
+#[test]
+fn qa_a_paused_and_resumed_finished_patch_is_not_told_finished_again() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    or_panic(client.pause(&patch), "patch.pause");
+    settle();
+    forget_notes(&fixture);
+
+    or_panic(client.resume(&patch), "patch.resume");
+
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    settle();
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+#[test]
+fn qa_a_closed_and_reopened_finished_patch_is_not_told_finished_again() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    settle();
+    forget_notes(&fixture);
+
+    or_panic(client.reopen(&patch), "patch.reopen");
+
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    settle();
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+#[test]
+fn qa_an_empty_milestone_list_sends_nothing() {
+    let (fixture, _daemon, mut client) = with_notes();
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("milestones = []\n", "exit 1"), "fix it")),
+        "patch.start",
+    );
+
+    eventually("the ask opens", || {
+        (fixture.ask_kinds(&patch).len() == 1).then_some(())
+    });
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+#[test]
+fn qa_a_restart_tells_nothing_again() {
+    let (fixture, mut daemon, mut client) = with_notes();
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    or_panic(daemon.child.kill(), "kill serve");
+    or_panic(daemon.child.wait(), "wait serve");
+    forget_notes(&fixture);
+
+    let _daemon = fixture.serve();
+
+    settle();
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+#[test]
+fn a_reopened_finished_phase_is_not_told_ended_after_finished() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    settle();
+    or_panic(client.reopen(&patch), "patch.reopen");
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    forget_notes(&fixture);
+    let second = WorkflowSource {
+        text: AGENT.to_string(),
+        path: "/nowhere/second.toml".to_string(),
+    };
+
+    or_panic(
+        client.follow_up(&patch, Some(second), "again"),
+        "patch.follow_up",
+    );
+
+    let notes = fixture.notes_with("ask opened");
+    assert!(!notes.contains("phase 1"), "{notes}");
+}
+/// A resume sends no message that calls the skill, so a skill gone since the
+/// start doesn't keep the Conductor closed.
+#[test]
+fn a_resumed_conductor_opens_without_a_skill_that_is_gone() {
+    let fixture = Fixture::new();
+    let skill = fixture.repo.join(".claude/skills/conduct");
+    or_panic(fs::create_dir_all(&skill), "skill dir");
+    or_panic(
+        fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: conduct\ndescription: d\n---\nWatch.\n",
+        ),
+        "SKILL.md",
+    );
+    git(&fixture.repo, &["add", "-A"]);
+    git(&fixture.repo, &["commit", "-q", "-m", "skill"]);
+    fixture.note_taking("true");
+    let mut daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(
+            &conducted("skill = \"project:conduct\"\n", "true"),
+            "fix it",
+        )),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    or_panic(daemon.child.kill(), "kill serve");
+    or_panic(daemon.child.wait(), "wait serve");
+    or_panic(fs::remove_dir_all(&skill), "remove the skill");
+    let started = fixture
+        .log(&patch)
+        .iter()
+        .find(|event| event["type"] == "WorkdirReady")
+        .and_then(|event| event["path"].as_str().map(PathBuf::from))
+        .expect("the workdir");
+    or_panic(
+        fs::remove_dir_all(started.join(".claude/skills/conduct")),
+        "remove the workdir's skill",
+    );
+
+    let _daemon = fixture.serve();
+
+    let argv = fixture.conductor_argv(2);
+    assert_eq!(flag_value(&argv, "--plugin-dir"), None, "{argv:?}");
+}
+
+/// One that exits before it takes its notes leaves them to the next.
+#[test]
+fn notes_a_conductor_exited_on_reach_the_next_one() {
+    let fixture = Fixture::new();
+    let calls = fixture.root.join("calls");
+    let first = fixture.root.join("first");
+    fixture.conductor(&format!(
+        "message=; seen=\n\
+         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
+         if [ \"$message\" ]; then submits launch; stops ok; else begins; fi\n\
+         if [ ! -f {first} ]; then\n\
+           : > {first}; : > {calls}/mute; arms\n\
+           while [ ! -f {calls}/note-1 ]; do sleep 0.05; done\n\
+           rm {calls}/mute {calls}/note-1; exit 0\n\
+         fi\n\
+         arms; exec cat > /dev/null",
+        first = first.display(),
+        calls = calls.display(),
+    ));
+    fixture.fake("exit 127");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+
+    // The first one's copy goes with it.
+    eventually("the next Conductor", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    fixture.notes_with("(Check) started");
+}
+
+/// The other side of telling a finished phase once: a run continued after it
+/// that finishes the phase again is news.
+#[test]
+fn qa_a_phase_finished_again_by_a_continue_is_told_again() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let succeed = WRITE_HANDOFF.replace("\"fail\"", "\"success\"");
+    fixture.fake(&format!(
+        "{}\n{succeed}\nsession_ends 'Done.'",
+        Fixture::init_line()
+    ));
+    let workflow = format!("{AGENT}\n[conductor]\nmilestones = [\"phase-ended\"]\n");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    let before = fixture.notes().len();
+
+    or_panic(
+        client.continue_with(&patch, "and the docs"),
+        "patch.continue",
+    );
+
+    eventually("the phase is told finished again", || {
+        fixture
+            .notes()
+            .iter()
+            .skip(before)
+            .any(|note| note.contains("phase 1 finished"))
+            .then_some(())
+    });
 }

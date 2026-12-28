@@ -1,9 +1,15 @@
 //! Crates to test after a change: the crates whose files changed, plus every
 //! crate that depends on them. Used by `just test-touched` and the Stop hook.
+//! The integration tests of [`LEFT_TO_CI`] run here only for changed files.
 
 use std::path::{Path, PathBuf};
 
 use crate::workspace::Member;
+
+/// Crates whose integration tests take minutes on a Mac, so CI runs them: it
+/// tests the whole workspace on every PR. Their unit tests still run here, and
+/// so does a test file that changed.
+const LEFT_TO_CI: &[&str] = &["pb-daemon"];
 
 /// Root files that affect every crate.
 const SHARED: &[&str] = &[
@@ -34,7 +40,7 @@ fn read_by_tests(path: &Path) -> Option<&'static str> {
 /// What to run: whole crates, plus single integration-test binaries.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Selection {
-    /// Crates to test whole, dependents included.
+    /// Crates to test whole, dependents included; see [`LEFT_TO_CI`].
     pub crates: Vec<String>,
     /// `(crate, test file name)` for changes confined to one `tests/<name>.rs`.
     pub binaries: Vec<(String, String)>,
@@ -59,9 +65,13 @@ pub fn select(members: &[Member], changed: &[PathBuf]) -> Selection {
         .into_iter()
         .map(String::from)
         .collect();
-    binaries.retain(|(name, _)| !crates.contains(name));
+    binaries.retain(|(name, _)| left_to_ci(name) || !crates.contains(name));
     binaries.dedup();
     Selection { crates, binaries }
+}
+
+fn left_to_ci(name: &str) -> bool {
+    LEFT_TO_CI.contains(&name)
 }
 
 /// `(crate, name)` when `path` is a top-level `tests/<name>.rs` of a member.
@@ -90,11 +100,18 @@ pub fn nextest_args(selection: &Selection) -> Vec<String> {
         args.push("--package".into());
         args.push(package.to_string());
     }
-    if !selection.binaries.is_empty() {
+    let filtered = selection.crates.iter().any(|name| left_to_ci(name));
+    if filtered || !selection.binaries.is_empty() {
         let terms: Vec<String> = selection
             .crates
             .iter()
-            .map(|name| format!("package(={name})"))
+            .map(|name| {
+                if left_to_ci(name) {
+                    format!("(package(={name})&!kind(test))")
+                } else {
+                    format!("package(={name})")
+                }
+            })
             .chain(
                 selection
                     .binaries
@@ -274,16 +291,64 @@ mod tests {
                 "--package",
                 "pb-git",
                 "-E",
-                "package(=pb-proto)|package(=pb-harness)|package(=pb-daemon)|binary_id(=pb-git::foo)"
+                "package(=pb-proto)|package(=pb-harness)|(package(=pb-daemon)&!kind(test))|binary_id(=pb-git::foo)"
             ]
         );
     }
 
     #[test]
     fn whole_crates_alone_need_no_filterset() {
+        let args = nextest_args(&select(
+            &members(),
+            &paths(&["crates/pb-daemon/Cargo.toml"]),
+        ));
+
+        assert!(
+            args.contains(&"-E".to_string()),
+            "the daemon's are filtered"
+        );
+        let harness = Selection {
+            crates: vec!["pb-harness".into()],
+            binaries: Vec::new(),
+        };
+        assert_eq!(nextest_args(&harness), ["--package", "pb-harness"]);
+    }
+
+    #[test]
+    fn the_daemons_integration_tests_are_left_to_ci() {
         let args = nextest_args(&select(&members(), &paths(&["crates/pb-git/src/lib.rs"])));
 
-        assert_eq!(args, ["--package", "pb-git", "--package", "pb-daemon"]);
+        assert_eq!(
+            args,
+            [
+                "--package",
+                "pb-git",
+                "--package",
+                "pb-daemon",
+                "-E",
+                "package(=pb-git)|(package(=pb-daemon)&!kind(test))"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_changed_daemon_test_file_still_runs_beside_its_source() {
+        let changed = paths(&[
+            "crates/pb-daemon/src/main.rs",
+            "crates/pb-daemon/tests/start.rs",
+        ]);
+
+        let args = nextest_args(&select(&members(), &changed));
+
+        assert_eq!(
+            args,
+            [
+                "--package",
+                "pb-daemon",
+                "-E",
+                "(package(=pb-daemon)&!kind(test))|binary_id(=pb-daemon::start)"
+            ]
+        );
     }
 
     #[test]

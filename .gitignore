@@ -6,3 +6,4 @@
 *.pbrec.zst
 .worktrees/
 .work/
+.ledger/

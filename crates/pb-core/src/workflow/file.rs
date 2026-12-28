@@ -12,7 +12,7 @@ use serde::de::value::MapAccessDeserializer;
 use serde::de::{DeserializeOwned, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 
-use super::{Edge, Layout, Step, WorkflowError};
+use super::{ConductorSpec, Edge, Layout, Step, WorkflowError};
 use crate::{StepId, StepKind};
 
 /// A workflow file, `.patchbay/workflows/<id>.toml`: steps joined by edges.
@@ -32,6 +32,9 @@ pub(super) struct WorkflowFile {
     /// How many phases of this workflow a patch may have before only a person follows up into it; 1 when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_phases: Option<NonZeroU32>,
+    /// How the patch's Conductor is set up and which milestone notes it gets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conductor: Option<ConductorSpec>,
     /// The steps; `kind` picks the settings each one takes.
     #[serde(default, rename = "step", skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
@@ -58,6 +61,8 @@ struct RawWorkflowFile {
     max_runs: Option<NonZeroU32>,
     #[serde(default)]
     max_phases: Option<NonZeroU32>,
+    #[serde(default, deserialize_with = "table")]
+    conductor: Option<ConductorSpec>,
     #[serde(default)]
     step: Vec<toml::Table>,
     #[serde(default)]
@@ -93,6 +98,7 @@ impl WorkflowFile {
             start: raw.start,
             max_runs: raw.max_runs,
             max_phases: raw.max_phases,
+            conductor: raw.conductor,
             steps,
             edges,
             layout: raw.layout,

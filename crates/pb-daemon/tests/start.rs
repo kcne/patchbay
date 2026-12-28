@@ -16,7 +16,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-use common::{Fixture, Started, git, or_panic};
+use common::{Fixture, Started, git, or_panic, set_mode};
 use pb_proto::{ErrorData, code};
 
 /// The start went through and the patch waits on one ask, or a panic showing why not.
@@ -2138,10 +2138,7 @@ fn a_failed_restore_opens_an_ask() {
 
     let log = fixture.log();
     let out = workdir(&log).join("out");
-    or_panic(
-        fs::set_permissions(&out, std::os::unix::fs::PermissionsExt::from_mode(0o755)),
-        "make out writable again",
-    );
+    set_mode(&out, 0o755);
     // Nobody answers the new ask: the input ended, and the ask stays open.
     assert_started(&started);
     assert_eq!(started.open.len(), 1, "{started:?}");
@@ -2184,13 +2181,7 @@ fn a_failed_restore_ask_says_once_what_happened_and_where_the_state_is_kept() {
     fixture.answer(&one_step("test", command), "x", "rerun from-start\n");
 
     let log = fixture.log();
-    or_panic(
-        fs::set_permissions(
-            workdir(&log).join("out"),
-            std::os::unix::fs::PermissionsExt::from_mode(0o755),
-        ),
-        "make out writable again",
-    );
+    set_mode(&workdir(&log).join("out"), 0o755);
     let asks = of_type(&log, "AskOpened");
     let text = asks[1]["text"].as_str().unwrap_or_default();
     assert_eq!(text.matches("didn't start").count(), 1, "{text}");

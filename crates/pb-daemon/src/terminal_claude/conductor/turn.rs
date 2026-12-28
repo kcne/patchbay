@@ -147,6 +147,7 @@ impl Conductor<'_> {
             }
             match event {
                 Some(Event::Hook(call)) => {
+                    self.notes.heard(&call.params);
                     let heard = note(open, &call.params);
                     if message.begins(heard) {
                         open.begins(on);
@@ -202,7 +203,8 @@ impl Conductor<'_> {
                                 .to_string(),
                         );
                     }
-                    Message::Waits if !busy => {
+                    // A note may be waking it: the message waits for that turn.
+                    Message::Waits if !busy && !self.notes.waking(open.taken_within) => {
                         start = open.counts();
                         on(AgentSignal::Starting);
                         let text = open.told(&turn);

@@ -16,7 +16,7 @@ just lint
 
 - One behaviour per pull request, about 400–1000 lines including tests.
 - Tests come first: CI fails a change to `src/` whose tests were not committed before it.
-- `just lint` and `just test` pass.
+- `just lint` passes and CI is green. `just test` runs the whole suite locally.
 - Use the words in [VOCABULARY.md](VOCABULARY.md).
 - Read the parts of [ARCHITECTURE.md](ARCHITECTURE.md) your change touches. To change a decision, edit its row in the same pull request.
 - Don't edit generated files (`crates/pb-theme/src/generated/`, `schema/`, `docs/protocol.md`); run `just gen`.

@@ -6,12 +6,11 @@
 mod common;
 
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use base64::Engine as _;
-use common::{AS_CONDUCTOR, Started, eventually, git, or_panic};
+use common::{AS_CONDUCTOR, Started, eventually, git, or_panic, script};
 use pb_core::PatchStatus;
 use pb_proto::RecordingLine;
 use serde_json::Value;
@@ -284,14 +283,6 @@ fn report_shell(run: &str, outcome: &str) -> String {
     format!(
         "printf '{{\"run\":\"%s\",\"outcome\":\"%s\"}}' {run} {outcome} > \"$PATCHBAY_HANDOFF.outcome.json\""
     )
-}
-
-fn script(path: &Path, text: &str) {
-    or_panic(fs::write(path, text), "script");
-    or_panic(
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)),
-        "chmod",
-    );
 }
 
 /// The start and every answer line were taken.
@@ -972,10 +963,9 @@ fn qa_claude_is_found_on_the_path() {
 fn qa_start_refuses_a_claude_that_is_not_executable() {
     let fixture = Fixture::new();
     fixture.fake(WRITE_HANDOFF);
-    or_panic(
-        fs::set_permissions(&fixture.claude, fs::Permissions::from_mode(0o644)),
-        "chmod",
-    );
+    // A plain file in its place: its mode is the shared launcher's own.
+    or_panic(fs::remove_file(&fixture.claude), "unlink");
+    or_panic(fs::write(&fixture.claude, "#!/bin/sh\n"), "plain file");
 
     let output = fixture.start(AGENT, "");
 

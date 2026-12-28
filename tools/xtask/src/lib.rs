@@ -5,9 +5,11 @@
 
 pub mod deps;
 pub mod green;
+pub mod ledger;
 pub mod licence;
 pub mod schema;
 pub mod ship;
+pub mod test_programs;
 pub mod tests_first;
 pub mod touched;
 pub mod workspace;

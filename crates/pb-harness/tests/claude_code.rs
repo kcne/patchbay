@@ -1491,6 +1491,7 @@ fn conductor_run<'a>(fixture: &'a Fixture, resume: bool, message: &'a str) -> Co
         autonomy: Autonomy::Manual,
         model: None,
         effort: None,
+        plugin_dir: None,
         jobs: 4,
         claude: &fixture.claude,
         settings: &fixture.settings,
@@ -1553,11 +1554,11 @@ fn the_conductor_hooks_a_turns_start_and_its_failure() {
     let settings = claude_code::conductor_settings(&input);
 
     assert_eq!(
-        settings["hooks"]["UserPromptSubmit"],
-        json!([{"hooks": [{
+        settings["hooks"]["UserPromptSubmit"][0]["hooks"][0],
+        json!({
             "type": "command",
             "command": "/opt/patchbay/patchbay hook user-prompt-submit",
-        }]}])
+        })
     );
     // An API error ends a turn with this and no `Stop`.
     assert_eq!(
@@ -1568,7 +1569,10 @@ fn the_conductor_hooks_a_turns_start_and_its_failure() {
         }]}])
     );
     let run = claude_code::settings(&input);
-    assert_eq!(settings["hooks"]["Stop"], run["hooks"]["Stop"]);
+    assert_eq!(
+        settings["hooks"]["Stop"][0]["hooks"][0],
+        run["hooks"]["Stop"][0]["hooks"][0]
+    );
     assert_eq!(
         settings["hooks"]["PermissionRequest"],
         run["hooks"]["PermissionRequest"]
@@ -1588,6 +1592,40 @@ fn the_conductor_is_told_who_edits_in_each_kind_of_phase() {
     assert!(prompt.contains("leave the files to its steps"), "{prompt}");
     assert!(
         prompt.contains("With no workflow, you do the work"),
+        "{prompt}"
+    );
+}
+
+/// A note is typed as a user message, so the Conductor has to be told it
+/// isn't the person asking (D53).
+#[test]
+fn the_conductor_is_told_a_note_is_not_the_person() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
+
+    let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
+    assert!(prompt.contains("`[patchbay]`"), "{prompt}");
+    assert!(prompt.contains("not the person"), "{prompt}");
+    assert!(prompt.contains("answer an ask"), "{prompt}");
+    // It arrives as a hook's feedback, which reads like a failure.
+    assert!(prompt.contains("hook feedback"), "{prompt}");
+    assert!(prompt.contains("nothing failed"), "{prompt}");
+}
+
+/// A workflow's `[conductor]` prompt or skill is in the first message, so it
+/// can say what to do on a milestone (D53).
+#[test]
+fn the_conductor_acts_on_a_note_when_its_first_message_asked() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
+
+    let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
+    let asked = "only when the person or your first message asked you to";
+    assert!(prompt.contains(asked), "{prompt}");
+    assert!(
+        prompt.contains("when the person or your first message asks."),
         "{prompt}"
     );
 }
@@ -1614,6 +1652,41 @@ fn the_conductor_launches_with_patchbays_mcp_server() {
             "args": ["mcp"],
         }}})
     );
+}
+
+/// Milestone notes wake the Conductor through a hook that runs in the
+/// background: armed at its start, at each prompt and at each `Stop`, since an
+/// interrupt or an API error runs no `Stop` (D53).
+#[test]
+fn the_conductor_waits_for_notes_in_a_hook_that_wakes_it() {
+    let pb = PathBuf::from("/opt/patchbay/patchbay");
+    let input = RunSettings {
+        patchbay: Some(&pb),
+        permissions: None,
+        mode: pb_core::StepMode::Interactive,
+    };
+
+    let settings = claude_code::conductor_settings(&input);
+
+    let wake = json!({
+        "type": "command",
+        "command": "/opt/patchbay/patchbay hook wake",
+        "asyncRewake": true,
+        // Seconds, and under what a timer of 32-bit milliseconds holds.
+        "timeout": 2_000_000,
+        "rewakeMessage": "Patchbay milestone note",
+        "rewakeSummary": "Patchbay milestone",
+    });
+    for event in ["SessionStart", "UserPromptSubmit", "Stop"] {
+        let hooks = settings["hooks"][event][0]["hooks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        assert!(hooks.contains(&wake), "{event}: {settings}");
+    }
+    // A run's own settings never wait for notes.
+    let run = claude_code::settings(&input).to_string();
+    assert!(!run.contains("hook wake"), "{run}");
 }
 
 /// The person asked, so a tool call of Patchbay's needs no second answer (D47).
@@ -1643,4 +1716,35 @@ fn the_conductor_is_told_to_title_the_patch_first() {
     let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
     assert!(prompt.contains("`title` tool"), "{prompt}");
     assert!(prompt.contains("3 to 6 words"), "{prompt}");
+}
+
+// The `[conductor]` table (#443).
+
+#[test]
+fn the_conductor_launches_with_the_plugin_of_its_skill() {
+    let fixture = Fixture::new();
+    let plugin = PathBuf::from("/data/patches/p/conductor/plugin");
+
+    let spec = claude_code::conductor(&ConductorRun {
+        plugin_dir: Some(&plugin),
+        ..conductor_run(&fixture, false, "x")
+    });
+
+    assert_eq!(
+        value_after(&spec.args, "--plugin-dir"),
+        Some("/data/patches/p/conductor/plugin")
+    );
+}
+
+#[test]
+fn an_opening_message_is_the_skill_then_the_prompt_then_the_brief() {
+    let skill: pb_core::SkillRef = "project:conduct".parse().expect("a skill");
+
+    let both = claude_code::opening_message(Some(&skill), Some("closely"), "fix it");
+    let prompt = claude_code::opening_message(None, Some("closely"), "fix it");
+    let neither = claude_code::opening_message(None, None, "fix it");
+
+    assert_eq!(both, "/patchbay-worker:conduct closely\n\nfix it");
+    assert_eq!(prompt, "closely\n\nfix it");
+    assert_eq!(neither, "fix it");
 }

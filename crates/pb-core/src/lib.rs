@@ -28,9 +28,9 @@ pub use patch::{
     Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 pub use workflow::{
-    AgentStep, Devices, Diagnostic, DiagnosticId, Edge, EdgeSession, Effort, FanoutMode,
-    FanoutStep, HandoffSpec, Join, LaneSpec, LanesFrom, Layout, MergeBy, OnConflict, OnLaneFail,
-    PermissionRule, Permissions, Picker, Review, ReviewScope, Reviewer, RouteStep, Severity,
-    ShellStep, Step, StepMode, ValidWorkflow, Verdict, Workflow, WorkflowError,
-    WorkflowFingerprint, workflow_schema,
+    AgentStep, ConductorSpec, Devices, Diagnostic, DiagnosticId, Edge, EdgeSession, Effort,
+    FanoutMode, FanoutStep, HandoffSpec, Join, LaneSpec, LanesFrom, Layout, MergeBy, Milestone,
+    OnConflict, OnLaneFail, PermissionRule, Permissions, Picker, Review, ReviewScope, Reviewer,
+    RouteStep, Severity, ShellStep, Step, StepMode, ValidWorkflow, Verdict, Workflow,
+    WorkflowError, WorkflowFingerprint, workflow_schema,
 };

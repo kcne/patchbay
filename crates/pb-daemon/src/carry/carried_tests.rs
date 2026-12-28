@@ -439,6 +439,21 @@ fn a_patch_ended_between_steps_carries_its_next_run_on_later() {
     assert_eq!(log.matches("\"RunSpawned\"").count(), 2, "{log}");
 }
 
+/// #474: a note is kept as its event is recorded, so a daemon that ends before
+/// the Conductor looks loses none.
+#[test]
+fn notes_are_kept_before_any_conductor_takes_them() {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let dir = tmp.path().canonicalize().expect("canonical");
+
+    let (_, patch) = open_and_carry_fix(&dir, "noted", &Ending::new(), &mut Passes);
+
+    let folder = dir.join("data/patches").join(patch.to_string());
+    let notes = fs::read_to_string(folder.join("conductor/notes.json")).expect("the notes");
+    assert!(notes.contains("[patchbay] p1/test#1 started"), "{notes}");
+    assert!(notes.contains("[patchbay] phase 1 finished"), "{notes}");
+}
+
 /// Tells, at each ask a run opens, whether the run's recording already
 /// ends with its done frame.
 struct DoneBeforeAsk {

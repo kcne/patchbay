@@ -4,6 +4,8 @@
 
 #![allow(dead_code)]
 
+pub mod program;
+
 use std::cell::OnceCell;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -820,11 +822,16 @@ pub fn stand_in_claude(root: &Path) -> PathBuf {
 
 /// An executable script at `path`.
 pub fn script(path: &Path, text: &str) {
-    or_panic(fs::write(path, text), "script");
-    set_mode(path, 0o755);
+    or_panic(program::write(path, text), "script");
 }
 
 pub fn set_mode(path: &Path, mode: u32) {
+    // A file is made runnable by `script`, never here.
+    assert!(
+        path.is_dir() || mode & 0o111 == 0,
+        "use script() for {}",
+        path.display()
+    );
     or_panic(
         fs::set_permissions(path, fs::Permissions::from_mode(mode)),
         "set mode",

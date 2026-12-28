@@ -863,6 +863,7 @@ fn workflow(kinds: &[bool], edges: &[(usize, usize, bool)]) -> Workflow {
         start: step_id("s0"),
         max_runs: None,
         max_phases: None,
+        conductor: None,
         steps: kinds
             .iter()
             .enumerate()
@@ -1031,6 +1032,7 @@ fn any_workflow() -> impl Strategy<Value = Workflow> {
                     start: name(start),
                     max_runs: max_runs.and_then(NonZeroU32::new),
                     max_phases: None,
+                    conductor: None,
                     steps: steps
                         .into_iter()
                         .enumerate()

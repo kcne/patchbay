@@ -370,12 +370,13 @@ pub struct FirstMessage<'a> {
     pub report: ReportRule<'a>,
 }
 
-/// The first message of a fresh session.
-pub fn first_message(input: &FirstMessage<'_>) -> String {
+/// How every first message begins: the skill's call with the prompt as its
+/// arguments, or the prompt alone, then the brief.
+pub fn opening_message(skill: Option<&SkillRef>, prompt: Option<&str>, brief: &str) -> String {
     let mut parts = Vec::new();
     // The skill always runs through the run's plugin, so no other skill of the
     // same name can shadow it.
-    match (input.skill, input.prompt) {
+    match (skill, prompt) {
         (Some(skill), Some(prompt)) => {
             parts.push(format!(
                 "/patchbay-worker:{} {prompt}",
@@ -386,7 +387,13 @@ pub fn first_message(input: &FirstMessage<'_>) -> String {
         (None, Some(prompt)) => parts.push(prompt.to_string()),
         (None, None) => {}
     }
-    parts.push(input.brief.to_string());
+    parts.push(brief.to_string());
+    parts.join("\n\n")
+}
+
+/// The first message of a fresh session.
+pub fn first_message(input: &FirstMessage<'_>) -> String {
+    let mut parts = vec![opening_message(input.skill, input.prompt, input.brief)];
     if let Some(handoff) = input.previous_handoff {
         parts.push(format!("Previous handoff:\n\n{handoff}"));
     }

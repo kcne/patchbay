@@ -1,6 +1,7 @@
 //! The workflow model: a `.patchbay/workflows/<id>.toml` file read into steps,
 //! edges and layout, written back, and fingerprinted (D10, D22).
 
+mod conductor;
 mod error;
 mod file;
 mod fingerprint;
@@ -18,6 +19,7 @@ use crate::{Outcome, StepId, WorkflowId};
 
 use file::WorkflowFile;
 
+pub use conductor::{ConductorSpec, Milestone};
 pub use error::WorkflowError;
 pub use fingerprint::WorkflowFingerprint;
 pub use step::{
@@ -41,6 +43,8 @@ pub struct Workflow {
     /// How many phases of this workflow a patch may have before only a
     /// person follows up into it; 1 when absent (D43).
     pub max_phases: Option<NonZeroU32>,
+    /// The `[conductor]` table, if written.
+    pub conductor: Option<ConductorSpec>,
     /// The `[[step]]` entries, in file order.
     pub steps: Vec<Step>,
     /// The `[[edge]]` entries, in file order; an edge's position is its `EdgeId`.
@@ -110,6 +114,7 @@ impl Workflow {
             start: file.start,
             max_runs: file.max_runs,
             max_phases: file.max_phases,
+            conductor: file.conductor,
             steps: file.steps,
             edges: file.edges,
             layout: file.layout,
@@ -123,6 +128,7 @@ impl Workflow {
             start: self.start.clone(),
             max_runs: self.max_runs,
             max_phases: self.max_phases,
+            conductor: self.conductor.clone(),
             steps: self.steps.clone(),
             edges: self.edges.clone(),
             layout: self.layout.clone(),
