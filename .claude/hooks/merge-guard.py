@@ -1,4 +1,241 @@
 #!/usr/bin/env python3
+"""PreToolUse on Bash: a run working on its own cannot merge a pull request or
+push to `main`. Exit 2 refuses the call and sends the reason back to Claude.
+
+A workflow step carries `PATCHBAY_HANDOFF`, a `just ship-stages` stage
+`SHIP_STAGE`; a session without either is the person's, and is left alone.
+
+A guard rail, not a wall: it reads the command line, so a script, an alias or
+another tool gets past it.
+"""
+
+import json
+import os
+import re
+import shlex
+import subprocess
 import sys
 
-sys.exit("todo")
+MARKS = ("PATCHBAY_HANDOFF", "SHIP_STAGE")
+PUNCTUATION = "();<>|&\n"
+# Words that run the command after them.
+WRAPPERS = {
+    "!", "{", "if", "then", "elif", "else", "while", "until", "do",
+    "builtin", "command", "env", "exec", "nice", "nohup", "sudo", "time",
+    "timeout", "xargs",
+}
+# Options that take the next word as their value.
+GIT_VALUES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
+PUSH_VALUES = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
+GH_VALUES = {"-R", "--repo", "--hostname"}
+MUTATIONS = r"mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch"
+
+
+def without_heredocs(command):
+    """Drops heredoc bodies: they are text, not commands."""
+    lines = command.split("\n")
+    kept = []
+    at = 0
+    while at < len(lines):
+        line = lines[at]
+        kept.append(line)
+        at += 1
+        for _, end in re.findall(r"(?<!<)<<(?!<)-?\s*\\?(['\"]?)([A-Za-z_]\w*)\1", line):
+            closing = next(
+                (i for i in range(at, len(lines)) if lines[i].strip() == end), None
+            )
+            if closing is not None:
+                at = closing + 1
+    return "\n".join(kept)
+
+
+def without_comments(command):
+    """Drops `#` comments, whose apostrophes would read as open quotes."""
+    out = []
+    quote = None
+    comment = escaped = False
+    previous = " "
+    for char in command:
+        if comment:
+            comment = char != "\n"
+            if comment:
+                continue
+        elif escaped:
+            escaped = False
+        elif char == "\\" and quote != "'":
+            escaped = True
+        elif quote:
+            quote = None if char == quote else quote
+        elif char in "'\"":
+            quote = char
+        elif char == "#" and previous in " \t" + PUNCTUATION:
+            comment = True
+            continue
+        out.append(char)
+        previous = char
+    return "".join(out)
+
+
+def simple_commands(command):
+    """The words of each simple command in a shell line, redirects left out."""
+    text = without_comments(without_heredocs(command.replace("\\\n", " ")))
+    lexer = shlex.shlex(text.replace("`", "\n"), posix=True, punctuation_chars=PUNCTUATION)
+    lexer.whitespace = " \t\r"
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    try:
+        tokens = list(lexer)
+    except ValueError:  # Unbalanced quotes: read it word by word.
+        tokens = re.findall(r"[;&|()\n]|[^\s;&|()'\"]+", text)
+
+    words = []
+    target = False
+    for token in tokens:
+        if not set(token) <= set(PUNCTUATION):
+            if not target:
+                words.append(token)
+            target = False
+        elif ("<" in token or ">" in token) and "(" not in token:
+            if words and words[-1].isdigit():
+                words.pop()  # The `2` of `2>&1`.
+            target = True
+        else:
+            yield words
+            words = []
+    yield words
+
+
+def program_and_args(words):
+    wrapped = False
+    for at, word in enumerate(words):
+        if word in WRAPPERS:
+            wrapped = True
+        elif re.match(r"\w+=", word):
+            continue
+        elif not (wrapped and re.match(r"-|\d+[smhd]?$", word)):
+            return os.path.basename(word), words[at + 1 :]
+    return "", []
+
+
+def split_options(args, valued):
+    """`args` as (options with their values, the other words)."""
+    options, rest = [], []
+    words = iter(args)
+    for word in words:
+        if word in valued:
+            options.append((word, next(words, "")))
+        elif word.startswith("-"):
+            name, _, value = word.partition("=")
+            options.append((name, value))
+        else:
+            rest.append(word)
+    return options, rest
+
+
+def git_output(cwd, *args):
+    try:
+        done = subprocess.run(
+            ["git", "-C", cwd, *args], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return done.stdout.strip() if done.returncode == 0 else ""
+
+
+def branch(cwd):
+    return git_output(cwd, "symbolic-ref", "--short", "-q", "HEAD")
+
+
+def pushes_to_main(args, cwd):
+    """Whether `git <args>`, run in `cwd`, is a push that updates `main`."""
+    words = iter(args)
+    for word in words:
+        if word == "-C":
+            cwd = os.path.join(cwd, next(words, ""))
+        elif word in GIT_VALUES:
+            next(words, "")
+        elif not word.startswith("-"):
+            break
+    else:
+        return False
+    if word != "push":
+        return False
+
+    options, positional = split_options(list(words), PUSH_VALUES)
+    names = {name for name, _ in options}
+    if names & {"--all", "--branches", "--mirror"}:
+        return True
+    # The first word names the remote, unless `--repo` did.
+    refspecs = positional if "--repo" in names else positional[1:]
+    if not refspecs:
+        upstream = git_output(cwd, "rev-parse", "--abbrev-ref", "@{push}")
+        return branch(cwd) == "main" or upstream.partition("/")[2] == "main"
+    for refspec in refspecs:
+        source, colon, destination = refspec.lstrip("+").partition(":")
+        if colon and not source and not destination:
+            return True  # `:` pushes every branch the remote also has.
+        if not colon:
+            destination = branch(cwd) if source in ("HEAD", "@") else source
+        if re.sub(r"^(refs/)?heads/", "", destination) in ("main", "*"):
+            return True
+    return False
+
+
+def merges(args):
+    """Whether `gh <args>` merges a pull request or writes to `main`."""
+    _, positional = split_options(args, GH_VALUES)
+    if positional[:2] == ["pr", "merge"]:
+        return True
+    if positional[:1] != ["api"]:
+        return False
+
+    line = " ".join(args)
+    if re.search(MUTATIONS, line):
+        return True
+    method = re.search(r"(?:^| )(?:-X ?|--method[ =])(\w+)", line)
+    if method:
+        writes = method[1].upper() != "GET"
+    else:  # Fields turn the call into a POST.
+        writes = bool(re.search(r"(?:^| )(?:-[fF]|--field|--raw-field|--input)", line))
+    target = r"pulls/[^/ ]+/merge\b|repos/[^ ]+/merges\b|git/refs/heads/main\b"
+    return writes and bool(re.search(target, line))
+
+
+def refusal(command, cwd):
+    """What `command` would do that only the person may, if anything."""
+    for words in simple_commands(command):
+        program, args = program_and_args(words)
+        if program == "cd" and args:
+            cwd = os.path.join(cwd, os.path.expanduser(args[0]))
+        elif program == "git" and pushes_to_main(args, cwd):
+            return "push to main"
+        elif program == "gh" and merges(args):
+            return "merge a pull request"
+        elif program in ("bash", "sh", "zsh", "eval"):
+            flag = next((i for i, a in enumerate(args) if re.match(r"-\w*c$", a)), None)
+            if program == "eval":
+                inner = " ".join(args)
+            else:
+                inner = "" if flag is None else " ".join(args[flag + 1 : flag + 2])
+            if found := refusal(inner, cwd) if inner else None:
+                return found
+    return None
+
+
+def main():
+    if not any(os.environ.get(mark) for mark in MARKS):
+        return
+    call = json.load(sys.stdin)
+    command = call.get("tool_input", {}).get("command", "")
+    found = refusal(command, call.get("cwd") or os.getcwd())
+    if found:
+        print(
+            f"Refused: this run is working on its own, so it cannot {found}. "
+            "Push your own branch and open a pull request; a person merges it.",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+
+if __name__ == "__main__":
+    main()
