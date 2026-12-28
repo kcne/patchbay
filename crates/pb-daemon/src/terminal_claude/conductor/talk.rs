@@ -27,6 +27,7 @@
 //! Nowhere else: a `claude` at work, or showing a dialog, can be still for as
 //! long as it likes when the person asked it for less motion.
 
+use super::typing::Typing;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -735,8 +736,8 @@ impl Drawn {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Escapes {
     escapes: Arc<Mutex<HashMap<TerminalId, Instant>>>,
-    /// When each terminal last got `terminal.input`: a person typing.
-    typed: Arc<Mutex<HashMap<TerminalId, Instant>>>,
+    /// What a person typed into each, by `terminal.input`.
+    typing: Arc<Mutex<HashMap<TerminalId, Typing>>>,
 }
 
 impl Escapes {
@@ -747,13 +748,34 @@ impl Escapes {
         }
     }
 
-    /// A client typed into `terminal`.
-    pub(crate) fn typed(&self, terminal: TerminalId) {
-        lock(&self.typed).insert(terminal, Instant::now());
+    /// A client sent `bytes` to `terminal`.
+    pub(crate) fn typed(&self, terminal: TerminalId, bytes: &[u8]) {
+        let mut typing = lock(&self.typing);
+        typing
+            .entry(terminal)
+            .or_default()
+            .typed(bytes, Instant::now());
     }
 
-    pub(super) fn last_typed(&self, terminal: TerminalId) -> Option<Instant> {
-        lock(&self.typed).get(&terminal).copied()
+    /// `terminal`'s harness took a prompt, heard of `at`.
+    pub(super) fn prompted(&self, terminal: TerminalId, at: Instant) {
+        if let Some(typing) = lock(&self.typing).get_mut(&terminal) {
+            typing.prompted(at);
+        }
+    }
+
+    /// Whether `terminal` holds something typed that no prompt has taken.
+    pub(super) fn drafting(&self, terminal: TerminalId) -> bool {
+        lock(&self.typing)
+            .get(&terminal)
+            .is_some_and(Typing::drafting)
+    }
+
+    /// Whether the person typed into `terminal` at `since` or after.
+    pub(super) fn typed_since(&self, terminal: TerminalId, since: Instant) -> bool {
+        lock(&self.typing)
+            .get(&terminal)
+            .is_some_and(|typing| typing.since(since))
     }
 
     pub(super) fn last(&self, terminal: TerminalId) -> Option<Instant> {
@@ -762,7 +784,7 @@ impl Escapes {
 
     pub(super) fn forget(&self, terminal: TerminalId) {
         self.map().remove(&terminal);
-        lock(&self.typed).remove(&terminal);
+        lock(&self.typing).remove(&terminal);
     }
 
     fn map(&self) -> std::sync::MutexGuard<'_, HashMap<TerminalId, Instant>> {
@@ -770,10 +792,8 @@ impl Escapes {
     }
 }
 
-fn lock(
-    times: &Mutex<HashMap<TerminalId, Instant>>,
-) -> std::sync::MutexGuard<'_, HashMap<TerminalId, Instant>> {
-    times.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(map: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    map.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Whether `bytes` hold an Esc or a Ctrl-C, plain or as a terminal with the

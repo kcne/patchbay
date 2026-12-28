@@ -6,6 +6,7 @@
 use pb_core::PatchId;
 use std::path::PathBuf;
 use std::sync::mpsc::Sender;
+use std::time::Instant;
 
 use pb_proto::{RpcError, RunHookParams, RunHookResult};
 use tokio::sync::oneshot;
@@ -34,6 +35,8 @@ impl RunToken {
 #[derive(Debug)]
 pub(crate) struct HookCall {
     pub(crate) params: RunHookParams,
+    /// When the daemon got it: the actor may hear it much later.
+    pub(crate) at: Instant,
     pub(crate) reply: oneshot::Sender<Result<RunHookResult, RpcError>>,
 }
 

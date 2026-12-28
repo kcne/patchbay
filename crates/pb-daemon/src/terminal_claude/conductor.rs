@@ -22,7 +22,7 @@ use pb_harness::claude_code::{
     ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings, opening_message,
     transcript_interrupts, transcript_refusal, transcript_turns, transcript_usage,
 };
-use pb_proto::{RunHookParams, RunHookResult};
+use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -42,6 +42,7 @@ use crate::world::SystemClock;
 mod notes;
 mod talk;
 mod turn;
+mod typing;
 
 /// A Conductor that ends this soon after it opened ended quickly; twice in a
 /// row leaves the patch stuck.
@@ -142,6 +143,8 @@ struct Open {
     used: Used,
     /// Notes typed into it whose turn hasn't begun.
     noting: Option<notes::Typed>,
+    /// Notes it never got, to type again.
+    unsent: Vec<String>,
 }
 
 /// What a run has used so far, over the sessions it moved through.
@@ -387,6 +390,7 @@ impl<'a> Conductor<'a> {
             if let Some(typed) = open.noting {
                 self.notes.splice(0..0, typed.lines);
             }
+            self.notes.splice(0..0, open.unsent);
             if open.heard {
                 self.heard.insert(open.session.as_str().to_string());
             }
@@ -627,6 +631,7 @@ impl<'a> Conductor<'a> {
             since,
             used: Used::default(),
             noting: None,
+            unsent: Vec::new(),
         });
         match spawned {
             Ok(output) => {
@@ -758,7 +763,7 @@ impl<'a> Conductor<'a> {
         let typed_note = call.params.payload["prompt"]
             .as_str()
             .is_some_and(|prompt| prompt.starts_with(NOTE));
-        if note(open, &call.params) != Heard::Message
+        if note(open, &call) != Heard::Message
             || typed_note
             || !ledger.carried.in_session()
             || run_wanted(ledger)
@@ -895,7 +900,8 @@ fn told(briefed: bool, brief: &str, message: &str) -> String {
 /// Keeps what any hook of the Conductor's tells of its session and its turn,
 /// after what the transcript told before a turn's hook. What it told of the
 /// turn.
-fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
+fn note(open: &mut Open, call: &HookCall) -> Heard {
+    let hook = &call.params;
     let payload = &hook.payload;
     let before = open.transcript_path();
     if let Some(path) = payload["transcript_path"].as_str() {
@@ -932,8 +938,17 @@ fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
         _ => {}
     }
     let heard = open.talk.hear(hook, Moment::now());
-    if heard == Heard::Message {
-        open.noting = None;
+    // A notification's turn takes nothing of theirs: a picker may be open.
+    if matches!(heard, Heard::Message | Heard::Launch) {
+        open.escapes.prompted(open.terminal, call.at);
+    }
+    if heard == Heard::Message
+        && let Some(typed) = open.noting.take()
+        // Their own prompt without the note they typed after: it didn't go.
+        && open.escapes.typed_since(open.terminal, typed.at)
+        && !payload["prompt"].as_str().is_some_and(|prompt| prompt.contains(NOTE))
+    {
+        open.unsent = typed.lines;
     }
     heard
 }
