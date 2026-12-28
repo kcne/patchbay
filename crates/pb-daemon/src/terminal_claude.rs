@@ -186,6 +186,11 @@ impl Untaken {
         }
     }
 
+    /// Takes what its terminal shows.
+    fn shown(&mut self, bytes: &[u8]) {
+        self.drawn += bytes.len();
+    }
+
     /// Whether, at `now`, its time is over and it drew no more than an idle one
     /// in the window that ended.
     fn idle(&mut self, now: Instant) -> bool {
@@ -464,7 +469,7 @@ impl TerminalClaude<'_> {
             match next {
                 Ok(Some(Output::Bytes(bytes))) => {
                     if let Some(untaken) = &mut untaken {
-                        untaken.drawn += bytes.len();
+                        untaken.shown(&bytes);
                     }
                     on(AgentSignal::Shown(bytes));
                 }
@@ -2141,6 +2146,71 @@ mod tests {
         assert!(idle_after(5, 63), "it is still");
     }
 
+    /// Whether a session that wrote `output`, one write each, and then drew
+    /// `drawn` bytes in every window is idle once its time is over.
+    fn idle_after_writing(output: &[&[u8]], drawn: usize) -> bool {
+        let start = Instant::now();
+        let window = Duration::from_secs(10);
+        let mut untaken = Untaken::from(start, 3 * window);
+        for bytes in output {
+            untaken.shown(bytes);
+        }
+        [1, 2, 3].map(|windows| {
+            untaken.drawn = drawn;
+            untaken.idle(start + windows * window)
+        })[2]
+    }
+
+    #[test]
+    fn a_title_of_a_session_at_work_keeps_it_though_it_draws_little() {
+        for title in ["\x1b]0;◐ Claude Code\x07", "\x1b]2;◑ Claude Code\x1b\\"] {
+            assert!(!idle_after_writing(&[title.as_bytes()], 0), "{title:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_title_decides() {
+        let (work, prompt) = ("\x1b]0;◐ Claude Code\x07", "\x1b]0;✳ Claude Code\x07");
+
+        assert!(idle_after_writing(
+            &[work.as_bytes(), prompt.as_bytes()],
+            9000
+        ));
+        assert!(!idle_after_writing(
+            &[prompt.as_bytes(), work.as_bytes()],
+            0
+        ));
+        assert!(!idle_after_writing(
+            &[format!("{prompt}{work}").as_bytes()],
+            0
+        ));
+    }
+
+    #[test]
+    fn a_title_split_anywhere_over_two_writes_is_read() {
+        let title = "text\x1b]0;✳ Claude Code\x07text".as_bytes();
+
+        for at in 0..=title.len() {
+            let (first, second) = title.split_at(at);
+            assert!(idle_after_writing(&[first, second], 9000), "split at {at}");
+        }
+    }
+
+    // A dialog sets no title, nor does a person who turned them off.
+    #[test]
+    fn without_a_title_that_tells_what_it_draws_decides() {
+        for output in [
+            "",
+            "✳ no title",
+            "\x1b]0;my shell\x07",
+            "\x1b]0;✳ Claude Code\x07\x1b]0;\x07",
+            "\x1b]8;;✳\x07",
+        ] {
+            assert!(idle_after_writing(&[output.as_bytes()], 250), "{output:?}");
+            assert!(!idle_after_writing(&[output.as_bytes()], 251), "{output:?}");
+        }
+    }
+
     #[test]
     fn a_session_that_stops_drawing_with_no_turn_is_ended() {
         let rig = Rig::new();
@@ -2164,7 +2234,6 @@ mod tests {
     // `prefersReducedMotion`. Its title does tell them apart: `✳` at the prompt,
     // `◐` or `◑` behind a hook and while it compacts.
     #[test]
-    #[ignore = "qa: a status line with a clock keeps an idle session shown as running"]
     fn qa_an_idle_session_whose_status_line_has_a_clock_is_ended() {
         let rig = Rig::new();
         let mut ended = None;
