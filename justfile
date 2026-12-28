@@ -129,6 +129,10 @@ rollback:
 ledger:
     cargo xtask ledger
 
+# Fetch the pinned, prebuilt libghostty-vt into target/vt, without Zig
+vt:
+    cargo xtask vt
+
 # Run Patchbay.app
 ui:
     cargo run --package pb-ui --bin patchbay-app
