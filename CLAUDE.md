@@ -48,7 +48,7 @@ CI is where the full suite runs. A daemon test makes a program with `script()` o
 
 ## How to work an issue
 
-One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most five open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
+One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most ten open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
 
 `/ship <n>` takes an issue to a PR. It plans with you, then `just ship-stages <n>` (`cargo xtask ship`) runs each later stage as a fresh headless `claude -p` in the issue's worktree:
 
