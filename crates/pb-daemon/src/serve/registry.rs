@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use pb_core::{
-    AskId, Branch, By, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey, TerminalId,
-    TerminalKind, Via,
+    AskId, Branch, By, CommitSha, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey,
+    TerminalId, TerminalKind, Via,
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
@@ -34,7 +34,7 @@ use super::shell_tabs::TabCommand;
 use super::terminals::RunOf;
 use super::tokens::Caller;
 use super::tokens::Tokens;
-use super::{diff, opening, rows, terminals};
+use super::{diff, opening, remote, rows, terminals};
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
@@ -57,7 +57,13 @@ pub(super) enum Inbox {
     /// A patch's actor says which asks are open now.
     Asks(PatchId, Vec<AskView>),
     /// A patch's actor recorded its workdir at this path.
-    Workdir(PatchId, PathBuf),
+    Workdir(PatchId, PathBuf, Option<CommitSha>),
+    /// What the watcher found of a patch's remote.
+    Remote(PatchId, remote::Remote),
+    /// The watcher asks which patches to look up.
+    RemoteTargets(oneshot::Sender<Vec<remote::Target>>),
+    /// An actor's reply gets what is known of the patch's remote.
+    Complete(Box<PatchSummary>, oneshot::Sender<PatchSummary>),
     /// A patch's actor couldn't carry it on.
     Stuck(PatchId, String),
     /// A patch's actor ended. When a command that raced its end left the
@@ -186,6 +192,7 @@ pub(super) struct Found {
     pub(super) shape: Shape,
     /// The workdir its log recorded, if one was made.
     pub(super) workdir: Option<PathBuf>,
+    pub(super) base: Option<CommitSha>,
     /// Whether its actor carries it: it is open and unpaused, or closed with
     /// its workdir removal still wanted, a removal a stop cut short.
     pub(super) carry: bool,
@@ -216,6 +223,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     asks,
                     shape,
                     workdir,
+                    base,
                     cleaned_up,
                     landed,
                 }) => Found {
@@ -231,6 +239,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     asks,
                     shape,
                     workdir,
+                    base,
                 },
                 Err(error) => {
                     // A patch that was done with isn't stuck; its log is just
@@ -250,6 +259,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                         asks: Vec::new(),
                         shape: Shape::default(),
                         workdir: None,
+                        base: None,
                         carry: false,
                         landed: false,
                         unreadable_closed: closed.then(|| format!("{error:#}")),
@@ -290,6 +300,7 @@ struct Folded {
     asks: Vec<AskView>,
     shape: Shape,
     workdir: Option<PathBuf>,
+    base: Option<CommitSha>,
     /// Closed, with nothing left to make true.
     cleaned_up: bool,
     landed: bool,
@@ -314,6 +325,7 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         asks: carried.open_asks(),
         shape,
         workdir: carried.workdir(),
+        base: carried.base(),
         cleaned_up,
         landed,
     })
@@ -396,6 +408,8 @@ struct Registry {
     /// The workdir each patch's log recorded, from its actor's reports and
     /// the startup fold: a planned one that was never made has nothing to lose.
     workdirs: HashMap<PatchId, PathBuf>,
+    /// The commit each patch's branch started from, where its workdir has one.
+    bases: HashMap<PatchId, CommitSha>,
     /// Closed patches whose logs don't load, with the error: not listed, and
     /// not reopened.
     unreadable_closed: HashMap<PatchId, String>,
@@ -437,6 +451,7 @@ pub(super) async fn keep(
         asks: HashMap::new(),
         shapes: HashMap::new(),
         workdirs: HashMap::new(),
+        bases: HashMap::new(),
         unreadable_closed: HashMap::new(),
         answering: HashMap::new(),
         landed: HashSet::new(),
@@ -464,6 +479,9 @@ pub(super) async fn keep(
         if let Some(workdir) = patch.workdir {
             registry.workdirs.insert(id, workdir);
         }
+        if let Some(base) = patch.base {
+            registry.bases.insert(id, base);
+        }
         if patch.carry {
             registry.spawn_actor(id, None, None);
         }
@@ -472,6 +490,10 @@ pub(super) async fn keep(
         }
     }
     registry.publish();
+    let watcher = tokio::spawn(remote::watch(
+        registry.tools.inbox.clone(),
+        registry.checks_ending.clone(),
+    ));
     // A merge on the remote shows only after a fetch, so a finished patch is checked again
     // now and then; the actors run the check, the registry only says when.
     let period = stop::delay("PATCHBAY_LAND_CHECK_MS", LAND_CHECK);
@@ -489,8 +511,23 @@ pub(super) async fn keep(
             }
         };
         match message {
-            Inbox::Summary(summary) => {
+            Inbox::Summary(mut summary) => {
+                // An actor's row says nothing of the remote: the watcher's stays.
+                registry.complete(&mut summary);
                 registry.patches.insert(summary.id.to_string(), summary);
+            }
+            Inbox::Remote(patch, remote) => {
+                if let Some(summary) = registry.patches.get_mut(&patch.to_string()) {
+                    summary.remote_url = remote.url;
+                    summary.pr = remote.pr;
+                }
+            }
+            Inbox::RemoteTargets(reply) => {
+                let _ = reply.send(registry.remote_targets());
+            }
+            Inbox::Complete(mut summary, reply) => {
+                registry.complete(&mut summary);
+                let _ = reply.send(*summary);
             }
             Inbox::Asks(patch, asks) => {
                 registry.asks.insert(patch, asks);
@@ -498,8 +535,11 @@ pub(super) async fn keep(
             Inbox::Shape(patch, shape) => {
                 registry.shapes.insert(patch, shape);
             }
-            Inbox::Workdir(patch, workdir) => {
+            Inbox::Workdir(patch, workdir, base) => {
                 registry.workdirs.insert(patch, workdir);
+                if let Some(base) = base {
+                    registry.bases.insert(patch, base);
+                }
             }
             Inbox::Stuck(patch, error) => {
                 if let Some(summary) = registry.patches.get_mut(&patch.to_string()) {
@@ -569,6 +609,7 @@ pub(super) async fn keep(
             Inbox::Forget(patch, reply) => registry.forget(patch, reply),
             Inbox::Proceed(patch, proceeding, reply) => registry.proceed(patch, proceeding, reply),
             Inbox::Shutdown(done) => {
+                watcher.abort();
                 registry.stop().await;
                 refuse_unread(&mut inbox);
                 let _ = done.send(());
@@ -686,6 +727,28 @@ impl Registry {
         self.shapes.insert(patch, shape);
         self.spawn_actor(patch, None, Some(log));
         Ok(patch)
+    }
+
+    /// Puts what is known of the patch's remote on a row that lacks it.
+    fn complete(&self, summary: &mut PatchSummary) {
+        if let Some(known) = self.patches.get(&summary.id.to_string()) {
+            summary.remote_url.clone_from(&known.remote_url);
+            summary.pr.clone_from(&known.pr);
+        }
+    }
+
+    /// The patches whose remote is looked up: every one the daemon can read.
+    fn remote_targets(&self) -> Vec<remote::Target> {
+        self.patches
+            .values()
+            .filter(|summary| !summary.repo.is_empty())
+            .map(|summary| remote::Target {
+                patch: summary.id,
+                repo: PathBuf::from(&summary.repo),
+                branch: summary.branch.clone(),
+                open: summary.status != PatchStatus::Closed,
+            })
+            .collect()
     }
 
     fn row(&self, patch: PatchId) -> Result<PatchSummary, RpcError> {
@@ -982,6 +1045,7 @@ impl Registry {
         self.asks.remove(&patch);
         self.shapes.remove(&patch);
         self.workdirs.remove(&patch);
+        self.bases.remove(&patch);
     }
 
     /// Reopens `patch`; its actor, started if it has none, records it and
@@ -1240,9 +1304,23 @@ impl Registry {
     /// A run's or the phase's diff, read off this task: git takes a while.
     fn diff(&self, params: PatchDiff, reply: oneshot::Sender<Result<DiffView, RpcError>>) {
         let span = self.row(params.patch).and_then(|row| {
+            let private = RepoRestorePoints::of_patch(&self.tools.data, params.patch);
+            if params.base {
+                if params.run.is_some() {
+                    return Err(RpcError {
+                        code: code::INVALID_PARAMS,
+                        message: "a final diff takes no run".to_string(),
+                        data: None,
+                    });
+                }
+                return Ok(diff::Span::final_diff(
+                    self.bases.get(&params.patch).cloned(),
+                    PathBuf::from(&row.workdir),
+                    private.private_git_dir,
+                ));
+            }
             let shape = self.shapes.get(&params.patch);
             let points = shape.map_or(&[][..], |shape| &shape.restore_points[..]);
-            let private = RepoRestorePoints::of_patch(&self.tools.data, params.patch);
             diff::Span::new(
                 points,
                 params.run.as_ref(),
@@ -1804,6 +1882,7 @@ mod tests {
             asks: HashMap::new(),
             shapes: HashMap::new(),
             workdirs: HashMap::new(),
+            bases: HashMap::new(),
             unreadable_closed: HashMap::new(),
             answering: HashMap::new(),
             actors: JoinSet::new(),

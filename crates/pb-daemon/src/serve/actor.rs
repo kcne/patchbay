@@ -1256,8 +1256,10 @@ impl EventSink for Reporting {
         {
             self.tell(&ask_line(why.as_ref(), *kind, text));
         }
-        if let PatchEvent::WorkdirReady { path, .. } = event {
-            let _ = self.inbox.send(Inbox::Workdir(self.patch, path.clone()));
+        if let PatchEvent::WorkdirReady { path, base, .. } = event {
+            let _ = self
+                .inbox
+                .send(Inbox::Workdir(self.patch, path.clone(), base.clone()));
         }
         if let Some(driver) = &self.driver {
             let _ = self.inbox.send(Inbox::Shape(

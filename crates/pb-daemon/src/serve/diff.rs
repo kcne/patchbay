@@ -1,5 +1,6 @@
 //! `patch.diff`: what a run, or the whole phase, changed in the workdir,
-//! read from the restore points Patchbay took (D40).
+//! read from the restore points Patchbay took (D40), and the patch's final
+//! diff, read from its base commit.
 
 use std::path::PathBuf;
 
@@ -21,7 +22,7 @@ const CAP: u64 = 1 << 20;
 pub(super) struct Span {
     workdir: PathBuf,
     private_git_dir: PathBuf,
-    /// None: the run has no restore point.
+    /// None: the run has no restore point, or the workdir no base.
     from: Option<CommitSha>,
     /// None: the workdir as it is now.
     to: Option<CommitSha>,
@@ -66,7 +67,12 @@ impl Span {
         workdir: PathBuf,
         private_git_dir: PathBuf,
     ) -> Self {
-        todo!("{base:?} {workdir:?} {private_git_dir:?}")
+        Self {
+            workdir,
+            private_git_dir,
+            from: base,
+            to: None,
+        }
     }
 
     /// Reads the diff; blocks on git.
