@@ -584,8 +584,8 @@ mod tests {
 
     use base64::Engine;
     use pb_core::{
-        Action, Autonomy, Brief, By, Driver, PatchCommand, PatchEvent, PatchName, SessionId,
-        StepMode, TerminalId, Via, WorkdirSpec,
+        Action, Autonomy, Brief, By, Driver, PatchCommand, PatchEvent, PatchName, ReviewAnswer,
+        SessionId, StepMode, TerminalId, Via, WorkdirSpec,
     };
     use pb_git::{GitCli, default_worktree_path};
     use pb_harness::claude_code::LaunchSpec;
@@ -1254,6 +1254,10 @@ mod tests {
         Continue,
         /// A person pauses the patch, then resumes it.
         PauseResume,
+        /// A person answers the open review ask with Changes.
+        Changes,
+        /// A person approves the open review ask.
+        Approve,
     }
 
     /// One interactive step, carried in rounds, each with its own `agents`
@@ -1390,6 +1394,27 @@ mod tests {
                     text: None,
                     action: Some(Action::Continue),
                     review: None,
+                    next: crate::carry::Ids::ask(world.ids),
+                    by: By::Person,
+                    via: Via::Cli,
+                    now: crate::carry::Clock::now(&clock),
+                };
+                carried
+                    .record(&mut log, &mut world, answer)
+                    .expect("answer");
+            }
+            if let Before::Changes | Before::Approve = before {
+                let ask = carried.open_asks().first().expect("an open ask").id;
+                let (review, text) = match before {
+                    Before::Changes => (ReviewAnswer::Changes { fresh: false }, Some("rename X")),
+                    _ => (ReviewAnswer::Approve, None),
+                };
+                let answer = PatchCommand::Answer {
+                    ask,
+                    choice: None,
+                    text: text.map(str::to_string),
+                    action: None,
+                    review: Some(review),
                     next: crate::carry::Ids::ask(world.ids),
                     by: By::Person,
                     via: Via::Cli,
@@ -1772,6 +1797,7 @@ mod tests {
                         choice: Some("allow".to_string()),
                         text: None,
                         acts: false,
+                        review: None,
                         via: Via::Cli,
                     });
                 }
@@ -1882,9 +1908,41 @@ mod tests {
     struct Desk {
         interrupts: Arc<Mutex<Vec<LiveInterrupt>>>,
         asks: Arc<Mutex<Vec<pb_proto::AskView>>>,
+        answers: Arc<Mutex<Vec<LiveAnswer>>>,
+        /// What each answer taken was told: recorded, or why not.
+        told: Arc<Mutex<Vec<Result<(), String>>>>,
     }
 
     impl Desk {
+        /// The open review ask, as the queue last told it.
+        fn review_ask(&self) -> Option<pb_proto::AskView> {
+            self.asks
+                .lock()
+                .expect("lock")
+                .iter()
+                .find(|ask| ask.kind == pb_core::AskKind::Review)
+                .cloned()
+        }
+
+        /// `ask.answer` of the open review ask, once taken and told.
+        fn review(&self, review: ReviewAnswer, text: Option<&str>) -> Result<(), String> {
+            let ask = self.review_ask().expect("a review ask").id;
+            let told = self.told.lock().expect("lock").len();
+            self.answers.lock().expect("lock").push(LiveAnswer {
+                ask,
+                acts: false,
+                review: Some(review),
+                choice: None,
+                text: text.map(str::to_string),
+                by: By::Person,
+                via: Via::Cli,
+            });
+            until("the answer", || {
+                self.told.lock().expect("lock").len() > told
+            });
+            self.told.lock().expect("lock")[told].clone()
+        }
+
         /// `patch.interrupt` through `via`; the receiver gets the client's result.
         fn interrupt(
             &self,
@@ -1913,11 +1971,23 @@ mod tests {
     impl LiveCommands for Desk {
         fn answers(
             &mut self,
-            _record: &mut dyn FnMut(
+            record: &mut dyn FnMut(
                 LiveAnswer,
             )
                 -> anyhow::Result<Result<Vec<pb_proto::AskView>, Refused>>,
         ) -> anyhow::Result<()> {
+            let waiting = std::mem::take(&mut *self.answers.lock().expect("lock"));
+            for answer in waiting {
+                let told = match record(answer)? {
+                    Ok(open) => {
+                        self.asks_changed(open);
+                        Ok(())
+                    }
+                    Err(Refused::Because(why)) => Err(why),
+                    Err(Refused::Closed(ask)) => Err(format!("{ask} is closed")),
+                };
+                self.told.lock().expect("lock").push(told);
+            }
             Ok(())
         }
 
@@ -1937,6 +2007,8 @@ mod tests {
         dir: &'a Path,
         /// Where Claude Code writes the run's transcript.
         transcript: PathBuf,
+        /// The run's `$PATCHBAY_HANDOFF`.
+        handoff: PathBuf,
     }
 
     impl Playing<'_> {
@@ -1995,6 +2067,16 @@ mod tests {
         rig: &Rig,
         script: impl FnOnce(&Playing<'_>) + Send,
     ) -> Vec<PatchEvent> {
+        carry_live_step(dir, rig, INTERACTIVE, script)
+    }
+
+    /// `carry_live` for the one step `step` (TOML).
+    fn carry_live_step(
+        dir: &Path,
+        rig: &Rig,
+        step: &str,
+        script: impl FnOnce(&Playing<'_>) + Send,
+    ) -> Vec<PatchEvent> {
         let environment = StepEnvironment::fixed(Vec::new());
         let hooks = Hooks {
             socket: dir.join("patchbayd.sock"),
@@ -2029,16 +2111,289 @@ mod tests {
                     desk,
                     dir,
                     transcript: transcript_path(rig.home.path(), &spec.workdir, &spec.args[at + 1]),
+                    handoff: handoff_of(&spec),
                 });
             });
-            let (events, _) = carry_rounds(
+            let (events, _) = carry_step_rounds(
                 dir,
+                None,
+                (step, &mut Passes),
                 vec![(&mut claude, Before::Nothing)],
                 Some(&mut clients),
             );
             script.join().expect("script");
             events
         })
+    }
+
+    // ── a reviewed run (D46) ─────────────────────────────────────────────
+
+    const REVIEWED: &str = "kind = \"agent\"\nharness = \"claude-code\"\nmode = \"interactive\"\nreview = { by = \"human\" }";
+
+    impl Playing<'_> {
+        /// Writes the handoff and stops; the stop is let go.
+        fn stops(&self, summary: &str) {
+            fs::create_dir_all(self.handoff.parent().expect("a folder")).expect("folder");
+            fs::write(&self.handoff, format!("## Summary\n{summary}\n")).expect("handoff");
+            let reply = wait_for(self.scene.hook("stop", json!({})));
+            assert_eq!(reply.expect("answered").reply, None, "the stop is let go");
+        }
+    }
+
+    fn count(events: &[PatchEvent], is: impl Fn(&PatchEvent) -> bool) -> usize {
+        events.iter().filter(|event| is(event)).count()
+    }
+
+    fn done_outcomes(events: &[PatchEvent]) -> Vec<Option<pb_core::Outcome>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PatchEvent::RunDone { outcome, .. } => Some(outcome.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn review_points(events: &[PatchEvent]) -> Vec<Option<pb_core::CommitSha>> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PatchEvent::ReviewRequested { restore_point, .. } => Some(restore_point.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_reviewed_runs_terminal_stays_open_while_its_review_ask_is_open() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+
+            run.a_moment();
+            assert!(run.desk.review_ask().is_some(), "the queue has the ask");
+            assert_eq!(run.logged("ReviewRequested"), 1);
+            assert_eq!(run.logged("RunDone") + run.logged("RunExited"), 0);
+            assert!(!was_killed(&run.scene.host));
+            run.scene.ends_cleanly("other");
+        });
+
+        let points = review_points(&events);
+        assert!(points[0].is_some(), "the diff has an end: {events:#?}");
+    }
+
+    #[test]
+    fn a_later_stop_refreshes_the_review_ask_on_the_asks_topic() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let first = run.desk.review_ask().expect("an ask");
+            assert_eq!(first.revision, 1);
+            fs::write(
+                run.handoff.parent().expect("folder").join("../../new.rs"),
+                "x",
+            )
+            .expect("a change");
+
+            run.stops("Done again.");
+
+            let second = run.desk.review_ask().expect("an ask");
+            assert_eq!((second.id, second.revision), (first.id, 2));
+            run.scene.ends_cleanly("other");
+        });
+
+        let points = review_points(&events);
+        assert_eq!(points.len(), 2);
+        assert_ne!(points[0], points[1], "the later stop's tree");
+    }
+
+    #[test]
+    fn approve_ends_the_reviewed_run_and_closes_its_terminal() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+
+            assert_eq!(run.desk.review(ReviewAnswer::Approve, None), Ok(()));
+
+            killed(&run.scene.host);
+            run.scene
+                .host
+                .exit(&run.scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert_eq!(done_outcomes(&events), [Some(pb_core::Outcome::Success)]);
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::RunExited { .. })),
+            0
+        );
+        let done = events.iter().find_map(|event| match event {
+            PatchEvent::RunDone { restore_point, .. } => Some(restore_point.clone()),
+            _ => None,
+        });
+        assert_eq!(done, review_points(&events).pop());
+    }
+
+    #[test]
+    fn changes_types_the_comments_into_the_live_terminal() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+
+            until("the comments typed", || {
+                written(&run.scene.host) == [b"\x1b[200~rename X\x1b[201~".to_vec(), b"\r".to_vec()]
+            });
+            until("the run live again", || run.logged("TerminalStarted") == 2);
+            assert!(run.desk.review_ask().is_none());
+            assert!(!was_killed(&run.scene.host));
+            run.stops("Renamed.");
+            assert!(run.desk.review_ask().is_some(), "review again");
+            assert_eq!(run.desk.review(ReviewAnswer::Approve, None), Ok(()));
+            killed(&run.scene.host);
+            run.scene
+                .host
+                .exit(&run.scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        let terminals: Vec<TerminalId> = events
+            .iter()
+            .filter_map(|event| match event {
+                PatchEvent::TerminalStarted { terminal, .. } => Some(*terminal),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(terminals, [terminals[0]; 2], "the same terminal");
+        assert_eq!(done_outcomes(&events), [Some(pb_core::Outcome::Success)]);
+    }
+
+    /// One reviewed run that stops, then `ends` how its terminal does; then the
+    /// patch is carried again by `after`, with `before` done first.
+    fn reviewed_then(
+        dir: &Path,
+        rig: &Rig,
+        ends: impl FnOnce(&Scene) + Send,
+        (after, before): (&mut impl AgentRuns, Before),
+    ) -> Vec<PatchEvent> {
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+        let rounds: Vec<(&mut dyn AgentRuns, Before)> =
+            vec![(&mut claude, Before::Nothing), (after, before)];
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                let (id, spec) = spawned(&rig.host);
+                let scene = Scene {
+                    host: rig.host.clone(),
+                    terminal: id,
+                    calls: rig.calls.clone(),
+                };
+                let _ends = EndsOnPanic(&scene);
+                let handoff = handoff_of(&spec);
+                fs::create_dir_all(handoff.parent().expect("a folder")).expect("folder");
+                fs::write(&handoff, "## Summary\nDone.\n").expect("handoff");
+                let reply = wait_for(scene.hook("stop", json!({})));
+                assert_eq!(reply.expect("answered").reply, None);
+                ends(&scene);
+            });
+            carry_step_rounds(dir, None, (REVIEWED, &mut Passes), rounds, None).0
+        })
+    }
+
+    #[test]
+    fn changes_after_the_terminal_ended_resumes_the_session() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+        let mut after = Stopped::default();
+
+        let events = reviewed_then(
+            &dir,
+            &rig,
+            |scene| scene.ends_cleanly("prompt_input_exit"),
+            (&mut after, Before::Changes),
+        );
+
+        let relaunch = after.launched.first().expect("the session resumed");
+        let args = &relaunch.spec.args;
+        assert!(args.iter().any(|arg| arg == "--resume"), "{args:?}");
+        assert!(args.iter().any(|arg| arg.contains("rename X")), "{args:?}");
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::RunContinued { .. })),
+            1
+        );
+    }
+
+    #[test]
+    fn a_reviewed_run_whose_terminal_ends_keeps_its_review_ask() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = reviewed_then(
+            &dir,
+            &rig,
+            |scene| scene.exit(1),
+            (&mut Never, Before::Approve),
+        );
+
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::AskOpened { .. })),
+            1,
+            "only the review ask: {events:#?}"
+        );
+        assert_eq!(review_points(&events).len(), 1, "what the stop held");
+        let exited = events.iter().find_map(|event| match event {
+            PatchEvent::RunExited { restore_point, .. } => Some(restore_point.clone()),
+            _ => None,
+        });
+        assert_eq!(exited, review_points(&events).pop(), "{events:#?}");
+        assert_eq!(done_outcomes(&events), [Some(pb_core::Outcome::Success)]);
+    }
+
+    #[test]
+    fn a_restart_keeps_the_reviews_end_point() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = reviewed_then(
+            &dir,
+            &rig,
+            |scene| {
+                let _ = rig.ending.end();
+                killed(&scene.host);
+                scene
+                    .host
+                    .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+            },
+            (&mut Never, Before::Nothing),
+        );
+
+        let exited = events.iter().find_map(|event| match event {
+            PatchEvent::RunExited { restore_point, .. } => Some(restore_point.clone()),
+            _ => None,
+        });
+        assert_eq!(exited, review_points(&events).pop(), "{events:#?}");
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::AskOpened { .. })),
+            1
+        );
     }
 
     fn written(host: &FakeHost) -> Vec<Vec<u8>> {

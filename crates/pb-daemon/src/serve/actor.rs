@@ -209,9 +209,17 @@ impl LiveCommands for Live<'_, '_> {
                 continue;
             };
             let params = answer.params;
+            let review = match params.review.map(asks::review).transpose() {
+                Ok(review) => review,
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    continue;
+                }
+            };
             let recorded = record(LiveAnswer {
                 ask: params.ask,
-                acts: params.action.is_some() || params.review.is_some(),
+                acts: params.action.is_some() || review.is_some(),
+                review,
                 choice: params.choice,
                 text: params.text,
                 by: answer.by,
