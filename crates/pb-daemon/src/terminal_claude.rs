@@ -2121,6 +2121,26 @@ mod tests {
         assert_eq!(ended, Some(false), "ended a session that has its message");
     }
 
+    // Measured with Claude Code 2.1.358 behind a `SessionStart` hook, with
+    // `prefersReducedMotion`: 531 bytes in 10 s, and 63 once at its prompt.
+    #[test]
+    fn a_session_with_reduced_motion_is_told_from_an_idle_one() {
+        let start = Instant::now();
+        let window = Duration::from_secs(10);
+        let mut untaken = Untaken::from(start, 3 * window);
+
+        let mut idle_after = |windows: u32, drawn| {
+            untaken.drawn = drawn;
+            untaken.idle(start + windows * window)
+        };
+
+        assert!(!idle_after(1, 63), "its time isn't over");
+        assert!(!idle_after(2, 63), "its time isn't over");
+        assert!(!idle_after(3, 531), "it draws");
+        assert!(!idle_after(4, 531), "it draws");
+        assert!(idle_after(5, 63), "it is still");
+    }
+
     #[test]
     fn a_session_that_stops_drawing_with_no_turn_is_ended() {
         let rig = Rig::new();
