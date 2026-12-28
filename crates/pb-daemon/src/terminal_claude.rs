@@ -1905,6 +1905,253 @@ mod tests {
         assert!(!ended, "a working session's terminal was ended");
     }
 
+    /// A resumed session as `script` plays it, in a terminal runner that gives
+    /// it a second to take a turn: `program` is launched with `message` on a
+    /// transcript that ends with `before`.
+    struct Resumed<'a> {
+        program: Option<PathBuf>,
+        message: &'a str,
+        before: String,
+    }
+
+    impl Default for Resumed<'_> {
+        fn default() -> Self {
+            Self {
+                program: None,
+                message: pb_harness::claude_code::CARRY_ON,
+                before: user_line("start"),
+            }
+        }
+    }
+
+    const QA_WITHIN: Duration = Duration::from_secs(1);
+
+    impl Resumed<'_> {
+        fn play(self, rig: &Rig, script: impl FnOnce(&Scene, &Path) + Send) -> ShellEnd {
+            let session = rig.session.as_str().to_string();
+            let transcript = transcript_path(rig.home.path(), &rig.cwd(), &session);
+            fs::create_dir_all(transcript.parent().expect("a folder")).expect("folder");
+            fs::write(&transcript, &self.before).expect("transcript");
+            let mut run = rig.run(&["--resume", &session, "--", self.message]);
+            if let Some(program) = self.program {
+                run.spec.program = program;
+            }
+            let environment = StepEnvironment::fixed(Vec::new());
+            let hooks = Hooks {
+                socket: PathBuf::from("/tmp/patchbayd.sock"),
+                tokens: Box::new(Tokens(rig.calls.clone())),
+            };
+            let mut claude = TerminalClaude::new(
+                &*rig.host,
+                rig.runtime.handle().clone(),
+                &environment,
+                &rig.ending,
+                hooks,
+            )
+            .with_home(Some(rig.home.path().to_path_buf()))
+            .with_taken_within(QA_WITHIN);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (terminal, _) = spawned(&rig.host);
+                    let scene = Scene {
+                        host: rig.host.clone(),
+                        terminal,
+                        calls: rig.calls.clone(),
+                    };
+                    script(&scene, &transcript);
+                });
+                claude
+                    .run(run, &mut |signal| {
+                        if let AgentSignal::Hook(call) = signal {
+                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        }
+                    })
+                    .end
+            })
+        }
+    }
+
+    /// Whether the terminal was ended by twice the time a turn may take; then
+    /// its program exits, so the run ends whatever the answer.
+    fn qa_ended(scene: &Scene) -> bool {
+        let until = Instant::now() + 2 * QA_WITHIN;
+        while !was_killed(&scene.host) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let ended = was_killed(&scene.host);
+        scene
+            .host
+            .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        ended
+    }
+
+    /// What Claude Code 2.1.358 writes as it resumes a session that lost a
+    /// background task, before any message.
+    fn lost_task_lines() -> String {
+        let task = "<task-notification>\n<task-id>b</task-id>\n</task-notification>";
+        [
+            json!({"type": "queue-operation", "operation": "enqueue", "content": task}),
+            json!({"type": "queue-operation", "operation": "dequeue"}),
+            json!({"type": "assistant", "message": {"model": "<synthetic>",
+                "content": [{"type": "text", "text": "No response requested."}]}}),
+            json!({"type": "user", "message": {"role": "user", "content": task}}),
+        ]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect()
+    }
+
+    // Seen with Claude Code 2.1.358: `claude --resume <id> -- /compact` writes
+    // no line for the command until the summary is there, which takes a long
+    // session minutes.
+    #[test]
+    #[ignore = "qa: a Continue with /compact is ended while it compacts"]
+    fn qa_a_continue_with_compact_is_not_ended_while_it_compacts() {
+        let rig = Rig::new();
+        let mut ended = None;
+        let resumed = Resumed {
+            message: "/compact",
+            ..Resumed::default()
+        };
+
+        resumed.play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false), "ended a session that was compacting");
+    }
+
+    // As Claude Code 2.1.358 writes it: the message left the queue at once, and
+    // its `user` line comes only when the person's own `SessionStart` hooks
+    // are done.
+    #[test]
+    #[ignore = "qa: a session whose SessionStart hooks are slow is ended with its message taken"]
+    fn qa_a_message_held_by_a_session_start_hook_is_not_ended() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            for operation in ["enqueue", "dequeue"] {
+                let line = json!({"type": "queue-operation", "operation": operation,
+                    "timestamp": Timestamp::now().to_string()});
+                append(transcript, &format!("{line}\n"));
+            }
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false), "ended a session that has its message");
+    }
+
+    #[test]
+    #[ignore = "qa: the time claude --version takes is taken off the session's"]
+    fn qa_a_slow_version_check_does_not_count_against_the_session() {
+        let rig = Rig::new();
+        let program = rig.home.path().join("claude");
+        fs::write(
+            &program,
+            "#!/bin/sh\nsleep 1.5\necho '2.1.358 (Claude Code)'\n",
+        )
+        .expect("program");
+        let mut permissions = fs::metadata(&program).expect("meta").permissions();
+        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
+        fs::set_permissions(&program, permissions).expect("chmod");
+        let mut ended = None;
+        let resumed = Resumed {
+            program: Some(program),
+            ..Resumed::default()
+        };
+
+        resumed.play(&rig, |scene, transcript| {
+            // Well inside the second its session has.
+            thread::sleep(QA_WITHIN / 4);
+            append(transcript, &user_line("go on"));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false), "ended before its second was over");
+    }
+
+    #[test]
+    fn qa_what_a_resume_writes_and_a_statusline_are_no_turn() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        let end = Resumed::default().play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            let path = json!({"transcript_path": transcript});
+            let _ = wait_for(scene.hook("statusline", path));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(true), "an idle session stayed");
+        assert!(matches!(end, ShellEnd::Unread(_)), "{end:?}");
+    }
+
+    #[test]
+    fn qa_a_stop_or_a_permission_shows_a_turn_the_transcript_does_not() {
+        for event in ["stop", "permission-request"] {
+            let rig = Rig::new();
+            let mut ended = None;
+
+            Resumed::default().play(&rig, |scene, _| {
+                let _ = wait_for(scene.hook(event, json!({})));
+                ended = Some(qa_ended(scene));
+            });
+
+            assert_eq!(ended, Some(false), "{event}");
+        }
+    }
+
+    #[test]
+    fn qa_a_message_after_a_line_the_restart_cut_is_a_turn() {
+        let rig = Rig::new();
+        let mut ended = None;
+        let resumed = Resumed {
+            before: format!("{}{{\"type\":\"assis", user_line("start")),
+            ..Resumed::default()
+        };
+
+        resumed.play(&rig, |scene, transcript| {
+            append(transcript, &user_line("go on"));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false));
+    }
+
+    #[test]
+    fn qa_a_message_after_a_clear_is_a_turn() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            let cleared = transcript.with_file_name("another.jsonl");
+            append(&cleared, &user_line("something else"));
+            let path = json!({"transcript_path": cleared});
+            let _ = wait_for(scene.hook("statusline", path));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false));
+    }
+
+    #[test]
+    fn qa_an_idle_session_the_daemon_stops_with_is_stopped_not_exited() {
+        let rig = Rig::new();
+
+        let end = Resumed::default().play(&rig, |scene, _| {
+            until("the idle terminal is ended", || was_killed(&scene.host));
+            rig.ending.end_for_close();
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert!(matches!(end, ShellEnd::Stopped), "{end:?}");
+    }
+
     #[test]
     fn pause_then_resume_continues_an_interactive_session() {
         let tmp = tempfile::tempdir().expect("temp dir");
