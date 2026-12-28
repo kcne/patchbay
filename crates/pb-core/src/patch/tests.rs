@@ -8591,6 +8591,39 @@ fn qa_changes_on_a_run_whose_permission_is_open_leave_no_ask_behind() {
 }
 
 #[test]
+fn qa_changes_typed_in_the_terminal_leave_the_permission_open_and_answerable() {
+    let mut log = impl_reviewing(REVIEWED);
+    let permission = other_ask_id();
+    let mut request = permission_request_in(terminal_id());
+    if let PatchCommand::PermissionRequested { ask, .. } = &mut request {
+        *ask = permission;
+    }
+    act(&mut log, request);
+    let mut changes = permission_answer(None, Some("rename X"));
+    if let PatchCommand::Answer {
+        review, next, via, ..
+    } = &mut changes
+    {
+        *review = Some(ReviewAnswer::Changes { fresh: false });
+        *next = AskId::from_uuid(Uuid::from_u128(77));
+        *via = Via::Terminal;
+    }
+
+    act(&mut log, changes);
+
+    assert!(
+        fold(&log).has_open_ask(permission),
+        "the run is still live, and so is the hook"
+    );
+    let mut allow = permission_answer(Some("allow"), None);
+    if let PatchCommand::Answer { ask, .. } = &mut allow {
+        *ask = permission;
+    }
+    act(&mut log, allow);
+    assert!(!fold(&log).has_open_ask(permission));
+}
+
+#[test]
 fn closed_patch_ignores_a_late_permission_request() {
     let mut log = impl_exited_no_ask();
     log.extend([
