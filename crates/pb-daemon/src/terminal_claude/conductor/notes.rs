@@ -149,6 +149,9 @@ impl Conductor<'_> {
             return;
         }
         let text = Value::String(self.notes.hand());
+        // Before the reply, so its turn can't act first; and it holds even if
+        // no `UserPromptSubmit` tells of that turn.
+        open.woken.set(true);
         if hook.reply.send(Ok(RunHookResult::new(Some(text)))).is_err() {
             self.notes.requeue();
         }

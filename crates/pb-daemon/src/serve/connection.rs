@@ -20,7 +20,7 @@ use super::conductor;
 use super::opening;
 use super::registry::{ConnectionId, Inbox, Subscriber};
 use super::tokens::{Caller, unknown_run};
-use crate::hooks::RunToken;
+use crate::hooks::{NoteWoken, RunToken};
 use crate::recording::{Followed, Following, RecordingError, Recordings};
 
 /// What one connection keeps between lines.
@@ -32,6 +32,8 @@ struct Session {
     token: Option<RunToken>,
     /// The patch whose Conductor this connection is, when the token was one's.
     conductor: Option<PatchId>,
+    /// Whether a note woke that Conductor.
+    woken: NoteWoken,
     subscriptions: Subscriptions,
 }
 
@@ -210,6 +212,7 @@ pub(super) async fn serve(
         client: None,
         token: None,
         conductor: None,
+        woken: NoteWoken::default(),
         subscriptions: Subscriptions::default(),
     };
     // Lines that came in while a call was waiting.
@@ -342,7 +345,7 @@ async fn call(
 ) -> Result<Response, RpcError> {
     let Request { id, method } = request;
     if let Some(own) = session.conductor {
-        conductor::permit(&method, own)?;
+        conductor::permit(&method, own, session.woken.get())?;
     }
     match method {
         Method::Initialize(params) => {
@@ -355,7 +358,10 @@ async fn call(
                     .map_err(|_| internal())?;
                 match receive.await.map_err(|_| internal())? {
                     Some(Caller::Run) => {}
-                    Some(Caller::Conductor(patch)) => session.conductor = Some(patch),
+                    Some(Caller::Conductor(patch, woken)) => {
+                        session.conductor = Some(patch);
+                        session.woken = woken;
+                    }
                     None => return Err(unknown_run()),
                 }
                 session.token = Some(token);

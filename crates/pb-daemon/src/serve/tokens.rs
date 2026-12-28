@@ -10,15 +10,15 @@ use pb_proto::{ErrorData, RpcError, RunHookParams, RunHookResult, code};
 use tokio::sync::{mpsc, oneshot};
 
 use super::registry::Inbox;
-use crate::hooks::{HookCall, RunToken, RunTokens};
+use crate::hooks::{HookCall, NoteWoken, RunToken, RunTokens};
 
 /// Whose token a connection said hello with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) enum Caller {
     /// A run's terminal: a worker.
     Run,
     /// The Conductor of this patch.
-    Conductor(PatchId),
+    Conductor(PatchId, NoteWoken),
 }
 
 /// The carry thread of each token's terminal's run; none once the terminal ended.
@@ -26,18 +26,18 @@ pub(super) enum Caller {
 pub(super) struct Tokens {
     issued: HashMap<RunToken, Option<Sender<HookCall>>>,
     /// The patch of each Conductor's token.
-    conductors: HashMap<RunToken, PatchId>,
+    conductors: HashMap<RunToken, (PatchId, NoteWoken)>,
 }
 
 impl Tokens {
     pub(super) fn issue(
         &mut self,
         token: RunToken,
-        conductor: Option<PatchId>,
+        conductor: Option<(PatchId, NoteWoken)>,
         calls: Sender<HookCall>,
     ) {
-        if let Some(patch) = conductor {
-            self.conductors.insert(token.clone(), patch);
+        if let Some(conductor) = conductor {
+            self.conductors.insert(token.clone(), conductor);
         }
         self.issued.insert(token, Some(calls));
     }
@@ -51,8 +51,8 @@ impl Tokens {
     /// Who holds `token`, a live terminal's or an ended one's; none if the
     /// daemon never issued it.
     pub(super) fn caller(&self, token: &RunToken) -> Option<Caller> {
-        if let Some(patch) = self.conductors.get(token) {
-            return Some(Caller::Conductor(*patch));
+        if let Some((patch, woken)) = self.conductors.get(token) {
+            return Some(Caller::Conductor(*patch, woken.clone()));
         }
         self.issued.contains_key(token).then_some(Caller::Run)
     }
@@ -96,7 +96,7 @@ pub(super) fn unknown_run() -> RpcError {
 pub(super) struct InboxTokens(pub(super) mpsc::UnboundedSender<Inbox>);
 
 impl InboxTokens {
-    fn send(&self, conductor: Option<PatchId>, calls: Sender<HookCall>) -> RunToken {
+    fn send(&self, conductor: Option<(PatchId, NoteWoken)>, calls: Sender<HookCall>) -> RunToken {
         let token = RunToken::random();
         let _ = self
             .0
@@ -110,8 +110,13 @@ impl RunTokens for InboxTokens {
         self.send(None, calls)
     }
 
-    fn issue_conductor(&self, patch: PatchId, calls: Sender<HookCall>) -> RunToken {
-        self.send(Some(patch), calls)
+    fn issue_conductor(
+        &self,
+        patch: PatchId,
+        woken: NoteWoken,
+        calls: Sender<HookCall>,
+    ) -> RunToken {
+        self.send(Some((patch, woken)), calls)
     }
 
     fn retire(&self, token: &RunToken) {

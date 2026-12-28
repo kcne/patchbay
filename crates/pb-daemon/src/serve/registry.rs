@@ -36,7 +36,7 @@ use super::tokens::Caller;
 use super::tokens::Tokens;
 use super::{diff, opening, rows, terminals};
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
-use crate::hooks::{HookCall, RunToken};
+use crate::hooks::{HookCall, NoteWoken, RunToken};
 use crate::log::{LogError, PatchLog};
 use crate::start_checks::{OpenPatch, Taken};
 use crate::stop::{self, Ending};
@@ -123,7 +123,11 @@ pub(super) enum Inbox {
     /// A client names a patch.
     Rename(PatchRename, By, Reply),
     /// A headless run's terminal started: its hooks go to `1`.
-    IssueToken(RunToken, Option<PatchId>, std::sync::mpsc::Sender<HookCall>),
+    IssueToken(
+        RunToken,
+        Option<(PatchId, NoteWoken)>,
+        std::sync::mpsc::Sender<HookCall>,
+    ),
     /// A terminal ended: its token stays known, its hooks are allowed.
     RetireToken(RunToken),
     /// A connection says it is a worker with this token: whether it is one of ours.

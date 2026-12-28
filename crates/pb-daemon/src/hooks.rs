@@ -5,6 +5,8 @@
 
 use pb_core::PatchId;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
 use pb_proto::{RpcError, RunHookParams, RunHookResult};
@@ -30,6 +32,22 @@ impl RunToken {
     }
 }
 
+/// Whether a milestone note woke a Conductor and the person hasn't typed
+/// since: it may read then, but not act (D53). The Conductor's carry thread
+/// writes it, and its connections read it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NoteWoken(Arc<AtomicBool>);
+
+impl NoteWoken {
+    pub(crate) fn set(&self, woken: bool) {
+        self.0.store(woken, Ordering::SeqCst);
+    }
+
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
 /// A hook the harness ran, waiting for the carry thread's answer.
 #[derive(Debug)]
 pub(crate) struct HookCall {
@@ -42,9 +60,14 @@ pub(crate) trait RunTokens: Send {
     /// A token for a terminal: its hooks arrive on `calls`.
     fn issue(&self, calls: Sender<HookCall>) -> RunToken;
     /// A token for `patch`'s Conductor, which also lets its connection act on
-    /// that patch (D53).
-    fn issue_conductor(&self, patch: PatchId, calls: Sender<HookCall>) -> RunToken {
-        let _ = patch;
+    /// that patch (D53) while `woken` doesn't say a note woke it.
+    fn issue_conductor(
+        &self,
+        patch: PatchId,
+        woken: NoteWoken,
+        calls: Sender<HookCall>,
+    ) -> RunToken {
+        let _ = (patch, woken);
         self.issue(calls)
     }
     /// The terminal ended: its token stays known, and its hooks are allowed.

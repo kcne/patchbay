@@ -19,8 +19,8 @@ use pb_core::{
     StepMode, TerminalId, TerminalKind, Via,
 };
 use pb_harness::claude_code::{
-    ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings, opening_message,
-    transcript_interrupts, transcript_refusal, transcript_turns, transcript_usage,
+    ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings, is_notification,
+    opening_message, transcript_interrupts, transcript_refusal, transcript_turns, transcript_usage,
 };
 use pb_proto::{RunHookParams, RunHookResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
@@ -32,7 +32,7 @@ use self::talk::{Drawn, Heard, Moment, Talk};
 use super::{START_SIZE, Tail, claude_version, has_transcript, signal_number, transcript_path};
 use crate::carry::agent::{patchbay_binary, run_jobs};
 use crate::carry::{Clock, Ledger, Opening, Queue};
-use crate::hooks::{HookCall, Hooks, RunToken};
+use crate::hooks::{HookCall, Hooks, NoteWoken, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::recording::{Recording, Recordings};
 use crate::skills::{skill_folder, write_run_plugin};
@@ -59,6 +59,9 @@ const QUICK_END: Duration = Duration::from_secs(10);
 /// How long the Conductor gets to take a message: one that resumes a long
 /// session is slow to start.
 const TAKEN_WITHIN: Duration = Duration::from_secs(30);
+
+/// What every milestone note begins with.
+const NOTE: &str = "[patchbay]";
 
 /// What a run's environment says, which the Conductor's never does.
 const RUN_VARIABLES: [&str; 4] = [
@@ -117,6 +120,8 @@ struct Open {
     under_way: Option<UnderWay>,
     /// The turn it is in, a run's or not.
     talk: Talk,
+    /// Whether a note woke it and the person hasn't typed since.
+    woken: NoteWoken,
     /// How long it gets to take a message.
     taken_within: Duration,
     /// When its terminal last drew.
@@ -571,7 +576,15 @@ impl<'a> Conductor<'a> {
         env.extend(spec.env.iter().cloned());
         let version = claude_version(&spec.program, &env).unwrap_or_else(|| "unknown".to_string());
         let (sender, events) = channel();
-        let token = self.issue_token(sender.clone());
+        // A workflow's `[conductor]` prompt or skill may say what to do on a
+        // milestone, so its connections are never held by a note (D53).
+        let woken = NoteWoken::default();
+        let held = if opening.prompt.is_some() || opening.skill.is_some() {
+            NoteWoken::default()
+        } else {
+            woken.clone()
+        };
+        let token = self.issue_token(held, sender.clone());
         env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
         // Says the token is a Conductor's, and of which patch (D53).
         env.push((
@@ -628,6 +641,7 @@ impl<'a> Conductor<'a> {
             cwd: spec.cwd.clone(),
             under_way: launched.then_some(UnderWay::Launched),
             talk: Talk::launched(!message.is_empty()),
+            woken,
             taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", TAKEN_WITHIN),
             drawn: drawn.clone(),
             escapes: self.tools.escapes.clone(),
@@ -705,7 +719,7 @@ impl<'a> Conductor<'a> {
 
     /// A token whose hooks arrive on `events`, waking the actor. The thread
     /// ends when the token is retired.
-    fn issue_token(&self, events: Sender<Event>) -> RunToken {
+    fn issue_token(&self, woken: NoteWoken, events: Sender<Event>) -> RunToken {
         let (calls, hooks) = channel::<HookCall>();
         let wake = Arc::clone(&self.tools.wake);
         thread::spawn(move || {
@@ -719,7 +733,7 @@ impl<'a> Conductor<'a> {
         self.tools
             .hooks
             .tokens
-            .issue_conductor(self.tools.patch, calls)
+            .issue_conductor(self.tools.patch, woken, calls)
     }
 
     /// Records the terminal's output until its program ends.
@@ -928,6 +942,13 @@ fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
             }
         }
         "user-prompt-submit" | "stop" => {
+            if let Some(prompt) = payload["prompt"].as_str() {
+                if !is_notification(prompt) {
+                    open.woken.set(false);
+                } else if prompt.contains(NOTE) {
+                    open.woken.set(true);
+                }
+            }
             open.heard = true;
             open.read_transcript();
         }
