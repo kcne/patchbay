@@ -14115,12 +14115,12 @@ impl Fixture {
         self
     }
 
-    /// A fake `gh` that answers `pr view` from `pr.json`, and records each
-    /// call's arguments in `calls/gh`.
+    /// A fake `gh` that answers `pr view` from `pr.json` for the branch it is
+    /// asked for, and records each call's arguments in `calls/gh`.
     fn fake_gh(&self) -> PathBuf {
         let gh = self.root.join("gh");
         let text = format!(
-            "#!/bin/sh\necho \"$*\" >> {root}/calls/gh\nif [ -e {root}/pr.json ]; then cat {root}/pr.json; exit 0; fi\necho 'no pull requests found for branch' >&2\nexit 1\n",
+            "#!/bin/sh\necho \"$*\" >> {root}/calls/gh\nif [ -e {root}/pr.json ]; then sed \"s|BRANCH|$3|\" {root}/pr.json; exit 0; fi\necho 'no pull requests found for branch' >&2\nexit 1\n",
             root = self.root.display()
         );
         or_panic(program::write(&gh, text), "fake gh");
@@ -14133,6 +14133,7 @@ impl Fixture {
             "url": "https://example.com/pull/7",
             "state": state,
             "isDraft": draft,
+            "headRefName": "BRANCH",
         });
         // Renamed into place, so the fake never reads half a file.
         let new = self.root.join("pr.new");
@@ -14319,7 +14320,6 @@ fn base_with_a_run_is_refused() {
 const LOOKS: Duration = Duration::from_secs(1);
 
 #[test]
-#[ignore = "qa: the last pull request stays on the row after origin is removed"]
 fn qa_without_origin_any_more_the_pull_request_is_absent_too() {
     let fixture = Fixture::new().with_bare_origin();
     let gh = fixture.fake_gh();
@@ -14338,7 +14338,6 @@ fn qa_without_origin_any_more_the_pull_request_is_absent_too() {
 /// `gh pr view 432` reads the argument as a number first, so it answers with
 /// pull request #432, whoever's it is.
 #[test]
-#[ignore = "qa: a branch named like a number shows another branch's pull request"]
 fn qa_a_branch_named_like_a_number_is_not_shown_another_pull_request() {
     let fixture = Fixture::new().with_bare_origin();
     let gh = fixture.root.join("gh");
@@ -14370,7 +14369,6 @@ fn qa_a_branch_named_like_a_number_is_not_shown_another_pull_request() {
 /// Closed patches stay listed until they are forgotten, so what each look
 /// costs grows with them.
 #[test]
-#[ignore = "qa: every look runs git for each closed patch, whose branch is never looked up"]
 fn qa_a_closed_patch_costs_no_git_process_at_each_look() {
     let fixture = Fixture::new().with_bare_origin();
     let gh = fixture.fake_gh();
@@ -14620,4 +14618,134 @@ fn qa_a_final_diff_with_no_workdir_or_no_patch_is_refused() {
 
     assert_eq!(gone, Err(code::INVALID_PARAMS));
     assert_eq!(unknown, Err(code::INVALID_PARAMS));
+}
+
+#[test]
+fn another_origin_keeps_nothing_of_the_old_ones_pull_request() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, PUSH, "one");
+    client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+    // From here `gh` fails, so it never says that the new repo has none.
+    or_panic(program::write(&gh, "#!/bin/sh\nexit 1\n"), "failing gh");
+
+    let url = "https://example.com/me/other.git";
+    git(&fixture.repo, &["remote", "set-url", "origin", url]);
+
+    let summary = client.summary_where(&patch, "the new URL", |s| {
+        s.remote_url.as_deref() == Some(url)
+    });
+    assert_eq!(summary.pr, None);
+}
+
+#[test]
+fn hanging_lookups_do_not_add_up_before_a_new_patchs_url() {
+    let fixture = Fixture::new().with_bare_origin();
+    let answering = fixture.fake_gh();
+    let daemon = fixture.serve_looking_up(&answering);
+    let mut client = fixture.connect();
+    for name in ["one", "two", "three", "four"] {
+        let patch = client.start_shell(&fixture, PUSH, name);
+        client.ask_of(&patch);
+    }
+    drop(daemon);
+    let hanging = fixture.root.join("hanging-gh");
+    let calls = fixture.root.join("calls").join("hanging");
+    let text = format!(
+        "#!/bin/sh\necho \"$3\" >> {}\nexec sleep 60\n",
+        calls.display()
+    );
+    or_panic(program::write(&hanging, text), "hanging gh");
+    let _daemon = fixture.serve_with(&[
+        ("PATCHBAY_GH", &hanging),
+        ("PATCHBAY_GH_LIMIT_MS", Path::new("1500")),
+        ("PATCHBAY_REMOTE_CHECK_MS", Path::new("100")),
+        ("PATCHBAY_PR_CHECK_MS", Path::new("100")),
+    ]);
+    let mut client = fixture.connect();
+    let asked = || -> Vec<String> {
+        let text = fs::read_to_string(&calls).unwrap_or_default();
+        text.lines().map(str::to_owned).collect()
+    };
+    eventually("the first lookup hangs", || {
+        (!asked().is_empty()).then_some(())
+    });
+
+    let late = client.start_shell(&fixture, "exit 1", "late");
+    client.summary_where(&late, "the remote URL", |s| s.remote_url.is_some());
+
+    let before_the_url = asked();
+    assert!(before_the_url.len() <= 2, "{before_the_url:?}");
+    // Though the first is due again at once, each of the others gets its turn.
+    let mut turns = eventually("four lookups", || {
+        let asked = asked();
+        (asked.len() >= 4).then_some(asked)
+    });
+    turns.truncate(4);
+    turns.sort();
+    assert_eq!(turns, ["pb/four", "pb/one", "pb/three", "pb/two"]);
+}
+
+#[test]
+fn a_gh_installed_after_the_daemon_started_is_found() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    // A login shell whose PATH gains the fake's folder once `late-path` is there.
+    let shell = fixture.root.join("shell");
+    let root = fixture.root.display();
+    let text = format!(
+        "#!/bin/sh\nif [ -e {root}/late-path ]; then PATH={root}/late:$PATH; export PATH; fi\nexec /bin/sh -c \"$4\"\n"
+    );
+    or_panic(program::write(&shell, text), "shell");
+    let _daemon = fixture.serve_with(&[
+        ("SHELL", &shell),
+        ("PATCHBAY_GH", Path::new("patchbay-test-gh")),
+        ("PATCHBAY_REMOTE_CHECK_MS", Path::new("100")),
+        ("PATCHBAY_PR_CHECK_MS", Path::new("100")),
+    ]);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, PUSH, "one");
+    eventually("gh isn't found", || {
+        fs::read_to_string(fixture.root.join("serve.err"))
+            .unwrap_or_default()
+            .contains("couldn't run gh")
+            .then_some(())
+    });
+
+    let late = fixture.root.join("late");
+    or_panic(fs::create_dir_all(&late), "late");
+    or_panic(fs::rename(&gh, late.join("patchbay-test-gh")), "install gh");
+    or_panic(fs::write(fixture.root.join("late-path"), ""), "late-path");
+
+    client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+}
+
+#[test]
+fn a_gh_that_keeps_failing_is_logged_once() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.root.join("gh");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >> {}/calls/gh\necho 'not logged in' >&2\nexit 4\n",
+        fixture.root.display()
+    );
+    or_panic(program::write(&gh, text), "fake gh");
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let first = client.start_shell(&fixture, PUSH, "one");
+    let second = client.start_shell(&fixture, PUSH, "two");
+
+    eventually("gh failed for both, and again", || {
+        let calls = fixture.gh_calls();
+        let times = |branch: &str| calls.matches(branch).count();
+        (times("pb/one") > 2 && times("pb/two") > 2).then_some(())
+    });
+
+    let log = fs::read_to_string(fixture.root.join("serve.err")).unwrap_or_default();
+    assert_eq!(log.matches("couldn't look up the pull request").count(), 1);
+    assert_eq!(client.listed(&first).pr, None);
+    assert_eq!(client.listed(&second).pr, None);
 }
