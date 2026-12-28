@@ -23,6 +23,16 @@ fn or_panic<T, E: Display>(result: Result<T, E>, what: &str) -> T {
 /// Runs the hook as Claude Code does before a Bash call in `cwd`, in a session
 /// carrying only the `mark` given.
 fn hook(mark: Option<(&str, &str)>, cwd: &Path, command: &str) -> Output {
+    let input = json!({
+        "tool_name": "Bash",
+        "cwd": cwd,
+        "tool_input": { "command": command },
+    });
+    hook_reading(mark, &input.to_string())
+}
+
+/// Runs the hook on `input` as it stands.
+fn hook_reading(mark: Option<(&str, &str)>, input: &str) -> Output {
     let mut hook = Command::new(workspace::root().join(".claude/hooks/merge-guard.py"));
     hook.env_remove("PATCHBAY_HANDOFF")
         .env_remove(ship::stage_env(Stage::Build).0)
@@ -33,14 +43,9 @@ fn hook(mark: Option<(&str, &str)>, cwd: &Path, command: &str) -> Output {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = or_panic(hook.spawn(), "the hook runs");
-    let input = json!({
-        "tool_name": "Bash",
-        "cwd": cwd,
-        "tool_input": { "command": command },
-    });
     if let Some(mut stdin) = child.stdin.take() {
         // A session with no mark exits without reading its input.
-        let _ = stdin.write_all(input.to_string().as_bytes());
+        let _ = stdin.write_all(input.as_bytes());
     }
     or_panic(child.wait_with_output(), "the hook finishes")
 }
@@ -206,6 +211,80 @@ fn a_step_run_may_push_its_own_branch() {
             "grep -rn 'gh pr merge' .claude",
         ],
     );
+}
+
+#[test]
+fn a_step_run_is_refused_a_substitution_in_double_quotes() {
+    let dir = repo("pb/1-topic");
+
+    assert_refused(
+        STEP,
+        dir.path(),
+        &[
+            r#"echo "$(gh pr merge 1)""#,
+            r#"echo "`gh pr merge 1`""#,
+            r#"out="merged: $(git push origin main 2>&1)""#,
+            r#"echo "$(echo "$(gh pr merge 1)")""#,
+            r#"echo "$(echo ")"; gh pr merge 1)""#,
+            r##"echo "$(echo "# one"; gh pr merge 1)""##,
+            r##"echo "$(echo "# one")" && gh pr merge 1"##,
+            "echo \"$(\n# don't\ngh pr merge 1\n)\"",
+        ],
+    );
+}
+
+#[test]
+fn a_step_run_may_quote_a_merge_that_does_not_run() {
+    let dir = repo("pb/1-topic");
+
+    assert_allowed(
+        Some(STEP),
+        dir.path(),
+        &[
+            "echo '$(gh pr merge 1)'",
+            "echo '`gh pr merge 1`'",
+            r#"echo "\$(gh pr merge 1) \`gh pr merge 1\`""#,
+            r#"echo "it's $(date), '(gh pr merge 1)'""#,
+            "gh pr create --title t --body \"$(cat <<EOF\nDon't `gh pr merge 1`.\n$(gh pr merge 1)\nEOF\n)\"",
+        ],
+    );
+}
+
+#[test]
+fn a_failing_guard_refuses_what_mentions_a_merge_or_a_push() {
+    // A command that is not a string stands for any bug in the guard.
+    let bug = |command: &str| json!({ "tool_input": { "command": [command] } }).to_string();
+
+    for input in [
+        "not json: gh pr merge 1".to_owned(),
+        r#"{"tool_input": {"command": "git push"#.to_owned(),
+        bug("gh pr merge 1"),
+        bug("git push origin main"),
+    ] {
+        let output = hook_reading(Some(STEP), &input);
+        let reason = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{input}: {reason}");
+        assert!(reason.contains("guard failed"), "{input}: {reason}");
+    }
+}
+
+#[test]
+fn a_failing_guard_blocks_nothing_else() {
+    let input = json!({
+        "cwd": "/work/479-no-unattended-merge",
+        "tool_input": { "command": ["ls"] },
+    })
+    .to_string();
+    let inputs = [
+        (Some(STEP), "not json: ls"),
+        (Some(STEP), &input),
+        (None, "gh pr merge 1"),
+    ];
+
+    for (mark, input) in inputs {
+        let output = hook_reading(mark, input);
+        assert_ne!(output.status.code(), Some(2), "{input}");
+    }
 }
 
 #[test]
