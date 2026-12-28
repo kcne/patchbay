@@ -13930,3 +13930,37 @@ fn notes_a_conductor_exited_on_reach_the_next_one() {
     fixture.notes_with("(Check) started");
     assert_eq!(fixture.conductor_launches(), 2);
 }
+
+/// The other side of telling a finished phase once: a run continued after it
+/// that finishes the phase again is news.
+#[test]
+fn qa_a_phase_finished_again_by_a_continue_is_told_again() {
+    let (fixture, _daemon, mut client) = with_notes();
+    let succeed = WRITE_HANDOFF.replace("\"fail\"", "\"success\"");
+    fixture.fake(&format!(
+        "{}\n{succeed}\nsession_ends 'Done.'",
+        Fixture::init_line()
+    ));
+    let workflow = format!("{AGENT}\n[conductor]\nmilestones = [\"phase-ended\"]\n");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    let before = fixture.notes().len();
+
+    or_panic(
+        client.continue_with(&patch, "and the docs"),
+        "patch.continue",
+    );
+
+    eventually("the phase is told finished again", || {
+        fixture
+            .notes()
+            .iter()
+            .skip(before)
+            .any(|note| note.contains("phase 1 finished"))
+            .then_some(())
+    });
+}
