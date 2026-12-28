@@ -14402,7 +14402,14 @@ fn a_reopened_conductor_cannot_act_until_the_person_types() {
     let mut client = fixture.connect();
     let ask = client.ask_of(&patch).id;
     let mut conductor = fixture.as_conductor(&patch);
-    assert!(held(&mut conductor, ask).is_some());
+    // No note woke it, so the refusal can't say one did.
+    let refused = held(&mut conductor, ask).map(|error| error.message);
+    assert!(
+        refused
+            .as_ref()
+            .is_some_and(|why| why.contains("restart") && !why.contains("woke you")),
+        "{refused:?}"
+    );
 
     type_into_conductor(&fixture, &mut client, &patch, "rerun it");
 
@@ -14570,7 +14577,6 @@ fn qa_what_the_person_types_during_a_woken_turn_lifts_the_hold() {
 /// Another session's agent wrote it with `SendMessage`: 2.1.358 submits it as a
 /// prompt, in this wrapping, and nobody typed.
 #[test]
-#[ignore = "qa: a message from another Claude session lifts the hold"]
 fn qa_a_message_from_another_session_doesnt_lift_the_hold() {
     let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
     let ask = client.ask_of(&patch).id;
@@ -14651,7 +14657,6 @@ fn qa_a_prompt_scheduled_in_a_session_it_resumed_into_doesnt_lift_the_hold() {
 /// The notice a Conductor asked for with `SendMessage`'s `notify_when_idle`:
 /// 2.1.358 submits it as a prompt too, though it is no `<task-notification>`.
 #[test]
-#[ignore = "qa: another session's idle notice lifts the hold"]
 fn qa_another_sessions_idle_notice_doesnt_lift_the_hold() {
     let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
     let ask = client.ask_of(&patch).id;
@@ -14668,4 +14673,27 @@ fn qa_another_sessions_idle_notice_doesnt_lift_the_hold() {
     );
 
     assert!(held(&mut conductor, ask).is_some());
+}
+
+/// What else Claude Code submits by itself, in 2.1.358's words: how a message
+/// to another session went, and its going on after a usage limit.
+#[test]
+fn a_prompt_claude_code_submits_itself_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    for prompt in [
+        "[Cross-session delivery notice] Your message to \"other\" was refused.",
+        "Your claude.ai usage limit has reset. Continue the task you were working on when \
+         the limit was reached; do not repeat work that is already complete.",
+    ] {
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": prompt}),
+        );
+
+        assert!(held(&mut conductor, ask).is_some(), "{prompt}");
+    }
 }
