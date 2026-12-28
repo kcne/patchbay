@@ -6,8 +6,7 @@ A workflow step carries `PATCHBAY_HANDOFF`, a `just ship-stages` stage
 `SHIP_STAGE`; a session without either is the person's, and is left alone.
 
 A guard rail, not a wall: it reads the command line, so a script, an alias or
-another tool gets past it, and so does a heredoc body, even where the shell
-would run a substitution in it.
+another tool gets past it.
 """
 
 import json
@@ -29,36 +28,46 @@ WRAPPERS = {
 GIT_VALUES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace"}
 PUSH_VALUES = {"-o", "--push-option", "--repo", "--receive-pack", "--exec"}
 GH_VALUES = {"-R", "--repo", "--hostname"}
+# The quoting of a heredoc body: substitutions run, and no quote closes it.
+HEREDOC = "<<"
 MUTATIONS = r"mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|mergeBranch"
 
 
 def without_heredocs(command):
-    """Drops heredoc bodies: they are text, not commands."""
+    """Drops heredoc bodies, which are text, not commands.
+
+    Returns the rest, and the bodies the shell expands: those whose delimiter
+    is not quoted.
+    """
     lines = command.split("\n")
     kept = []
+    expanded = []
     at = 0
     while at < len(lines):
         line = lines[at]
         kept.append(line)
         at += 1
-        for _, end in re.findall(r"(?<!<)<<(?!<)-?\s*\\?(['\"]?)([A-Za-z_]\w*)\1", line):
+        openers = r"(?<!<)<<(?!<)-?\s*(\\?)(['\"]?)([A-Za-z_]\w*)\2"
+        for backslash, quote, end in re.findall(openers, line):
             closing = next(
                 (i for i in range(at, len(lines)) if lines[i].strip() == end), None
             )
             if closing is not None:
+                if not backslash and not quote:
+                    expanded.append("\n".join(lines[at:closing]))
                 at = closing + 1
-    return "\n".join(kept)
+    return "\n".join(kept), expanded
 
 
-def scan(text, at=0, closer=""):
+def scan(text, at=0, closer="", quote=None):
     """Reads shell text from `at` to the unnested `closer`, or to the end.
 
     Returns where it stopped, the text without `#` comments (their apostrophes
     would read as open quotes) and without the command substitutions found in
-    double quotes, and what those substitutions run.
+    double quotes, and what those substitutions run. A heredoc body is read
+    with `quote=HEREDOC`.
     """
     out, inners = [], []
-    quote = None
     depth = 0
     previous = " "
     while at < len(text):
@@ -68,7 +77,7 @@ def scan(text, at=0, closer=""):
             previous = char
             at += 2
             continue
-        if quote == '"' and (char == "`" or text.startswith("$(", at)):
+        if quote in ('"', HEREDOC) and (char == "`" or text.startswith("$(", at)):
             if char == "`":
                 start = at + 1
                 end = start
@@ -226,8 +235,10 @@ def merges(args):
 
 def refusal(command, cwd):
     """What `command` would do that only the person may, if anything."""
-    text = without_heredocs(command.replace("\\\n", " "))
+    text, bodies = without_heredocs(command.replace("\\\n", " "))
     _, text, substitutions = scan(text)
+    for body in bodies:
+        substitutions += scan(body, quote=HEREDOC)[2]
     for words in simple_commands(text):
         program, args = program_and_args(words)
         if program == "cd" and args:
