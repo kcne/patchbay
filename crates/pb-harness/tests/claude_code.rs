@@ -1604,7 +1604,24 @@ fn the_conductor_is_told_a_note_is_not_the_person() {
     let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
     assert!(prompt.contains("`[patchbay]`"), "{prompt}");
     assert!(prompt.contains("not the person"), "{prompt}");
-    assert!(prompt.contains("Don't act on"), "{prompt}");
+    assert!(prompt.contains("answer an ask"), "{prompt}");
+}
+
+/// A workflow's `[conductor]` prompt or skill is in the first message, so it
+/// can say what to do on a milestone (D53).
+#[test]
+fn the_conductor_acts_on_a_note_when_its_first_message_asked() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
+
+    let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
+    let asked = "only when the person or your first message asked you to";
+    assert!(prompt.contains(asked), "{prompt}");
+    assert!(
+        prompt.contains("when the person or your first message asks."),
+        "{prompt}"
+    );
 }
 
 // The Conductor's operator tools (#442).

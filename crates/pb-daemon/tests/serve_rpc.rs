@@ -13267,16 +13267,33 @@ fn until(file: &Path) -> String {
     format!("while [ ! -f {} ]; do sleep 0.05; done", file.display())
 }
 
-/// Reads bracketed pastes off the terminal: each is saved as `note-<n>` in the
-/// folder of its argument, and `n` is printed.
-const PASTES: &str = r#"$| = 1; my $buf = ""; my $k = 0;
+/// An input box on the terminal: keys and bracketed pastes go into it, each
+/// paste is saved as `note-<n>` in the folder of its first argument, and Enter
+/// sends what is in it, printing the prompt to submit: one that starts
+/// `[patchbay] ` when it holds a note. A `/` command submits nothing, as one that opens a picker. The
+/// second argument names what is lost the first time, the `paste` or the
+/// `enter`, noted in `lost`.
+const PASTES: &str = r#"$| = 1; my $buf = ""; my $box = ""; my $k = 0; my $lose = $ARGV[1] // "";
+sub lost { open my $f, ">", "$ARGV[0]/lost" or die; close $f; $lose = ""; }
 while (sysread(STDIN, my $chunk, 4096)) {
   $buf .= $chunk;
-  while ($buf =~ s/^.*?\e\[200~(.*?)\e\[201~//s) {
-    my $text = $1; $k++;
-    open my $f, ">", "$ARGV[0]/note.tmp" or die; print $f $text; close $f;
-    rename "$ARGV[0]/note.tmp", "$ARGV[0]/note-$k" or die;
-    print "$k\n";
+  while (length $buf) {
+    if ($buf =~ s/^\e\[200~(.*?)\e\[201~//s) {
+      my $text = $1;
+      if ($lose eq "paste") { lost(); next; }
+      $box .= $text; $k++;
+      open my $f, ">", "$ARGV[0]/note.tmp" or die; print $f $text; close $f;
+      rename "$ARGV[0]/note.tmp", "$ARGV[0]/note-$k" or die;
+    } elsif ($buf =~ /^\e\[200~/) {
+      last;
+    } elsif ($buf =~ s/^\e\[[?<>=]?[0-9;]*\$?[a-zA-Z]// or $buf =~ s/^\e\].*?(?:\a|\e\\)//s or $buf =~ s/^\e(?!\[)//) {
+    } elsif ($buf =~ s/^\r//) {
+      if ($lose eq "enter") { lost(); next; }
+      print index($box, "[patchbay] ") >= 0 ? "[patchbay] note\n" : "person\n" if $box ne "" && $box !~ m{^/};
+      $box = "";
+    } else {
+      $buf =~ s/^(.)//s; $box .= $1;
+    }
   }
 }"#;
 
@@ -13284,6 +13301,12 @@ impl Fixture {
     /// A Conductor that takes what is pasted into it as turns, each saved for
     /// [`Fixture::notes`]. Its launch's turn lasts as long as `held` runs.
     fn note_taking(&self, held: &str) {
+        self.note_losing(held, "");
+    }
+
+    /// A [`Fixture::note_taking`] Conductor whose input box loses `lost` once,
+    /// as [`PASTES`] names it.
+    fn note_losing(&self, held: &str, lost: &str) {
         let pastes = self.root.join("pastes.pl");
         or_panic(fs::write(&pastes, PASTES), "the paste reader");
         self.conductor(&format!(
@@ -13291,7 +13314,9 @@ impl Fixture {
              message=; seen=\n\
              for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
              if [ \"$message\" ]; then submits launch; {held}; stops ok; else begins; fi\n\
-             perl {pastes} {calls} | while read -r k; do submits note; stops ok; done",
+             perl {pastes} {calls} {lost} | while read -r what; do\n\
+             submits \"$what\"; stops ok; : > {calls}/answered\n\
+             done",
             pastes = pastes.display(),
             calls = self.root.join("calls").display(),
         ));
@@ -13535,36 +13560,141 @@ fn notes_wait_while_the_conductor_is_mid_turn_then_arrive_together() {
     assert!(notes[0].contains("(Check) finished"), "{notes:?}");
 }
 
+/// A patch on a [`Fixture::note_losing`] Conductor, whose one step lasts until
+/// `release` is written, and the Conductor's terminal.
+struct Held {
+    fixture: Fixture,
+    _daemon: Daemon,
+    client: Client,
+    patch: String,
+    terminal: TerminalId,
+    release: PathBuf,
+}
+
+impl Held {
+    fn start(lost: &str, env: &[(&str, &Path)]) -> Self {
+        let fixture = Fixture::new();
+        fixture.note_losing("true", lost);
+        let daemon = fixture.serve_with(env);
+        let mut client = fixture.connect();
+        let release = fixture.root.join("release");
+        let patch = or_panic(
+            client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
+            "patch.start",
+        );
+        let terminal = eventually("the Conductor's terminal", || {
+            conductor_terminals(&fixture, &patch).pop()
+        });
+        Self {
+            terminal: self::terminal(&terminal),
+            fixture,
+            _daemon: daemon,
+            client,
+            patch,
+            release,
+        }
+    }
+
+    /// Waits for the turn of the first note, so what is typed after isn't
+    /// part of it.
+    fn first_note_answered(&self) {
+        let answered = self.fixture.root.join("calls").join("answered");
+        eventually("the first note's turn", || answered.exists().then_some(()));
+    }
+
+    fn types(&mut self, bytes: &str) {
+        or_panic(self.client.input(self.terminal, bytes), "terminal.input");
+    }
+
+    fn finish_the_step(&self) {
+        or_panic(fs::write(&self.release, ""), "release");
+        eventually("the run is done", || {
+            (runs_done(&self.fixture, &self.patch) == 1).then_some(())
+        });
+    }
+}
+
+/// A picker is opened with a command that submits no prompt, so its Enter takes
+/// nothing: a note waits for the person's next prompt, however long (D53).
 #[test]
-fn notes_wait_while_the_person_is_typing() {
-    let fixture = Fixture::new();
-    fixture.note_taking("true");
-    let quiet = Path::new("3000");
-    let _daemon = fixture.serve_with(&[("PATCHBAY_TYPING_QUIET_MS", quiet)]);
-    let mut client = fixture.connect();
-    let release = fixture.root.join("release");
-    let patch = or_panic(
-        client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
-        "patch.start",
+fn notes_wait_for_the_prompt_after_what_the_person_typed() {
+    let mut held = Held::start("", &[]);
+    held.first_note_answered();
+
+    held.types("/model\r");
+    held.finish_the_step();
+
+    // Past the 5 s of quiet that used to be enough.
+    thread::sleep(Duration::from_secs(6));
+    let notes = held.fixture.notes().join("\n");
+    assert!(!notes.contains("finished"), "{notes}");
+    held.types("\x1b");
+    held.types("go on\r");
+    held.fixture.notes_with("finished: success");
+}
+
+#[test]
+fn a_terminals_own_replies_hold_no_notes() {
+    let mut held = Held::start("", &[]);
+    held.first_note_answered();
+
+    for reply in [
+        "\x1b[I",
+        "\x1b[O",
+        "\x1b[12;40R",
+        "\x1b[?62;22c",
+        "\x1b[?1u",
+        "\x1b[?2026;2$y",
+        "\x1b]11;rgb:0000/0000/0000\x1b\\",
+        "",
+    ] {
+        held.types(reply);
+    }
+    held.finish_the_step();
+
+    held.fixture.notes_with("finished: success");
+}
+
+/// The note's paste is lost, as while `claude` starts, and the person types
+/// before another Enter: it isn't given up, and goes after their next turn.
+#[test]
+fn a_held_note_goes_after_the_persons_next_turn() {
+    let within = Path::new("1500");
+    let mut held = Held::start("paste", &[("PATCHBAY_TAKEN_WITHIN_MS", within)]);
+    let lost = held.fixture.root.join("calls").join("lost");
+    eventually("the paste is lost", || lost.exists().then_some(()));
+
+    held.types("go");
+    // Past the time a note gets to be taken.
+    thread::sleep(Duration::from_millis(2500));
+    assert!(
+        held.fixture.notes().is_empty(),
+        "{:?}",
+        held.fixture.notes()
     );
-    fixture.notes_with("(Check) started");
-    let terminal = fixture
-        .log(&patch)
-        .iter()
-        .find(|event| event["type"] == "TerminalOpened" && event["kind"] == "conductor")
-        .and_then(|event| serde_json::from_value::<TerminalId>(event["terminal"].clone()).ok())
-        .expect("the Conductor's terminal");
+    held.types("\r");
 
-    or_panic(client.input(terminal, "x"), "terminal.input");
-    or_panic(fs::write(&release, ""), "release");
+    held.fixture.notes_with("(Check) started");
+    held.finish_the_step();
+}
 
-    eventually("the run is done", || {
-        (runs_done(&fixture, &patch) == 1).then_some(())
-    });
+/// The note's Enter is lost and the note sits in the box: the person's Enter
+/// sends it with their text, so it isn't typed again.
+#[test]
+fn a_note_sent_with_the_persons_prompt_is_not_typed_again() {
+    let within = Path::new("1500");
+    let mut held = Held::start("enter", &[("PATCHBAY_TAKEN_WITHIN_MS", within)]);
+    let lost = held.fixture.root.join("calls").join("lost");
+    eventually("the Enter is lost", || lost.exists().then_some(()));
+
+    held.types("go");
+    thread::sleep(Duration::from_millis(2500));
+    held.types("\r");
+
     settle();
-    let held = fixture.notes().join("\n");
-    assert!(!held.contains("finished"), "{held}");
-    fixture.notes_with("finished: success");
+    let notes = held.fixture.notes();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    held.finish_the_step();
 }
 
 #[test]
@@ -13887,7 +14017,7 @@ fn notes_a_conductor_exited_on_reach_the_next_one() {
            perl -e '$/ = \"\\e[201~\\r\"; my $note = <STDIN>; print $note' > {dropped}\n\
            exit 0\n\
          fi\n\
-         perl {pastes} {calls} | while read -r k; do submits note; stops ok; done",
+         perl {pastes} {calls} | while read -r what; do submits \"$what\"; stops ok; done",
         first = first.display(),
         dropped = dropped.display(),
         pastes = pastes.display(),
