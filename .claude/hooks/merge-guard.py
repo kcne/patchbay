@@ -6,7 +6,8 @@ A workflow step carries `PATCHBAY_HANDOFF`, a `just ship-stages` stage
 `SHIP_STAGE`; a session without either is the person's, and is left alone.
 
 A guard rail, not a wall: it reads the command line, so a script, an alias or
-another tool gets past it.
+another tool gets past it, and so does a heredoc body, even where the shell
+would run a substitution in it.
 """
 
 import json
@@ -49,36 +50,58 @@ def without_heredocs(command):
     return "\n".join(kept)
 
 
-def without_comments(command):
-    """Drops `#` comments, whose apostrophes would read as open quotes."""
-    out = []
+def scan(text, at=0, closer=""):
+    """Reads shell text from `at` to the unnested `closer`, or to the end.
+
+    Returns where it stopped, the text without `#` comments (their apostrophes
+    would read as open quotes) and without the command substitutions found in
+    double quotes, and what those substitutions run.
+    """
+    out, inners = [], []
     quote = None
-    comment = escaped = False
+    depth = 0
     previous = " "
-    for char in command:
-        if comment:
-            comment = char != "\n"
-            if comment:
-                continue
-        elif escaped:
-            escaped = False
-        elif char == "\\" and quote != "'":
-            escaped = True
-        elif quote:
+    while at < len(text):
+        char = text[at]
+        if char == "\\" and quote != "'":
+            out.append(text[at : at + 2])
+            previous = char
+            at += 2
+            continue
+        if quote == '"' and (char == "`" or text.startswith("$(", at)):
+            if char == "`":
+                start = at + 1
+                end = start
+                while end < len(text) and text[end] != "`":
+                    end += 2 if text[end] == "\\" else 1
+            else:
+                start = at + 2
+                end = scan(text, start, ")")[0]
+            inners.append(text[start:end])
+            at = end + 1
+            continue
+        if quote:
             quote = None if char == quote else quote
         elif char in "'\"":
             quote = char
         elif char == "#" and previous in " \t" + PUNCTUATION:
-            comment = True
+            newline = text.find("\n", at)
+            at = len(text) if newline < 0 else newline
             continue
+        elif char == "(":
+            depth += 1
+        elif char == ")":
+            if closer and not depth:
+                break
+            depth -= 1
         out.append(char)
         previous = char
-    return "".join(out)
+        at += 1
+    return at, "".join(out), inners
 
 
-def simple_commands(command):
+def simple_commands(text):
     """The words of each simple command in a shell line, redirects left out."""
-    text = without_comments(without_heredocs(command.replace("\\\n", " ")))
     lexer = shlex.shlex(text.replace("`", "\n"), posix=True, punctuation_chars=PUNCTUATION)
     lexer.whitespace = " \t\r"
     lexer.whitespace_split = True
@@ -203,7 +226,9 @@ def merges(args):
 
 def refusal(command, cwd):
     """What `command` would do that only the person may, if anything."""
-    for words in simple_commands(command):
+    text = without_heredocs(command.replace("\\\n", " "))
+    _, text, substitutions = scan(text)
+    for words in simple_commands(text):
         program, args = program_and_args(words)
         if program == "cd" and args:
             cwd = os.path.join(cwd, os.path.expanduser(args[0]))
@@ -219,22 +244,52 @@ def refusal(command, cwd):
                 inner = "" if flag is None else " ".join(args[flag + 1 : flag + 2])
             if found := refusal(inner, cwd) if inner else None:
                 return found
+    for inner in substitutions:
+        if found := refusal(inner, cwd):
+            return found
     return None
+
+
+def check(raw):
+    """Refuses the call described by `raw`, the hook's input, if it has to."""
+    call = json.loads(raw)
+    command = call.get("tool_input", {}).get("command", "")
+    found = refusal(command, call.get("cwd") or os.getcwd())
+    if found:
+        refuse(
+            f"this run is working on its own, so it cannot {found}. "
+            "Push your own branch and open a pull request; a person merges it."
+        )
+
+
+def refuse(reason):
+    print(f"Refused: {reason}", file=sys.stderr)
+    sys.exit(2)
+
+
+def command_in(raw):
+    """The command in the hook's input, or all of it if that cannot be read."""
+    try:
+        return str(json.loads(raw)["tool_input"]["command"])
+    except Exception:
+        return raw
 
 
 def main():
     if not any(os.environ.get(mark) for mark in MARKS):
         return
-    call = json.load(sys.stdin)
-    command = call.get("tool_input", {}).get("command", "")
-    found = refusal(command, call.get("cwd") or os.getcwd())
-    if found:
-        print(
-            f"Refused: this run is working on its own, so it cannot {found}. "
-            "Push your own branch and open a pull request; a person merges it.",
-            file=sys.stderr,
+    raw = sys.stdin.buffer.read().decode(errors="replace")
+    try:
+        check(raw)
+    except Exception as error:
+        # Fail closed only where it matters; a traceback exits 1, which lets
+        # every other call through.
+        if not re.search("merge|push", command_in(raw), re.IGNORECASE):
+            raise
+        refuse(
+            f"the merge guard failed ({error!r}), and this run is working on "
+            "its own, so nothing that mentions a merge or a push goes through."
         )
-        sys.exit(2)
 
 
 if __name__ == "__main__":
