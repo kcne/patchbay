@@ -87,9 +87,19 @@ fn short_path(path: &str) -> String {
     }
 }
 
-/// Where a found patch lives: its repo and branch.
+/// Where a found patch lives: its repo, and its branch or folder if it has one.
 pub(crate) fn whereabouts(patch: &PatchSummary) -> String {
-    format!("{} · {}", repo_name(&patch.repo), patch.branch)
+    let repo = repo_name(&patch.repo);
+    let place = if patch.branch.is_empty() {
+        short_path(&patch.workdir)
+    } else {
+        patch.branch.clone()
+    };
+    if place.is_empty() {
+        repo.to_string()
+    } else {
+        format!("{repo} · {place}")
+    }
 }
 
 /// What a row says of where the patch lives and what runs or waits on it.
@@ -99,8 +109,12 @@ fn second_line(theme: &Theme, patch: &PatchSummary, now: &Now) -> Div {
     let place = if dir {
         short_path(&patch.workdir)
     } else {
-        patch.branch.clone()
+        // Every branch Patchbay makes starts with `pb/`: the row's room is for the rest.
+        let branch = patch.branch.as_str();
+        branch.strip_prefix("pb/").unwrap_or(branch).to_string()
     };
+    // A patch the daemon can't read has no place to name.
+    let placed = !place.is_empty();
     let selector = format!("place-{}-{place}", patch.name);
     let kind = if dir {
         "icons/folder.svg"
@@ -112,15 +126,18 @@ fn second_line(theme: &Theme, patch: &PatchSummary, now: &Now) -> Div {
         .items_center()
         .gap(px(SPACE_1))
         .text_color(theme.text_3)
-        .child(icon(kind, theme.text_3))
-        .child(
-            div()
-                .debug_selector(|| selector)
-                .min_w_0()
-                .truncate()
-                .child(place),
-        )
-        .when(dir, |line| {
+        .when(placed, |line| {
+            line.child(icon(kind, theme.text_3)).child(
+                div()
+                    .debug_selector(|| selector)
+                    .min_w_0()
+                    .truncate()
+                    // A path's own folder is at its end.
+                    .when(dir, |place| place.text_ellipsis_start())
+                    .child(place),
+            )
+        })
+        .when(dir && placed, |line| {
             line.child(
                 div()
                     .flex_none()
@@ -273,10 +290,18 @@ impl RenderOnce for PatchRow {
             .rounded(px(pb_theme::RADIUS_1))
             .bg(background)
             .hover(|row| row.bg(hover))
-            .child(icon(
-                state_icon(self.state),
-                state_color(&theme, self.state),
-            ))
+            .child(
+                // As tall as the title's line, so the icon sits at its middle.
+                div()
+                    .h(px(pb_theme::BODY_STRONG.line_height))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .child(icon(
+                        state_icon(self.state),
+                        state_color(&theme, self.state),
+                    )),
+            )
             .child(
                 div()
                     .flex_1()
@@ -294,7 +319,7 @@ impl RenderOnce for PatchRow {
                                     .min_w_0()
                                     .truncate()
                                     .text_color(name)
-                                    .child(title(&self.patch).to_string()),
+                                    .child(title(&self.patch)),
                             )
                             .child(pin)
                             .children(age.map(|age| {
@@ -499,19 +524,21 @@ impl Shell {
         });
     }
 
-    fn filter_bar(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
+    /// The filters, each with how many of `patches` it lists.
+    fn filter_bar(
+        &self,
+        patches: &[PatchSummary],
+        asks: &[AskView],
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> Div {
         let store = self.store.read(cx);
-        let (on, asks) = (store.filter, store.queue(None));
+        let on = store.filter;
         let count = |filter| {
-            tree(
-                &store.patches,
-                &asks.iter().copied().cloned().collect::<Vec<AskView>>(),
-                &store.tree,
-                filter,
-            )
-            .iter()
-            .map(|repo| repo.patches.len())
-            .sum::<usize>()
+            tree(patches, asks, &store.tree, filter)
+                .iter()
+                .map(|repo| repo.patches.len())
+                .sum::<usize>()
         };
         let counted = [
             Filter::All,
@@ -541,7 +568,6 @@ impl Shell {
     fn repo_entry(
         &self,
         repo: &RepoNode<'_>,
-        shown: &[String],
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
@@ -565,7 +591,7 @@ impl Shell {
             path: path.clone(),
             theme: theme.clone(),
         };
-        let (onto, shown) = (path.clone(), shown.to_vec());
+        let onto = path.clone();
         repo_row(theme, repo)
             .child(pin)
             .on_click(cx.listener(move |shell, _, _, cx| {
@@ -573,7 +599,8 @@ impl Shell {
             }))
             .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
             .on_drop(cx.listener(move |shell, dragged: &DraggedRepo, _, cx| {
-                shell.change_tree(cx, |tree| tree.move_repo(&dragged.path, &onto, &shown));
+                let patches = shell.store.read(cx).patches.clone();
+                shell.change_tree(cx, |tree| tree.move_repo(&dragged.path, &onto, &patches));
             }))
     }
 
@@ -627,7 +654,6 @@ impl Shell {
         let asks: Vec<AskView> = store.queue(None).into_iter().cloned().collect();
         let (state, filter) = (store.tree.clone(), store.filter);
         let repos = tree(&patches, &asks, &state, filter);
-        let shown: Vec<String> = repos.iter().map(|repo| repo.path.to_string()).collect();
         let at = jiff::Timestamp::now().as_second();
         let mut list = div()
             .id("patch-list")
@@ -637,7 +663,7 @@ impl Shell {
             .px(px(SPACE_1))
             .pb(px(SPACE_2));
         for repo in &repos {
-            list = list.child(self.repo_entry(repo, &shown, theme, cx));
+            list = list.child(self.repo_entry(repo, theme, cx));
             if repo.collapsed {
                 continue;
             }
@@ -654,7 +680,7 @@ impl Shell {
             .flex()
             .flex_col()
             .pt(px(SPACE_2))
-            .child(self.filter_bar(theme, cx))
+            .child(self.filter_bar(&patches, &asks, theme, cx))
             .child(self.home_row(theme, cx))
             .child(list)
             .into_any_element()
