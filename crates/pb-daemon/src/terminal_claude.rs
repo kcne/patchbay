@@ -153,10 +153,10 @@ const TRANSCRIPT_POLL: Duration = Duration::from_millis(250);
 /// The key a person presses to interrupt Claude Code's turn.
 const ESC: u8 = 0x1b;
 
-/// The most an idle Claude Code draws in a third of [`conductor::TAKEN_WITHIN`], 10 s. At
-/// work it draws 700 to 2400 bytes in every 3 s; at its prompt 2.1.358 drew
-/// 63 bytes in 35 s.
-const IDLE_DRAWS: usize = 500;
+/// The most an idle Claude Code draws in 10 s, a third of
+/// [`conductor::TAKEN_WITHIN`]. Behind a `SessionStart` hook 2.1.358 draws about
+/// 3000 bytes in that time, 530 with `prefersReducedMotion`; at its prompt 63.
+const IDLE_DRAWS: usize = 250;
 
 /// Watches a resumed session that has shown no turn. A person's slow
 /// `SessionStart` hooks and `/compact` hold its first line back for as long as
