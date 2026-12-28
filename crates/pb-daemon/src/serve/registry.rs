@@ -69,6 +69,9 @@ pub(super) enum Inbox {
     Ended(PatchId, Option<PatchLog>),
     /// A client wants every patch.
     List(oneshot::Sender<Vec<PatchSummary>>),
+    /// An actor's reply is about to go to a client, which gets the row as
+    /// [`Self::List`] has it.
+    Shown(PatchSummary, oneshot::Sender<PatchSummary>),
     /// A client starts a patch.
     Start(PatchStart, oneshot::Sender<Result<PatchId, RpcError>>),
     /// A start passed its checks and waits for its name.
@@ -524,6 +527,9 @@ pub(super) async fn keep(
             Inbox::Ended(patch, log) => registry.ended(patch, log),
             Inbox::List(reply) => {
                 let _ = reply.send(registry.listed());
+            }
+            Inbox::Shown(row, reply) => {
+                let _ = reply.send(registry.shown(row));
             }
             Inbox::Start(params, reply) => registry.check(params, reply),
             Inbox::Checked(checked, reply) => {
@@ -1286,9 +1292,11 @@ impl Registry {
             .try_for_each(|patch| self.row(*patch).map(drop))
     }
 
-    /// `row` as clients see it.
+    /// `row` as clients see it. A paused or closed patch has no Conductor,
+    /// though word that it went may still be on its way.
     fn shown(&self, mut row: PatchSummary) -> PatchSummary {
-        if row.stuck.is_none() {
+        let kept = !matches!(row.status, PatchStatus::Paused | PatchStatus::Closed);
+        if row.stuck.is_none() && kept {
             let error = self.conductors_stuck.get(&row.id);
             row.stuck = error.map(|error| Stuck {
                 error: error.clone(),

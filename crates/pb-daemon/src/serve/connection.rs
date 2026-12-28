@@ -15,6 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::actor::Reply;
 use super::asks::{Answer, Proceeding, refused, via};
 use super::conductor;
 use super::opening;
@@ -327,12 +328,25 @@ async fn proceed(
     patch: PatchId,
     proceeding: Proceeding,
 ) -> Result<Response, RpcError> {
+    answer_row(inbox, id, |send| Inbox::Proceed(patch, proceeding, send)).await
+}
+
+/// Sends what `asks` makes and answers with the patch's row as every client
+/// sees it: an actor replies with its log's, which knows nothing of a stuck
+/// Conductor.
+async fn answer_row(
+    inbox: &mpsc::UnboundedSender<Inbox>,
+    id: RequestId,
+    asks: impl FnOnce(Reply) -> Inbox,
+) -> Result<Response, RpcError> {
     let (send, receive) = oneshot::channel();
-    inbox
-        .send(Inbox::Proceed(patch, proceeding, send))
-        .map_err(|_| internal())?;
-    let summary = receive.await.map_err(|_| internal())??;
-    Response::new(id, &summary).map_err(|_| internal())
+    inbox.send(asks(send)).map_err(|_| internal())?;
+    let row = receive.await.map_err(|_| internal())??;
+    let (send, receive) = oneshot::channel();
+    // What was asked is done: a daemon that stops meanwhile still says so.
+    let _ = inbox.send(Inbox::Shown(row.clone(), send));
+    let row = receive.await.unwrap_or(row);
+    Response::new(id, &row).map_err(|_| internal())
 }
 
 async fn call(
@@ -436,12 +450,7 @@ async fn call(
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
         Method::PatchRename(params) => {
-            let (send, receive) = oneshot::channel();
-            inbox
-                .send(Inbox::Rename(params, session.by(), send))
-                .map_err(|_| internal())?;
-            let summary = receive.await.map_err(|_| internal())??;
-            Response::new(id, &summary).map_err(|_| internal())
+            answer_row(inbox, id, |send| Inbox::Rename(params, session.by(), send)).await
         }
         Method::PatchInterrupt(params) => {
             let (send, receive) = oneshot::channel();
@@ -453,20 +462,10 @@ async fn call(
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
         Method::PatchPause { patch } => {
-            let (send, receive) = oneshot::channel();
-            inbox
-                .send(Inbox::Pause(patch, send))
-                .map_err(|_| internal())?;
-            let summary = receive.await.map_err(|_| internal())??;
-            Response::new(id, &summary).map_err(|_| internal())
+            answer_row(inbox, id, |send| Inbox::Pause(patch, send)).await
         }
         Method::PatchClose(params) => {
-            let (send, receive) = oneshot::channel();
-            inbox
-                .send(Inbox::Close(params, session.via(), send))
-                .map_err(|_| internal())?;
-            let summary = receive.await.map_err(|_| internal())??;
-            Response::new(id, &summary).map_err(|_| internal())
+            answer_row(inbox, id, |send| Inbox::Close(params, session.via(), send)).await
         }
         Method::PatchContinue(params) => {
             let proceeding = Proceeding {
@@ -489,12 +488,7 @@ async fn call(
             proceed(inbox, id, params.patch, proceeding).await
         }
         Method::PatchReopen { patch } => {
-            let (send, receive) = oneshot::channel();
-            inbox
-                .send(Inbox::Reopen(patch, send))
-                .map_err(|_| internal())?;
-            let summary = receive.await.map_err(|_| internal())??;
-            Response::new(id, &summary).map_err(|_| internal())
+            answer_row(inbox, id, |send| Inbox::Reopen(patch, send)).await
         }
         Method::PatchForget { patch } => {
             let (send, receive) = oneshot::channel();
@@ -505,12 +499,7 @@ async fn call(
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
         Method::PatchResume { patch } => {
-            let (send, receive) = oneshot::channel();
-            inbox
-                .send(Inbox::Resume(patch, send))
-                .map_err(|_| internal())?;
-            let summary = receive.await.map_err(|_| internal())??;
-            Response::new(id, &summary).map_err(|_| internal())
+            answer_row(inbox, id, |send| Inbox::Resume(patch, send)).await
         }
         Method::RunHook(params) => {
             let (send, receive) = oneshot::channel();
