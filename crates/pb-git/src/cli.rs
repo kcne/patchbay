@@ -741,7 +741,8 @@ fn without_parent_steps(path: &Path) -> PathBuf {
 /// The URL of `repo`'s `origin` remote; `None` without one.
 pub fn remote_url(repo: &Path) -> Option<String> {
     let run = git(repo, &["remote", "get-url", "origin"]).ok()?;
-    run.success.then(|| without_credentials(&run.stdout))
+    // Git prints the remote's own name for one that is configured without a URL.
+    (run.success && run.stdout != "origin").then(|| without_credentials(&run.stdout))
 }
 
 /// Whether `branch` is on `origin`, as `repo` last saw it: a push or a fetch
