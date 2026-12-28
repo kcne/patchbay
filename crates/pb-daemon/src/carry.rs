@@ -49,11 +49,6 @@ pub(crate) use notes::{Kept, Queue};
 
 pub(crate) use interrupt::run_not_live;
 
-/// A harness holds an ask of this kind open only while its run waits.
-fn waits_in_harness(kind: AskKind) -> bool {
-    matches!(kind, AskKind::Permission | AskKind::Question)
-}
-
 /// The time, which comes in through commands (D21).
 pub(crate) trait Clock {
     fn now(&self) -> Timestamp;
@@ -275,9 +270,9 @@ pub(crate) enum AgentSignal {
     Hook(HookCall),
     /// Something went wrong that doesn't end the run.
     Warned(String),
-    /// The interrupt asked for was sent to the process, or why not.
     /// A message asked for was typed into the terminal, or why it wasn't.
     Typed(Result<(), String>),
+    /// The interrupt asked for was sent to the process, or why not.
     InterruptSent(Result<(), NotSent>),
     /// The session's transcript tells of an interrupt.
     TranscriptInterrupted(TranscriptInterrupt),
@@ -295,15 +290,15 @@ pub(crate) enum Refused {
     Because(String),
 }
 
-/// A client's answer while a run is live: only a choice and its words reach
-/// the held `permission` or `question` ask.
+/// A client's answer while a run is live: a choice and its words to the held
+/// `permission` or `question` ask, or a review to the run's `review` ask.
 #[derive(Debug)]
 pub(crate) struct LiveAnswer {
     pub(crate) ask: AskId,
     pub(crate) choice: Option<String>,
     pub(crate) text: Option<String>,
     /// The answer carries an action, which a `permission`, `question` or
-    /// `question` ask does not take.
+    /// `review` ask does not take.
     pub(crate) acts: bool,
     /// The answer to a review ask.
     pub(crate) review: Option<pb_core::ReviewAnswer>,
@@ -312,8 +307,8 @@ pub(crate) struct LiveAnswer {
 }
 
 /// The commands clients send a patch while its run is live (#219). Only the
-/// answer to the run's open `permission` or `question` ask is taken; every other command
-/// stays queued for after the run.
+/// answer to the run's open `permission`, `question` or `review` ask is taken;
+/// every other command stays queued for after the run.
 pub(crate) trait LiveCommands {
     /// Takes the answers waiting: `record` is called with each one, and the
     /// client gets its result at once. A recorded answer gives the asks
@@ -508,7 +503,9 @@ impl World<'_> {
     /// Ends the run's recording with how the run ended: Claude's `result`
     /// when it said, and the process's end, else the time it took. Called
     /// before the event that ends the run, so whoever sees that end finds the
-    /// done frame; a run with no recording, or already ended, ends none.
+    /// done frame. Not so for a review answered while the run is live: the
+    /// answer ends the run, and the frame follows once its process exits. A
+    /// run with no recording, or already ended, ends none.
     pub(crate) fn end_recording(&mut self) {
         self.close_recording(None);
     }
@@ -1444,13 +1441,6 @@ impl CarriedPatch {
         }
     }
 
-    /// A run that ended no longer waits: its `permission` or `question` ask
-    /// leaves the queue with no event (D38), as in the core's own state.
-    fn close_harness_ask(&mut self, key: &RunKey) {
-        self.asks
-            .retain(|_, ask| !(waits_in_harness(ask.kind) && ask.run.as_ref() == Some(key)));
-    }
-
     /// Folds one event into the decider's state and the daemon's view.
     fn apply(&mut self, event: &PatchEvent) {
         let finished = self.is_finished();
@@ -1577,11 +1567,8 @@ impl CarriedPatch {
             PatchEvent::RunExited { key, .. } => {
                 self.live.remove(key);
                 self.paused.remove(key);
-                self.close_harness_ask(key);
             }
-            // A pause kills the live run, so no harness waits any more.
             PatchEvent::PatchPaused { .. } => {
-                self.asks.retain(|_, ask| !waits_in_harness(ask.kind));
                 self.paused.extend(self.live.keys().cloned());
             }
             PatchEvent::RunDone { key, handoff, .. } => {
@@ -1593,7 +1580,6 @@ impl CarriedPatch {
                     .extend(session.map(|session| session.as_str().to_string()));
                 self.live.remove(key);
                 self.paused.remove(key);
-                self.close_harness_ask(key);
                 if let Some(handoff) = handoff {
                     self.handoffs
                         .insert(key.clone(), Some(handoff.path.clone()));
@@ -1633,14 +1619,15 @@ impl CarriedPatch {
                 }
                 self.asks.insert(*ask, view);
             }
-            PatchEvent::Answered { ask, action, .. } => {
+            PatchEvent::Answered { action, .. } => {
                 self.answered = action.clone();
-                if let Some(ask) = ask {
-                    self.asks.remove(ask);
-                }
             }
             _ => {}
         }
+        // The core says when an ask closes: its answer, its run's end, a
+        // pause or the patch's close.
+        let state = &self.state;
+        self.asks.retain(|ask, _| state.has_open_ask(*ask));
     }
 }
 

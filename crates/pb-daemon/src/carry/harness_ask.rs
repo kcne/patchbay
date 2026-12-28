@@ -235,8 +235,8 @@ impl CarriedPatch {
             via,
             now: hook_world.clock.now(),
         };
-        // The core may have closed the ask already, at a blocked stop or a
-        // review: then there is nothing to record, but the hook still goes.
+        // The core may have closed the ask already, at the run's end: then
+        // there is nothing to record, but the hook still goes.
         let decided = match self.decide(&cmd) {
             Ok(decided) => decided,
             Err(PatchError::AskNotOpen(_)) => Vec::new(),
@@ -279,15 +279,17 @@ impl CarriedPatch {
                 return self.answer_held(log, hook_world, (key, terminal), held, answer);
             }
             let answered = self.answer_live_review(log, hook_world, held.is_some(), answer)?;
-            Ok(answered.map(|(open, then)| {
+            Ok(answered.map(|then| {
                 // A run that ends takes its harness ask with it.
-                if matches!(then, Reviewed::Ends)
+                if matches!(then, Some(Reviewed::Ends))
                     && let Some(held) = held.take()
                 {
                     let _ = held.reply.send(Ok(RunHookResult::new(None)));
                 }
-                reviewed = Some(then);
-                open
+                if then.is_some() {
+                    reviewed = then;
+                }
+                self.open_asks()
             }))
         })?;
         Ok(reviewed)

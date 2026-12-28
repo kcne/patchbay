@@ -9172,7 +9172,7 @@ fn a_queue_answer_after_a_terminal_yes_is_rejected() {
 }
 
 #[test]
-fn a_terminal_yes_after_the_stop_closed_the_ask_leaves_the_run_whole() {
+fn a_terminal_yes_after_a_blocked_stop_answers_the_ask_and_leaves_the_run_whole() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
     let _daemon = fixture.serve();
@@ -9184,13 +9184,11 @@ fn a_terminal_yes_after_the_stop_closed_the_ask_leaves_the_run_whole() {
 
     assert_eq!(or_panic(ran, "the tool hook"), None);
     assert_eq!(hook_reply(hook), None, "the held hook goes");
+    // A blocked stop ends no run, so the ask was still open (#454).
     let answered = answered_events(&fixture, &patch);
-    assert!(
-        answered
-            .iter()
-            .all(|answered| answered["via"] != "terminal"),
-        "{answered:#?}"
-    );
+    assert_eq!(answered.len(), 1, "{answered:#?}");
+    assert_eq!(answered[0]["choice"], "allow");
+    assert_eq!(answered[0]["via"], "terminal");
     or_panic(fs::write(&release, ""), "release");
     let ended = eventually("the run ends", || {
         let log = fixture.log(&patch);
