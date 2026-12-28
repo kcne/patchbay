@@ -1,6 +1,5 @@
 //! `cargo xtask ledger`: one row per run of this repo's patches, so a change to
 //! the meta-harness can be judged by what it did to time, rounds and tokens.
-
 //!
 //! Everything read is read-only: Patchbay's patch logs, Claude Code's
 //! transcripts (a log holds no usage) and git. Only the fields needed are read
@@ -50,7 +49,11 @@ pub struct Row {
     pub finished: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
-    /// Absent for a run with no agent session, such as a shell step.
+    /// The run's harness sessions; none for a shell step.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sessions: Vec<String>,
+    /// Absent for a run with no session, and for one whose transcripts were
+    /// not all there to read: part of its tokens would pass for all of them.
     #[serde(flatten)]
     pub usage: Option<Usage>,
     /// The meta-harness version at the commit the patch started from.
@@ -61,6 +64,7 @@ pub struct Row {
 /// What a run's harness session used.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Usage {
+    /// API messages, subagents' included: a `context: fork` skill runs in one.
     pub turns: u64,
     pub input_tokens: u64,
     pub output_tokens: u64,
@@ -92,13 +96,8 @@ pub fn update(sources: &Sources) -> Result<Vec<Row>> {
         for run in &patch.runs {
             let key = (patch.id.clone(), run.key.clone());
             let old = rows.remove(&key);
-            let usage = match used.get(run.key.as_str()) {
-                Some(Used::All(usage)) => Some(*usage),
-                // Part of it can't be read anymore: what was counted while
-                // all of it could is the better number.
-                Some(Used::Part(usage)) => old.as_ref().and_then(|row| row.usage).or(*usage),
-                None => None,
-            };
+            // With a transcript gone, what was counted while it was there stays.
+            let usage = used.get(run.key.as_str()).copied();
             let row = Row {
                 patch: patch.id.clone(),
                 issue: patch.issue,
@@ -107,7 +106,8 @@ pub fn update(sources: &Sources) -> Result<Vec<Row>> {
                 started: run.started.to_string(),
                 finished: run.finished.map(|at| at.to_string()),
                 outcome: run.outcome.clone(),
-                usage,
+                sessions: run.sessions.iter().cloned().collect(),
+                usage: usage.or_else(|| old.as_ref().and_then(|row| row.usage)),
                 version: version.clone().or_else(|| old.and_then(|row| row.version)),
             };
             rows.insert(key, row);
@@ -128,6 +128,8 @@ pub fn summary(rows: &[Row]) -> String {
         seconds: i64,
         /// None until a run of the issue has usage.
         tokens: Option<u64>,
+        /// Runs with a session whose tokens nobody could read.
+        unknown: u64,
     }
     let mut totals: BTreeMap<(bool, Option<u32>), Total> = BTreeMap::new();
     for row in rows {
@@ -148,6 +150,8 @@ pub fn summary(rows: &[Row]) -> String {
                 + used.output_tokens
                 + used.cache_read_tokens
                 + used.cache_write_tokens;
+        } else if !row.sessions.is_empty() {
+            total.unknown += 1;
         }
     }
     let plural = |n: u64| if n == 1 { "" } else { "s" };
@@ -155,9 +159,13 @@ pub fn summary(rows: &[Row]) -> String {
         .iter()
         .map(|((_, issue), total)| {
             let issue = issue.map_or("no issue".to_string(), |n| format!("#{n}"));
-            let tokens = total
-                .tokens
-                .map_or("no token data".to_string(), |n| format!("{n} tokens"));
+            let tokens = match (total.tokens, total.unknown) {
+                (None, _) => "no token data".to_string(),
+                (Some(n), 0) => format!("{n} tokens"),
+                (Some(n), unknown) => {
+                    format!("{n} tokens, {unknown} run{} unknown", plural(unknown))
+                }
+            };
             format!(
                 "{issue}: {} run{}, {} extra round{}, {} min, {tokens}\n",
                 total.runs,
@@ -298,7 +306,7 @@ fn read_patch(id: String, log: &str) -> Option<Patch> {
                     "SessionBound" => run.sessions.extend(text("session")),
                     "RunDone" => {
                         run.finished = at;
-                        run.outcome = Some(text("outcome").unwrap_or_else(|| "done".into()));
+                        run.outcome = text("outcome");
                     }
                     "RunExited" => {
                         run.finished = at;
@@ -316,11 +324,10 @@ fn read_patch(id: String, log: &str) -> Option<Patch> {
     (!patch.repo.as_os_str().is_empty()).then_some(patch)
 }
 
-/// `477` of `pb/477-ledger`.
+/// `477` of `pb/477-ledger`; `pb/2fa-login` has none.
 fn issue_of(branch: &str) -> Option<u32> {
     let rest = branch.strip_prefix("pb/")?;
-    let digits = rest.split(|c: char| !c.is_ascii_digit()).next()?;
-    digits.parse().ok()
+    rest.split('-').next()?.parse().ok()
 }
 
 /// A session's transcript and its subagents'.
@@ -372,22 +379,15 @@ fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(paths)
 }
 
-/// What a run's sessions used.
-enum Used {
-    /// Every session's transcript was read.
-    All(Usage),
-    /// Some session's transcript is gone; the others', if any had one.
-    Part(Option<Usage>),
-}
-
-/// Each run's usage, by run key; a run with no session has no entry.
+/// Each run's usage, by run key; a run with no session, or with one whose
+/// transcript is gone, has no entry.
 ///
 /// Runs can share a session (a `continue` edge), so each message counts for
 /// the latest of them that had started when it was written.
 fn patch_usage<'a>(
     patch: &'a Patch,
     transcripts: &HashMap<String, Transcript>,
-) -> Result<HashMap<&'a str, Used>> {
+) -> Result<HashMap<&'a str, Usage>> {
     let mut sessions: BTreeMap<&str, Vec<&Run>> = BTreeMap::new();
     for run in &patch.runs {
         for session in &run.sessions {
@@ -396,7 +396,6 @@ fn patch_usage<'a>(
     }
     let mut counted: HashMap<&str, Usage> = HashMap::new();
     let mut missing: BTreeSet<&str> = BTreeSet::new();
-    let mut read: BTreeSet<&str> = BTreeSet::new();
     for (session, mut runs) in sessions {
         runs.sort_by_key(|run| run.started);
         let Some((transcript, main)) = transcripts
@@ -406,10 +405,10 @@ fn patch_usage<'a>(
             missing.extend(runs.iter().map(|run| run.key.as_str()));
             continue;
         };
-        read.extend(runs.iter().map(|run| run.key.as_str()));
-        let files = std::iter::once((main, true))
-            .chain(transcript.subagents.iter().map(|path| (path, false)));
-        for (path, is_main) in files {
+        for run in &runs {
+            counted.entry(run.key.as_str()).or_default();
+        }
+        for path in std::iter::once(main).chain(&transcript.subagents) {
             for message in messages(path)? {
                 let run = runs
                     .iter()
@@ -420,7 +419,7 @@ fn patch_usage<'a>(
                     continue;
                 };
                 let total = counted.entry(run.key.as_str()).or_default();
-                total.turns += u64::from(is_main && !message.sidechain);
+                total.turns += message.usage.turns;
                 total.input_tokens += message.usage.input_tokens;
                 total.output_tokens += message.usage.output_tokens;
                 total.cache_read_tokens += message.usage.cache_read_tokens;
@@ -428,24 +427,13 @@ fn patch_usage<'a>(
             }
         }
     }
-    let usage = |key: &str| counted.get(key).copied().unwrap_or_default();
-    Ok(read
-        .union(&missing)
-        .map(|&key| {
-            let used = if missing.contains(key) {
-                Used::Part(read.contains(key).then(|| usage(key)))
-            } else {
-                Used::All(usage(key))
-            };
-            (key, used)
-        })
-        .collect())
+    counted.retain(|key, _| !missing.contains(key));
+    Ok(counted)
 }
 
 /// One API message of a transcript.
 struct Message {
     at: Option<Timestamp>,
-    sidechain: bool,
     usage: Usage,
 }
 
@@ -472,9 +460,8 @@ fn messages(path: &Path) -> Result<Vec<Message>> {
             id.to_string(),
             Message {
                 at,
-                sidechain: line["isSidechain"] == true,
                 usage: Usage {
-                    turns: 0,
+                    turns: 1,
                     input_tokens: count("input_tokens"),
                     output_tokens: count("output_tokens"),
                     cache_read_tokens: count("cache_read_input_tokens"),
