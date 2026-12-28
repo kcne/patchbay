@@ -2450,6 +2450,32 @@ mod tests {
         assert_eq!(running(), 0);
     }
 
+    /// Counts across the process: nextest gives each test its own.
+    #[test]
+    fn a_stop_blocked_under_review_counts_the_run_as_working_until_one_is_let_go() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            until("idle", || running() == 0);
+
+            fs::remove_file(&run.handoff).expect("remove");
+            for _ in 0..2 {
+                let reply = wait_for(run.scene.hook("stop", json!({})));
+                assert!(reply.expect("answered").reply.is_some(), "blocked");
+                assert_eq!(running(), 1, "claude goes on");
+            }
+            let reply = wait_for(run.scene.hook("stop", json!({})));
+            assert_eq!(reply.expect("answered").reply, None, "out of blocks");
+            until("idle again", || running() == 0);
+            run.scene.exit(1);
+        });
+
+        assert_eq!(running(), 0);
+    }
+
     /// One reviewed run that stops, then `ends` how its terminal does; then the
     /// patch is carried again by `after`, with `before` done first.
     fn reviewed_then(
@@ -2964,7 +2990,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: Changes answered right after a restart leaves the dead claude's permission ask open, and the run waits on it"]
     fn qa_changes_before_the_dead_terminal_is_noticed_resume_though_a_permission_was_open() {
         let mut after = Stopped::default();
 
