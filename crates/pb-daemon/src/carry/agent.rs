@@ -55,6 +55,12 @@ impl Drop for Running {
     }
 }
 
+/// How many runs count as going now.
+#[cfg(test)]
+pub(crate) fn running() -> u32 {
+    RUNNING.load(Ordering::Relaxed)
+}
+
 /// The run's share of the cores: its build jobs and test threads.
 pub(crate) fn run_jobs() -> u32 {
     let cores = std::thread::available_parallelism().map_or(2, |cores| cores.get());
