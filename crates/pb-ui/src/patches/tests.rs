@@ -427,8 +427,8 @@ fn a_drag_under_a_filter_keeps_the_place_of_the_repos_it_hides(cx: &mut TestAppC
     assert_column(cx, &["repo-zeta", "repo-alpha", "repo-gamma", "repo-beta"]);
 }
 
-#[gpui::test]
-fn a_patch_the_daemon_cannot_read_has_a_name(cx: &mut TestAppContext) {
+/// A patch the daemon can't read: only its id and why.
+fn unreadable() -> PatchSummary {
     let mut unreadable = patch(1, "waiting");
     for field in [
         &mut unreadable.name,
@@ -440,12 +440,50 @@ fn a_patch_the_daemon_cannot_read_has_a_name(cx: &mut TestAppContext) {
     }
     unreadable.stuck =
         Some(serde_json::from_value(serde_json::json!({"error": "x"})).expect("stuck"));
+    unreadable
+}
 
+#[gpui::test]
+fn a_patch_the_daemon_cannot_read_has_a_name(cx: &mut TestAppContext) {
+    let unreadable = unreadable();
     let (_shell, _tell, cx) = open(cx, None, vec![unreadable.clone()]);
 
     assert!(bounds(cx, "repo-Unreadable").is_some());
     assert_eq!(crate::tree::title(&unreadable), "00000000");
     assert_eq!(bounds(cx, "place--"), None, "no place, no `dir` tag");
+}
+
+#[gpui::test]
+fn the_close_dialogs_name_a_patch_the_daemon_cannot_read(cx: &mut TestAppContext) {
+    let unreadable = unreadable();
+    let (shell, tell, cx) = open(cx, None, vec![unreadable.clone()]);
+    let title = |cx: Cx<'_>| {
+        cx.update(|_, cx| {
+            let sheet = shell.read(cx).sheet.clone().expect("a dialog");
+            sheet.read(cx).title.clone()
+        })
+    };
+
+    cx.simulate_keystrokes("down");
+    cx.dispatch_action(crate::menus::ClosePatch);
+    cx.run_until_parked();
+    assert_eq!(title(cx), "Close 00000000");
+
+    cx.simulate_keystrokes("escape");
+    let refused = Heard::CommandRefused {
+        call: Box::new(pb_proto::Method::PatchClose(pb_proto::PatchClose {
+            patch: unreadable.id,
+            resolution: pb_proto::Resolution::Dropped,
+            cleanup: pb_proto::Cleanup::Delete,
+            confirm: false,
+        })),
+        why: crate::store::Refusal {
+            why: "2 files changed".into(),
+            unfinished: true,
+        },
+    };
+    say(&tell, refused, cx);
+    assert_eq!(title(cx), "00000000 has unfinished work");
 }
 
 #[gpui::test]
