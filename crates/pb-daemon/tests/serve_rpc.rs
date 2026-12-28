@@ -11484,30 +11484,66 @@ fn qa_a_conductor_is_reported_and_cleared_while_a_step_is_live() {
 }
 
 #[test]
-#[ignore = "qa: a hook heard during a turn doesn't clear stuck until the turn ends"]
 fn qa_a_reported_conductor_that_takes_a_message_isnt_stuck_during_its_turn() {
     let fixture = Fixture::new();
-    // After a restart it waits on its trust screen, which an Enter answers.
+    // After a restart it waits on its trust screen, which the person answers.
     fixture.conductor(
         "[ $m = 1 ] && { submits work; stops one; exec cat > /dev/null; }\n\
          read -r line\nsubmits docs\nexec cat > /dev/null",
     );
     fixture.fake("true");
-    let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("2000"))];
-    let daemon = fixture.serve_with(&taken);
-    let mut client = fixture.connect();
-    let patch = finished_session(&fixture, &mut client);
-    drop((client, daemon));
-    let _daemon = fixture.serve_with(&taken);
-    let mut client = fixture.connect();
-    unreached(&mut client, &patch);
+    let (_daemon, mut client, patch) = reopened_on_a_screen(&fixture);
 
-    or_panic(client.continue_with(&patch, "docs"), "patch.continue");
+    type_into_conductor(&fixture, &mut client, &patch, "docs");
 
     eventually("the turn is live", || {
         (events_of(&fixture, &patch, "TerminalStarted") == 2).then_some(())
     });
     unstuck(&mut client, &patch);
+}
+
+/// A finished session patch after a daemon restart, listed stuck on the
+/// Conductor that reopened, the second launch of the fixture's.
+fn reopened_on_a_screen(fixture: &Fixture) -> (Daemon, Client, String) {
+    let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("2000"))];
+    let daemon = fixture.serve_with(&taken);
+    let mut client = fixture.connect();
+    let patch = finished_session(fixture, &mut client);
+    drop((client, daemon));
+    let daemon = fixture.serve_with(&taken);
+    let mut client = fixture.connect();
+    unreached(&mut client, &patch);
+    (daemon, client, patch)
+}
+
+#[test]
+fn nothing_is_typed_into_a_reopened_conductor_that_waits_on_a_screen() {
+    let fixture = Fixture::new();
+    let got = fixture.root.join("got");
+    fixture.conductor(&format!(
+        "[ $m = 1 ] && {{ submits work; stops one; exec cat > /dev/null; }}\n\
+         read -r line\n: > {}\nbegins\narms\n{}\nsubmits docs; stops two\nexec cat > /dev/null",
+        got.display(),
+        takes_a_paste(&fixture)
+    ));
+    fixture.fake("true");
+    let (_daemon, mut client, patch) = reopened_on_a_screen(&fixture);
+
+    or_panic(client.continue_with(&patch, "docs"), "patch.continue");
+
+    let ask = client.ask_of(&patch);
+    let text = ask.text.clone().unwrap_or_default();
+    assert!(text.contains("look at its terminal"), "{text}");
+    // An Enter would have answered the screen for the person.
+    assert!(!got.exists());
+    unreached(&mut client, &patch);
+
+    // The person answers it, and the message goes once they say so.
+    type_into_conductor(&fixture, &mut client, &patch, "");
+    unstuck(&mut client, &patch);
+    or_panic(client.answer(ask.id, continue_on()), "Continue");
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+    assert_eq!(pasted(&fixture), ["docs"]);
 }
 
 #[test]
@@ -11579,17 +11615,26 @@ fn qa_subscribers_are_pushed_a_reported_conductor_and_its_clearing() {
 #[test]
 fn qa_a_quiet_conductor_whose_wake_hook_ran_is_never_reported() {
     let fixture = Fixture::new();
-    fixture.conductor("begins\narms\nexec cat > /dev/null");
+    // Its hook runs late, so that hearing it is what clears the patch, however
+    // slow the machine is.
+    let go = fixture.root.join("go");
+    fixture.conductor(&format!(
+        "{}\nbegins\narms\nexec cat > /dev/null",
+        until_exists(&go)
+    ));
     fixture.fake("true");
-    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("2500"))]);
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
     let mut client = fixture.connect();
     let patch = or_panic(
         client.start(fixture.start_params(&shell_flow("true"), "check")),
         "patch.start",
     );
-    fixture.conductor_argv(1);
+    unreached(&mut client, &patch);
+    or_panic(fs::write(&go, ""), "the login");
+    unstuck(&mut client, &patch);
 
-    let until = Instant::now() + Duration::from_secs(4);
+    // No turn ever begins, and the limit passes many times over.
+    let until = Instant::now() + Duration::from_secs(2);
     while Instant::now() < until {
         assert_eq!(client.listed(&patch).stuck, None);
         thread::sleep(Duration::from_millis(50));
@@ -11646,7 +11691,6 @@ fn qa_a_reported_conductor_that_exits_leaves_the_next_one_unreported() {
 }
 
 #[test]
-#[ignore = "qa: the patch.resume reply leaves out a stuck Conductor"]
 fn qa_resume_of_a_patch_with_a_reported_conductor_replies_that_it_is_stuck() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
@@ -11662,7 +11706,6 @@ fn qa_resume_of_a_patch_with_a_reported_conductor_replies_that_it_is_stuck() {
 }
 
 #[test]
-#[ignore = "qa: the patch.rename reply leaves out a stuck Conductor"]
 fn qa_rename_of_a_patch_with_a_reported_conductor_replies_that_it_is_stuck() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
