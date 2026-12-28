@@ -14267,6 +14267,36 @@ fn a_notes_turn_that_comes_after_the_persons_cannot_act() {
     assert!(held(&mut conductor, ask).is_some());
 }
 
+/// A cron job or a `/loop` wakeup submits its prompt as if it were typed; the
+/// `Stop` before it listed the prompt, as 2.1.358 does.
+#[test]
+fn a_prompt_the_conductor_scheduled_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let mut tells = |event: &str, payload: Value| {
+        let hook = RunHookParams::new(HarnessId::ClaudeCode, event, payload);
+        let line = conductor.call(Method::RunHook(hook));
+        assert!(matches!(line, Line::Response(_)), "{line:?}");
+    };
+
+    let crons = serde_json::json!([{"id": "f3665bd8", "prompt": "rerun it"}]);
+    tells(
+        "stop",
+        serde_json::json!({"last_assistant_message": "noted", "session_crons": crons}),
+    );
+    tells(
+        "user-prompt-submit",
+        serde_json::json!({"prompt": "rerun it"}),
+    );
+    assert!(held(&mut conductor, ask).is_some());
+
+    type_into_conductor(&fixture, &mut client, &patch, "yes, rerun it");
+    eventually("the person's turn may act", || {
+        held(&mut conductor, ask).is_none().then_some(())
+    });
+}
+
 #[test]
 fn qa_another_background_tasks_end_doesnt_lift_the_hold() {
     let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
