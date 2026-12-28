@@ -383,7 +383,10 @@ fn the_order_of_the_rows_survives_a_restart(cx: &mut TestAppContext) {
     let (_dir, path) = folder();
     let patches = vec![row(1, "running", "alpha", 1), row(2, "running", "alpha", 2)];
     {
-        let (_shell, _tell, cx) = open(cx, Some(&path), patches.clone());
+        // They arrive once the start's own save is done.
+        let (_shell, tell, cx) = open(cx, Some(&path), Vec::new());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        say(&tell, Heard::Patches(patches.clone()), cx);
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
         cx.update(|window, _| window.remove_window());
