@@ -2384,6 +2384,49 @@ mod tests {
         assert_eq!(idle([0, 0, IDLE_DRAWS + 1]), [false, false, false]);
     }
 
+    // Seen with Claude Code 2.1.358: while a person types at its prompt the
+    // title stays `✳`, and each key redraws, about 1000 bytes in 10 s.
+    #[test]
+    #[ignore = "qa: a person who is typing into an untaken session has it ended under them"]
+    fn qa_a_session_a_person_is_typing_into_is_not_ended() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            scene.print("\x1b]0;✳ Claude Code\x07");
+            let until = Instant::now() + 2 * QA_WITHIN;
+            while !was_killed(&scene.host) && Instant::now() < until {
+                let _ = scene.host.write(&scene.terminal, b"a");
+                scene.print(&"a".repeat(40));
+                thread::sleep(Duration::from_millis(20));
+            }
+            ended = Some(was_killed(&scene.host));
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert_eq!(ended, Some(false), "ended while a person was typing");
+    }
+
+    // The titles Claude Code 2.1.358 sets as it starts behind a hook, between
+    // other sequences, one byte a write.
+    #[test]
+    fn qa_the_titles_of_a_start_behind_a_hook_are_read_byte_by_byte() {
+        let start = "\x1b[?2004h\x1b]0;Claude Code\x07\x1b]0;✳ Claude Code\x07\x1b[2J\
+            \x1b]8;;https://a.b\x1b\\link\x1b]8;;\x1b\\\x1b]0;◐ Claude Code\x07";
+        let done = format!("{start}\x1b[H\x1b]0;✳ Claude Code\x1b\\\x1b]9;4;0;\x07");
+        let bytes = |text: &str| -> Vec<Vec<u8>> { text.bytes().map(|b| vec![b]).collect() };
+
+        for (text, idle) in [(start, false), (done.as_str(), true)] {
+            let bytes = bytes(text);
+            let writes: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+            assert_eq!(idle_after_writing(&writes, 0), idle, "few bytes drawn");
+            assert_eq!(idle_after_writing(&writes, 9000), idle, "many bytes drawn");
+        }
+    }
+
     #[test]
     fn qa_a_slow_version_check_does_not_count_against_the_session() {
         let rig = Rig::new();
