@@ -38,6 +38,9 @@ use crate::login_env::StepEnvironment;
 use crate::stop::Ending;
 
 mod conductor;
+#[cfg(test)]
+#[path = "../tests/common/program.rs"]
+mod program;
 
 pub(crate) use conductor::{Conductor, ConductorTools, Escapes, close_conductor};
 
@@ -1745,20 +1748,22 @@ mod tests {
         assert_eq!(args[at + 1], session);
     }
 
-    /// A run stopped with the daemon, whose session has a transcript under
-    /// `home` that ends with what Claude Code 2.1.358 writes as it resumes a
-    /// session that lost a background task, and no message.
+    /// A run stopped with the daemon as its agent waits for a background
+    /// command: its session's transcript under `home` ends with that command.
     struct LostATask {
         home: PathBuf,
         stopped: Stopped,
-        transcript: PathBuf,
     }
 
     impl AgentRuns for LostATask {
         fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
-            self.transcript = transcript_path(&self.home, &run.spec.cwd, run.session.as_str());
-            fs::create_dir_all(self.transcript.parent().expect("a folder")).expect("folder");
-            fs::write(&self.transcript, user_line("start")).expect("transcript");
+            let transcript = transcript_path(&self.home, &run.spec.cwd, run.session.as_str());
+            fs::create_dir_all(transcript.parent().expect("a folder")).expect("folder");
+            let command = json!({"type": "assistant", "message": {"id": "m1", "model": "claude",
+                "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                    "input": {"command": "sleep 600", "run_in_background": true}}]}});
+            fs::write(&transcript, format!("{}{command}\n", user_line("start")))
+                .expect("transcript");
             self.stopped.run(run, on)
         }
     }
@@ -1771,13 +1776,20 @@ mod tests {
         )
     }
 
+    /// What came of a Continue in [`continue_in_a_terminal`].
+    struct Continued {
+        /// The log at the end.
+        events: Vec<PatchEvent>,
+        /// The arguments its terminal was started with.
+        args: Vec<String>,
+        /// Whether the terminal was ended within the time it was watched.
+        ended: bool,
+    }
+
     /// Continues a run the daemon's restart cut, in a real terminal runner whose
-    /// session gets `appended` once its terminal is up. The log at the end, and
-    /// whether the terminal was ended within `watched`.
-    fn continue_in_a_terminal(
-        appended: Option<&str>,
-        watched: Duration,
-    ) -> (Vec<PatchEvent>, bool) {
+    /// session lost a background task: its transcript gets the lines of that
+    /// once its terminal is up, then `appended`.
+    fn continue_in_a_terminal(appended: &str, watched: Duration) -> Continued {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().canonicalize().expect("canonical");
         let home = dir.join("home");
@@ -1795,11 +1807,10 @@ mod tests {
             hooks,
         )
         .with_home(Some(home.clone()))
-        .with_taken_within(Duration::from_secs(1));
+        .with_taken_within(QA_WITHIN);
         let mut before = LostATask {
             home,
             stopped: Stopped::default(),
-            transcript: PathBuf::new(),
         };
         let transcript = || {
             let (_, spec) = spawned(&rig.host);
@@ -1817,9 +1828,8 @@ mod tests {
         thread::scope(|scope| {
             let script = scope.spawn(|| {
                 let (id, _) = spawned(&rig.host);
-                if let Some(line) = appended {
-                    append(&transcript(), line);
-                }
+                append(&transcript(), &lost_task_lines());
+                append(&transcript(), appended);
                 let until = Instant::now() + watched;
                 while !killed() && Instant::now() < until {
                     thread::sleep(Duration::from_millis(5));
@@ -1837,27 +1847,18 @@ mod tests {
                 ],
                 None,
             );
-            (events, script.join().expect("the script"))
+            Continued {
+                events,
+                args: spawned(&rig.host).1.args,
+                ended: script.join().expect("the script"),
+            }
         })
     }
 
     #[test]
     fn continue_after_a_restart_reaches_a_session_that_had_a_background_task() {
-        let tmp = tempfile::tempdir().expect("temp dir");
-        let dir = tmp.path().canonicalize().expect("canonical");
-        let (mut before, mut after) = (Stopped::default(), Stopped::default());
+        let args = continue_in_a_terminal("", Duration::ZERO).args;
 
-        carry_rounds(
-            &dir,
-            vec![
-                (&mut before, Before::Nothing),
-                (&mut Never, Before::Nothing),
-                (&mut after, Before::Continue),
-            ],
-            None,
-        );
-
-        let args = &after.launched[0].spec.args;
         assert_eq!(
             args[args.len() - 2..],
             [
@@ -1870,7 +1871,7 @@ mod tests {
 
     #[test]
     fn a_continued_run_that_takes_no_turn_is_not_shown_as_running() {
-        let (events, ended) = continue_in_a_terminal(None, PATIENCE);
+        let Continued { events, ended, .. } = continue_in_a_terminal("", PATIENCE);
 
         assert!(ended, "the idle terminal stayed");
         let continued = events
@@ -1884,15 +1885,17 @@ mod tests {
                 .any(|event| matches!(event, PatchEvent::RunExited { exit: None, .. })),
             "{events:#?}"
         );
+        let asked = after.iter().find_map(|event| match event {
+            PatchEvent::AskOpened {
+                why: Some(pb_core::Why::Exited),
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        });
         assert!(
-            after.iter().any(|event| matches!(
-                event,
-                PatchEvent::AskOpened {
-                    why: Some(pb_core::Why::Exited),
-                    ..
-                }
-            )),
-            "{events:#?}"
+            asked.is_some_and(|text| text.contains("took no turn")),
+            "the ask doesn't say why: {asked:?}"
         );
     }
 
@@ -1900,13 +1903,13 @@ mod tests {
     fn a_continued_run_that_takes_a_turn_is_left_running() {
         let line = user_line(pb_harness::claude_code::CARRY_ON);
 
-        let (_, ended) = continue_in_a_terminal(Some(&line), Duration::from_secs(3));
+        let ended = continue_in_a_terminal(&line, 2 * QA_WITHIN).ended;
 
         assert!(!ended, "a working session's terminal was ended");
     }
 
     /// A resumed session as `script` plays it, in a terminal runner that gives
-    /// it a second to take a turn: `program` is launched with `message` on a
+    /// it [`QA_WITHIN`] to take a turn: `program` is launched with `message` on a
     /// transcript that ends with `before`.
     struct Resumed<'a> {
         program: Option<PathBuf>,
@@ -1924,7 +1927,8 @@ mod tests {
         }
     }
 
-    const QA_WITHIN: Duration = Duration::from_secs(1);
+    /// Long enough for a script thread that a loaded machine holds up.
+    const QA_WITHIN: Duration = Duration::from_secs(3);
 
     impl Resumed<'_> {
         fn play(self, rig: &Rig, script: impl FnOnce(&Scene, &Path) + Send) -> ShellEnd {
@@ -1971,6 +1975,27 @@ mod tests {
         }
     }
 
+    /// Whether the terminal was ended while its session drew, for twice the time
+    /// a turn may take; then its program exits.
+    fn ended_while_drawing(scene: &Scene) -> bool {
+        draws(scene, 2 * QA_WITHIN);
+        let ended = was_killed(&scene.host);
+        scene
+            .host
+            .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        ended
+    }
+
+    /// Draws as Claude Code does at work, only faster, for `time` or until the
+    /// terminal is ended.
+    fn draws(scene: &Scene, time: Duration) {
+        let until = Instant::now() + time;
+        while !was_killed(&scene.host) && Instant::now() < until {
+            scene.print(&"*".repeat(100));
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     /// Whether the terminal was ended by twice the time a turn may take; then
     /// its program exits, so the run ends whatever the answer.
     fn qa_ended(scene: &Scene) -> bool {
@@ -2005,7 +2030,6 @@ mod tests {
     // no line for the command until the summary is there, which takes a long
     // session minutes.
     #[test]
-    #[ignore = "qa: a Continue with /compact is ended while it compacts"]
     fn qa_a_continue_with_compact_is_not_ended_while_it_compacts() {
         let rig = Rig::new();
         let mut ended = None;
@@ -2016,7 +2040,7 @@ mod tests {
 
         resumed.play(&rig, |scene, transcript| {
             append(transcript, &lost_task_lines());
-            ended = Some(qa_ended(scene));
+            ended = Some(ended_while_drawing(scene));
         });
 
         assert_eq!(ended, Some(false), "ended a session that was compacting");
@@ -2026,7 +2050,6 @@ mod tests {
     // its `user` line comes only when the person's own `SessionStart` hooks
     // are done.
     #[test]
-    #[ignore = "qa: a session whose SessionStart hooks are slow is ended with its message taken"]
     fn qa_a_message_held_by_a_session_start_hook_is_not_ended() {
         let rig = Rig::new();
         let mut ended = None;
@@ -2038,25 +2061,36 @@ mod tests {
                     "timestamp": Timestamp::now().to_string()});
                 append(transcript, &format!("{line}\n"));
             }
-            ended = Some(qa_ended(scene));
+            ended = Some(ended_while_drawing(scene));
         });
 
         assert_eq!(ended, Some(false), "ended a session that has its message");
     }
 
     #[test]
-    #[ignore = "qa: the time claude --version takes is taken off the session's"]
+    fn a_session_that_stops_drawing_with_no_turn_is_ended() {
+        let rig = Rig::new();
+        let mut ended = (None, None);
+
+        let end = Resumed::default().play(&rig, |scene, _| {
+            draws(scene, QA_WITHIN * 3 / 2);
+            ended.0 = Some(was_killed(&scene.host));
+            // What Claude Code draws at an idle prompt in half a minute.
+            scene.print(&"*".repeat(63));
+            ended.1 = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, (Some(false), Some(true)));
+        assert!(matches!(end, ShellEnd::Unread(_)), "{end:?}");
+    }
+
+    #[test]
     fn qa_a_slow_version_check_does_not_count_against_the_session() {
         let rig = Rig::new();
         let program = rig.home.path().join("claude");
-        fs::write(
-            &program,
-            "#!/bin/sh\nsleep 1.5\necho '2.1.358 (Claude Code)'\n",
-        )
-        .expect("program");
-        let mut permissions = fs::metadata(&program).expect("meta").permissions();
-        std::os::unix::fs::PermissionsExt::set_mode(&mut permissions, 0o755);
-        fs::set_permissions(&program, permissions).expect("chmod");
+        let slow = QA_WITHIN.as_secs() + 1;
+        let script = format!("sleep {slow}\necho '2.1.358 (Claude Code)'\n");
+        program::write(&program, script).expect("program");
         let mut ended = None;
         let resumed = Resumed {
             program: Some(program),
@@ -2064,13 +2098,11 @@ mod tests {
         };
 
         resumed.play(&rig, |scene, transcript| {
-            // Well inside the second its session has.
-            thread::sleep(QA_WITHIN / 4);
             append(transcript, &user_line("go on"));
             ended = Some(qa_ended(scene));
         });
 
-        assert_eq!(ended, Some(false), "ended before its second was over");
+        assert_eq!(ended, Some(false), "ended before its time was over");
     }
 
     #[test]

@@ -1226,6 +1226,31 @@ fn terminal_exit_without_outcome_makes_run_exited_and_opens_next_ask() {
 }
 
 #[test]
+fn an_exited_ask_says_the_reason_the_daemon_gave() {
+    let text = format!(
+        "run `{}` exited before it was done: it took no turn",
+        key("impl", 1)
+    );
+
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(PatchCommand::TerminalExited {
+            exit: None,
+            reason: Some("it took no turn".to_string()),
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            outcome: None,
+            handoff: None,
+            restore_point: Some(restore_point()),
+            ask: ask_id(),
+            now: at(5),
+        })
+        .then([
+            run_exited("impl", 1),
+            ask_about("impl", 1, Why::Exited, &text, 5),
+        ]);
+}
+
+#[test]
 fn an_exited_ask_names_the_exit_and_its_signal() {
     let exit = |code| PatchCommand::TerminalExited {
         exit: Some(code),
