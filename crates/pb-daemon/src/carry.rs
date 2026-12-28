@@ -44,7 +44,7 @@ mod harness_ask;
 mod interrupt;
 mod notes;
 
-pub(crate) use notes::NOTE;
+pub(crate) use notes::{Kept, Queue};
 
 pub(crate) use interrupt::run_not_live;
 
@@ -618,8 +618,6 @@ pub(crate) struct CarriedPatch {
     opening: Option<Opening>,
     /// The current phase's number.
     phase: Option<PhaseNumber>,
-    /// Milestone notes made and not yet taken.
-    notes: Vec<String>,
     /// The current phase is a session: its runs' handoff is their last reply.
     session: bool,
     /// How many times the patch became finished.
@@ -775,11 +773,17 @@ impl CarriedPatch {
         events: &[PatchEvent],
     ) -> anyhow::Result<()> {
         log.append(events)?;
+        let mut made = Vec::new();
         for event in events {
             let before = self.before(event);
             self.apply(event);
             sink.event(event);
-            self.note(event, &before, &mut |text| sink.warning(text));
+            made.extend(self.notes_of(event, &before, &mut |text| sink.warning(text)));
+        }
+        // At once: the Conductor may not look for a while.
+        if !made.is_empty() {
+            notes::Queue::in_folder(&log.path().with_file_name("conductor"))
+                .update(|kept| kept.pending.extend(made));
         }
         Ok(())
     }

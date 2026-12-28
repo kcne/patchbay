@@ -22,7 +22,7 @@ use pb_harness::claude_code::{
     ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings, opening_message,
     transcript_interrupts, transcript_refusal, transcript_turns, transcript_usage,
 };
-use pb_proto::RunHookResult;
+use pb_proto::{RunHookParams, RunHookResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalHost, TerminalSpec};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -31,7 +31,7 @@ pub(crate) use self::talk::Escapes;
 use self::talk::{Drawn, Heard, Moment, Talk};
 use super::{START_SIZE, Tail, claude_version, has_transcript, signal_number, transcript_path};
 use crate::carry::agent::{patchbay_binary, run_jobs};
-use crate::carry::{Clock, Ledger, NOTE, Opening};
+use crate::carry::{Clock, Ledger, Opening, Queue};
 use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::recording::{Recording, Recordings};
@@ -42,7 +42,15 @@ use crate::world::SystemClock;
 mod notes;
 mod talk;
 mod turn;
-mod typing;
+
+/// The patch's folder for its Conductor's files.
+fn conductor_folder(tools: &ConductorTools<'_>) -> PathBuf {
+    tools
+        .data
+        .join("patches")
+        .join(tools.patch.to_string())
+        .join("conductor")
+}
 
 /// A Conductor that ends this soon after it opened ended quickly; twice in a
 /// row leaves the patch stuck.
@@ -91,8 +99,8 @@ pub(crate) struct Conductor<'a> {
     heard: HashSet<String>,
     /// What each session cost when its Conductor ended.
     costs: HashMap<String, f64>,
-    /// Milestone notes still to be typed, oldest first.
-    notes: Vec<String>,
+    /// Milestone notes not yet taken.
+    notes: notes::Notes,
 }
 
 /// An open Conductor.
@@ -141,10 +149,10 @@ struct Open {
     since: Timestamp,
     /// What its run uses.
     used: Used,
-    /// Notes typed into it whose turn hasn't begun.
-    noting: Option<notes::Typed>,
-    /// Notes it never got, to type again.
-    unsent: Vec<String>,
+    /// The newest `wake` hook that waits for notes.
+    waiter: Option<notes::Waiter>,
+    /// How long it has to have waited.
+    wake_age: Duration,
 }
 
 /// What a run has used so far, over the sessions it moved through.
@@ -190,9 +198,16 @@ enum UnderWay {
 impl Open {
     /// What arrived, waiting up to `wait` for it.
     fn next_event(&mut self, wait: Duration) -> Option<Event> {
-        self.kept
-            .take()
-            .or_else(|| self.events.recv_timeout(wait).ok())
+        if let Some(event) = self.kept.take() {
+            return Some(event);
+        }
+        loop {
+            match self.events.recv_timeout(wait).ok()? {
+                // It only waits: it tells nothing of a turn.
+                Event::Hook(call) if call.params.event == "wake" => self.waits(call),
+                event => return Some(event),
+            }
+        }
     }
 
     /// Whether it is in a turn, or still has the time to begin its launch's.
@@ -279,6 +294,7 @@ impl Open {
 
 impl<'a> Conductor<'a> {
     pub(crate) fn new(tools: ConductorTools<'a>) -> Self {
+        let notes = notes::Notes::new(Queue::in_folder(&conductor_folder(&tools)));
         Self {
             tools,
             open: None,
@@ -286,13 +302,15 @@ impl<'a> Conductor<'a> {
             failure: None,
             heard: HashSet::new(),
             costs: HashMap::new(),
-            notes: Vec::new(),
+            notes,
         }
     }
 
     /// Whether it is in a turn, a run's or not.
     pub(crate) fn busy(&mut self) -> bool {
-        self.open.as_mut().is_some_and(Open::busy)
+        self.open
+            .as_mut()
+            .is_some_and(|open| open.busy() || self.notes.waking(open.taken_within))
     }
 
     /// Whether a run's message is still to be typed: its turn isn't the
@@ -386,11 +404,8 @@ impl<'a> Conductor<'a> {
     /// Lets the open one go: its token and, if it still runs, its program.
     fn forget(&mut self) {
         if let Some(open) = self.open.take() {
-            // Typed and never taken: the next one gets them.
-            if let Some(typed) = open.noting {
-                self.notes.splice(0..0, typed.lines);
-            }
-            self.notes.splice(0..0, open.unsent);
+            // Handed over and never taken: the next one gets them.
+            self.notes.requeue();
             if open.heard {
                 self.heard.insert(open.session.as_str().to_string());
             }
@@ -630,8 +645,8 @@ impl<'a> Conductor<'a> {
             refusal: None,
             since,
             used: Used::default(),
-            noting: None,
-            unsent: Vec::new(),
+            waiter: None,
+            wake_age: delay("PATCHBAY_WAKE_AGE_MS", notes::WAKE_AGE),
         });
         match spawned {
             Ok(output) => {
@@ -666,24 +681,15 @@ impl<'a> Conductor<'a> {
             &ledger.carried.repo()?,
             self.tools.home.as_deref(),
         )?;
-        let plugin = self.folder().join("plugin");
+        let plugin = conductor_folder(&self.tools).join("plugin");
         write_run_plugin(&plugin, skill, &folder)
             .with_context(|| format!("couldn't write the plugin at {}", plugin.display()))?;
         Ok(Some(plugin))
     }
 
-    /// The patch's folder for its Conductor's files.
-    fn folder(&self) -> PathBuf {
-        self.tools
-            .data
-            .join("patches")
-            .join(self.tools.patch.to_string())
-            .join("conductor")
-    }
-
     /// The Conductor's `settings.json`, written fresh for each launch.
     fn write_settings(&self) -> anyhow::Result<PathBuf> {
-        let folder = self.folder();
+        let folder = conductor_folder(&self.tools);
         let patchbay = patchbay_binary();
         let file = conductor_settings(&RunSettings {
             mode: StepMode::Interactive,
@@ -760,11 +766,8 @@ impl<'a> Conductor<'a> {
         // notification is nobody's: only what the person typed is theirs. On a
         // session phase with no run live, it is what `patch.continue` would
         // record.
-        let typed_note = call.params.payload["prompt"]
-            .as_str()
-            .is_some_and(|prompt| prompt.starts_with(NOTE));
-        if note(open, &call) != Heard::Message
-            || typed_note
+        self.notes.heard(&call.params);
+        if note(open, &call.params) != Heard::Message
             || !ledger.carried.in_session()
             || run_wanted(ledger)
         {
@@ -900,8 +903,7 @@ fn told(briefed: bool, brief: &str, message: &str) -> String {
 /// Keeps what any hook of the Conductor's tells of its session and its turn,
 /// after what the transcript told before a turn's hook. What it told of the
 /// turn.
-fn note(open: &mut Open, call: &HookCall) -> Heard {
-    let hook = &call.params;
+fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
     let payload = &hook.payload;
     let before = open.transcript_path();
     if let Some(path) = payload["transcript_path"].as_str() {
@@ -937,18 +939,5 @@ fn note(open: &mut Open, call: &HookCall) -> Heard {
         }
         _ => {}
     }
-    let heard = open.talk.hear(hook, Moment::now());
-    // A notification's turn takes nothing of theirs: a picker may be open.
-    if matches!(heard, Heard::Message | Heard::Launch) {
-        open.escapes.prompted(open.terminal, call.at);
-    }
-    if heard == Heard::Message
-        && let Some(typed) = open.noting.take()
-        // Their own prompt without the note they typed after: it didn't go.
-        && open.escapes.typed_since(open.terminal, typed.at)
-        && !payload["prompt"].as_str().is_some_and(|prompt| prompt.contains(NOTE))
-    {
-        open.unsent = typed.lines;
-    }
-    heard
+    open.talk.hear(hook, Moment::now())
 }

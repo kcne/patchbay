@@ -165,8 +165,8 @@ The harness session every patch has for its whole life, across phases: the patch
 Code: `TerminalKind::Conductor`, `by = "conductor"` (`By::Conductor`), `[conductor]`. _Avoid:_ assistant, copilot, chat agent, main agent, orchestrator (that one answers on its own).
 
 **Milestone note**
-A short line the daemon types into the Conductor's session when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. Notes wait while the Conductor is mid-turn, or while the person has typed into it since its last prompt, then arrive together. A workflow's `[conductor]` table picks which it gets.
-Code: `milestones` in `[conductor]`. _Avoid:_ notification (that is the macOS one), event (that is the log's), ping.
+A short line the daemon tells the Conductor when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. A hook of the Conductor's `claude` waits for them and wakes it: nothing is typed, and those that came together arrive together. A workflow's `[conductor]` table picks which it gets.
+Code: `milestones` in `[conductor]`, `patchbay hook wake`. _Avoid:_ notification (that is the macOS one), event (that is the log's), ping.
 
 **Patch title**
 The patch's display title, 3–6 words, set by the Conductor through a tool or by the person; until there is one, the brief's first line stands in. A title the person set is never overwritten. The patch name stays the handle for the branch and the CLI.

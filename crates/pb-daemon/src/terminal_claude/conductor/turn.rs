@@ -27,7 +27,7 @@ const BEFORE_ENTER: Duration = Duration::from_millis(100);
 
 /// How long after an Enter that sent nothing, as while `claude` starts,
 /// another is sent.
-pub(super) const ENTER_AGAIN: Duration = Duration::from_secs(2);
+const ENTER_AGAIN: Duration = Duration::from_secs(2);
 
 /// How long after a turn's end its status line, with the turn's cost, may come.
 const COST_WITHIN: Duration = Duration::from_secs(1);
@@ -147,7 +147,8 @@ impl Conductor<'_> {
             }
             match event {
                 Some(Event::Hook(call)) => {
-                    let heard = note(open, &call);
+                    self.notes.heard(&call.params);
+                    let heard = note(open, &call.params);
                     if message.begins(heard) {
                         open.begins(on);
                         message = Message::Taken;
@@ -202,12 +203,12 @@ impl Conductor<'_> {
                                 .to_string(),
                         );
                     }
-                    // Typed notes have yet to begin their turn.
-                    Message::Waits if !busy && !open.noting_in_time() => {
+                    // A note may be waking it: the message waits for that turn.
+                    Message::Waits if !busy && !self.notes.waking(open.taken_within) => {
                         start = open.counts();
                         on(AgentSignal::Starting);
                         let text = open.told(&turn);
-                        if let Err(error) = type_in(host, open.terminal, &text, || true) {
+                        if let Err(error) = type_in(host, open.terminal, &text) {
                             break ShellEnd::NotStarted(format!(
                                 "couldn't type into the Conductor: {error}"
                             ));
@@ -218,8 +219,6 @@ impl Conductor<'_> {
                             entered: now,
                         };
                     }
-                    // Nobody else enters them again while a run waits.
-                    Message::Waits if open.noting_in_time() => open.enter_again(host),
                     // Under a turn `claude` started meanwhile it waits.
                     Message::Typed { entered, .. } if busy => {
                         message = Message::Typed {
@@ -345,7 +344,7 @@ impl Open {
         while self.cost_usd.is_some() && Instant::now() < until {
             match self.next_event(HOOK_POLL) {
                 Some(Event::Hook(call)) if call.params.event == "statusline" => {
-                    note(self, &call);
+                    note(self, &call.params);
                     let _ = call.reply.send(Ok(RunHookResult::new(None)));
                     return;
                 }
@@ -360,22 +359,17 @@ impl Open {
     }
 }
 
-/// Types `message` into `terminal` as a paste, then sends it with Enter, unless
-/// `enter` says no by then.
-pub(super) fn type_in(
+/// Types `message` into `terminal` as a paste, then sends it with Enter.
+fn type_in(
     host: &dyn TerminalHost,
     terminal: TerminalId,
     message: &str,
-    enter: impl FnOnce() -> bool,
 ) -> Result<(), pb_pty::Error> {
     // An Esc in the message would end the paste early.
     let message = message.replace(char::from(ESC), "");
     host.write(&terminal, format!("\x1b[200~{message}\x1b[201~").as_bytes())?;
     thread::sleep(BEFORE_ENTER);
-    if enter() {
-        host.write(&terminal, b"\r")?;
-    }
-    Ok(())
+    host.write(&terminal, b"\r")
 }
 
 /// How a turn whose Conductor ended comes to an end: never a clean one, since
@@ -393,42 +387,5 @@ fn exit_of(report: Option<&ExitReport>, session_ended: bool) -> ShellEnd {
             ShellEnd::Unread("the Conductor's session ended during the turn".to_string())
         }
         _ => ShellEnd::Unread("the Conductor exited during the turn".to_string()),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::path::PathBuf;
-
-    use pb_pty::TerminalSpec;
-    use pb_pty::fake::{Call, FakeHost};
-
-    use super::*;
-
-    #[test]
-    fn the_enter_is_held_back_when_asked_to() {
-        let host = FakeHost::new();
-        let terminal = TerminalId::from_uuid(uuid::Uuid::new_v4());
-        let spec = TerminalSpec {
-            program: "claude".to_string(),
-            args: Vec::new(),
-            workdir: PathBuf::from("."),
-            env: Vec::new(),
-            exact_env: false,
-            size: crate::terminal_claude::START_SIZE,
-        };
-        host.spawn(terminal, spec).expect("spawn");
-
-        type_in(&host, terminal, "a note", || false).expect("typed");
-
-        let written: Vec<Vec<u8>> = host
-            .calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                Call::Write { bytes, .. } => Some(bytes),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(written, [b"\x1b[200~a note\x1b[201~"]);
     }
 }
