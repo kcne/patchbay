@@ -110,7 +110,7 @@ fn rows_by_patch(queue: &[AskView]) -> Vec<(PatchId, Vec<AskView>)> {
 }
 
 /// How long an ask opened at `opened` has waited at `now`, both epoch seconds.
-fn age_text(now: i64, opened: i64) -> String {
+pub(crate) fn age_text(now: i64, opened: i64) -> String {
     duration_text(now - opened)
 }
 

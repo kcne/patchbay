@@ -38,6 +38,7 @@ actions!(
         ReportIssue,
         NewShell,
         OpenInGhostty,
+        SearchPatches,
         CloseTab,
         PreviousTab,
         NextTab,
@@ -144,6 +145,7 @@ pub(crate) fn menus(state: &MenuState) -> Vec<Menu> {
                 MenuItem::action(Kind::Rail.title(), AddRail),
             ])),
             MenuItem::separator(),
+            MenuItem::action("Search patches…", SearchPatches),
             MenuItem::action("Reset layout", ResetLayout),
             MenuItem::submenu(Menu::new("Theme").items([
                 theme(Some(Appearance::Dark), MenuItem::action("Dark", ThemeDark)),

@@ -1493,12 +1493,12 @@ fn a_resume_sent_with_a_pause_waits_for_it_and_carries_on() {
     let fixture = Fixture::new();
     let interrupted = fixture.root.join("interrupted");
     // The first call marks the pause's interrupt, then takes a while to end.
+    // It traps before its init line: the pause may follow that line at once.
     fixture.fake(&format!(
-        "{}\nif [ $n = 1 ]; then\n\
-         trap 'touch {}; sleep 1; exit 130' INT\n\
-         {}\nfi\n{WRITE_HANDOFF}",
-        Fixture::init_line(),
+        "if [ $n = 1 ]; then trap 'touch {}; sleep 1; exit 130' INT; fi\n\
+         {}\nif [ $n = 1 ]; then\n{}\nfi\n{WRITE_HANDOFF}",
         interrupted.display(),
+        Fixture::init_line(),
         until_exists(&fixture.root.join("never"))
     ));
     let _daemon = fixture.serve();
@@ -8217,7 +8217,7 @@ fn qa_a_pause_that_kills_the_hook_with_claude_records_no_answer() {
     // As real Claude Code: SIGINT doesn't end it at once, and its
     // `patchbay hook` child is in its process group, so it dies first.
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; sleep 1; exit 130' INT TERM\n{}",
+        "trap 'touch {calls}/interrupted; sleep 1; exit 130' INT TERM\n{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\n{}",
         Fixture::init_line(),
         until_exists(&release),
         calls = calls.display()
@@ -8278,7 +8278,7 @@ fn qa_a_new_request_while_a_pause_ends_the_run_gets_no_decision_and_records_no_a
     // As real Claude Code: SIGINT doesn't end it at once. It exits only once
     // the second request was answered, however slow the machine.
     fixture.fake(&format!(
-        "{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\ntrap 'touch {calls}/interrupted; {answered}; exit 130' INT TERM\n{}",
+        "trap 'touch {calls}/interrupted; {answered}; exit 130' INT TERM\n{}\necho \"$PATCHBAY_TOKEN\" > {calls}/token-$n\n{}",
         Fixture::init_line(),
         until_exists(&release),
         calls = calls.display(),
@@ -9172,7 +9172,7 @@ fn a_queue_answer_after_a_terminal_yes_is_rejected() {
 }
 
 #[test]
-fn a_terminal_yes_after_the_stop_closed_the_ask_leaves_the_run_whole() {
+fn a_terminal_yes_after_a_blocked_stop_answers_the_ask_and_leaves_the_run_whole() {
     let fixture = Fixture::new();
     let release = fixture.root.join("release");
     let _daemon = fixture.serve();
@@ -9184,13 +9184,11 @@ fn a_terminal_yes_after_the_stop_closed_the_ask_leaves_the_run_whole() {
 
     assert_eq!(or_panic(ran, "the tool hook"), None);
     assert_eq!(hook_reply(hook), None, "the held hook goes");
+    // A blocked stop ends no run, so the ask was still open (#454).
     let answered = answered_events(&fixture, &patch);
-    assert!(
-        answered
-            .iter()
-            .all(|answered| answered["via"] != "terminal"),
-        "{answered:#?}"
-    );
+    assert_eq!(answered.len(), 1, "{answered:#?}");
+    assert_eq!(answered[0]["choice"], "allow");
+    assert_eq!(answered[0]["via"], "terminal");
     or_panic(fs::write(&release, ""), "release");
     let ended = eventually("the run ends", || {
         let log = fixture.log(&patch);
@@ -14696,4 +14694,267 @@ fn a_prompt_claude_code_submits_itself_doesnt_lift_the_hold() {
 
         assert!(held(&mut conductor, ask).is_some(), "{prompt}");
     }
+}
+
+// ── qa: a reviewed interactive run (#454, D46), through the actor ────────
+
+/// An interactive agent step reviewed by a person, and a fake `claude` that
+/// stops with a handoff at once and again after each line typed into it.
+fn qa_reviewed_run(fixture: &Fixture, client: &mut Client) -> (String, AskView) {
+    let typed = fixture.root.join("calls").join("typed-run");
+    fixture.fake(&format!(
+        "work() {{ mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"; printf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"; stopping 'Done.'; }}\n\
+         echo $$ > {pids}\nwork\n\
+         while IFS= read -r line; do\n\
+         line=$(printf '%s' \"$line\" | tr -d '\\033' | sed 's/\\[20[01]~//g')\n\
+         [ \"$line\" ] || continue\n\
+         printf '%s\\n' \"$line\" >> {typed}\n\
+         work\ndone",
+        pids = fixture.root.join("calls").join("pid").display(),
+        typed = typed.display(),
+    ));
+    let workflow = "name = \"Work\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"agent\"\nharness = \"claude-code\"\nmode = \"interactive\"\nreview = { by = \"human\" }\n";
+    let patch = or_panic(
+        client.start(fixture.start_params(workflow, "reviewed")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.kind, pb_core::AskKind::Review, "{ask:?}");
+    (patch, ask)
+}
+
+fn qa_review(ask: AskId, review: pb_proto::ReviewAnswer, text: Option<&str>) -> AskAnswer {
+    AskAnswer {
+        ask,
+        choice: None,
+        text: text.map(str::to_string),
+        action: None,
+        review: Some(review),
+        confirm: false,
+    }
+}
+
+fn qa_run_pid(fixture: &Fixture) -> String {
+    let pid = fixture.root.join("calls").join("pid");
+    or_panic(fs::read_to_string(pid), "pid").trim().to_string()
+}
+
+fn qa_count(fixture: &Fixture, patch: &str, kind: &str) -> usize {
+    fixture
+        .log_types(patch)
+        .iter()
+        .filter(|logged| *logged == kind)
+        .count()
+}
+
+#[test]
+fn qa_changes_then_approve_over_rpc_in_one_terminal() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, ask) = qa_reviewed_run(&fixture, &mut client);
+    let pid = qa_run_pid(&fixture);
+    assert!(alive(&pid), "the terminal is open");
+
+    let changes = pb_proto::ReviewAnswer::Changes { fresh: false };
+    or_panic(
+        client.answer_with(qa_review(ask.id, changes, Some("rename X"))),
+        "changes",
+    );
+    let again = eventually("a second review", || {
+        client
+            .asks()
+            .into_iter()
+            .find(|open| open.patch.to_string() == patch && open.id != ask.id)
+    });
+    let typed = fixture.root.join("calls").join("typed-run");
+    assert_eq!(or_panic(fs::read_to_string(typed), "typed"), "rename X\n");
+    assert_eq!(qa_run_pid(&fixture), pid, "the same process");
+
+    let approve = pb_proto::ReviewAnswer::Approve;
+    or_panic(
+        client.answer_with(qa_review(again.id, approve, None)),
+        "approve",
+    );
+    eventually("the terminal is closed", || (!alive(&pid)).then_some(()));
+    assert_eq!(qa_count(&fixture, &patch, "RunDone"), 1);
+    assert_eq!(qa_count(&fixture, &patch, "RunExited"), 0);
+    assert!(client.listed(&patch).stuck.is_none());
+}
+
+#[test]
+fn qa_pause_under_review_ends_the_terminal_and_changes_resume_the_session() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, ask) = qa_reviewed_run(&fixture, &mut client);
+    let pid = qa_run_pid(&fixture);
+
+    or_panic(client.pause(&patch), "pause");
+    eventually("the terminal is closed", || (!alive(&pid)).then_some(()));
+    let open: Vec<AskId> = client.asks().iter().map(|open| open.id).collect();
+    assert_eq!(open, [ask.id], "the review stands while paused");
+
+    let changes = pb_proto::ReviewAnswer::Changes { fresh: false };
+    or_panic(
+        client.answer_with(qa_review(ask.id, changes, Some("rename X"))),
+        "changes",
+    );
+    eventually("a second review", || {
+        client
+            .asks()
+            .into_iter()
+            .find(|open| open.patch.to_string() == patch && open.id != ask.id)
+    });
+    let args = fixture.argv(2);
+    assert!(args.iter().any(|arg| arg == "--resume"), "{args:?}");
+    assert!(args.iter().any(|arg| arg.contains("rename X")), "{args:?}");
+    assert!(client.listed(&patch).stuck.is_none());
+}
+
+#[test]
+fn qa_close_under_review_ends_the_terminal_and_the_patch() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, _) = qa_reviewed_run(&fixture, &mut client);
+    let pid = qa_run_pid(&fixture);
+
+    let closed = client.close(
+        &patch,
+        pb_proto::Resolution::Dropped,
+        pb_proto::Cleanup::Delete,
+        true,
+    );
+
+    assert_eq!(or_panic(closed, "close").status, PatchStatus::Closed);
+    eventually("the terminal is closed", || (!alive(&pid)).then_some(()));
+    eventually("the queue is empty", || {
+        client.asks().is_empty().then_some(())
+    });
+    eventually("the workdir is gone", || {
+        (qa_count(&fixture, &patch, "WorkdirRemoved") == 1).then_some(())
+    });
+}
+
+#[test]
+fn qa_close_under_review_with_a_permission_open_empties_the_queue() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    fixture.fake(&format!(
+        "echo \"$PATCHBAY_TOKEN\" > {calls}/token-$n\n\
+         mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"; printf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"\n\
+         stopping 'Done.'\nwhile IFS= read -r line; do :; done",
+        calls = fixture.root.join("calls").display(),
+    ));
+    let workflow = AGENT.replace("headless", "interactive") + "review = { by = \"human\" }\n";
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "reviewed")),
+        "patch.start",
+    );
+    let review = client.ask_of(&patch);
+    assert_eq!(review.kind, pb_core::AskKind::Review);
+    let hook = request_permission(worker(&fixture, 1));
+    let permission = ask_after(&mut client, review.id);
+    assert_eq!(permission.kind, pb_core::AskKind::Permission);
+
+    let closed = client.close(
+        &patch,
+        pb_proto::Resolution::Dropped,
+        pb_proto::Cleanup::Keep,
+        true,
+    );
+
+    assert_eq!(or_panic(closed, "close").status, PatchStatus::Closed);
+    let _ = hook.join();
+    eventually("the queue is empty", || {
+        client.asks().is_empty().then_some(())
+    });
+    assert!(answered_events(&fixture, &patch).is_empty());
+}
+
+#[test]
+fn qa_a_headless_reviewed_run_that_ends_with_a_permission_open_asks_only_its_review() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {}/token-$n\n\
+         mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"; printf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"\n{}",
+        Fixture::init_line(),
+        fixture.root.join("calls").display(),
+        until_exists(&release),
+    ));
+    let workflow = format!("{AGENT}review = {{ by = \"human\" }}\n");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "reviewed")),
+        "patch.start",
+    );
+    let hook = request_permission(worker(&fixture, 1));
+    let permission = client.ask_of(&patch);
+    assert_eq!(permission.kind, pb_core::AskKind::Permission);
+    or_panic(fs::write(&release, ""), "release");
+
+    let review = ask_after(&mut client, permission.id);
+    let _ = hook.join();
+
+    assert_eq!(review.kind, pb_core::AskKind::Review);
+    let open: Vec<AskId> = client.asks().iter().map(|open| open.id).collect();
+    assert_eq!(open, [review.id]);
+    assert_eq!(qa_count(&fixture, &patch, "RunExited"), 1);
+    let approve = pb_proto::ReviewAnswer::Approve;
+    or_panic(
+        client.answer_with(qa_review(review.id, approve, None)),
+        "approve",
+    );
+    assert!(client.asks().is_empty());
+    assert_eq!(client.listed(&patch).status, PatchStatus::Finished);
+}
+
+#[test]
+fn qa_changes_fresh_under_review_closes_the_terminal_and_starts_a_new_session() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (patch, ask) = qa_reviewed_run(&fixture, &mut client);
+    let pid = qa_run_pid(&fixture);
+
+    let fresh = pb_proto::ReviewAnswer::Changes { fresh: true };
+    or_panic(
+        client.answer_with(qa_review(ask.id, fresh, Some("rename X"))),
+        "changes fresh",
+    );
+    let again = eventually("the new run's review", || {
+        client
+            .asks()
+            .into_iter()
+            .find(|open| open.patch.to_string() == patch && open.id != ask.id)
+    });
+
+    assert_eq!(
+        again.run.map(|run| run.to_string()).as_deref(),
+        Some("p1/work#2")
+    );
+    assert!(!alive(&pid), "the first run's terminal is closed");
+    assert!(!fixture.root.join("calls").join("typed-run").exists());
+    let args = fixture.argv(2);
+    assert!(!args.iter().any(|arg| arg == "--resume"), "{args:?}");
+    assert!(args.iter().any(|arg| arg.contains("rename X")), "{args:?}");
+    // The answered run's recording still ends with its done frame.
+    let first = fixture
+        .log(&patch)
+        .into_iter()
+        .find(|event| event["type"] == "TerminalStarted")
+        .and_then(|event| event["terminal"].as_str().map(str::to_string));
+    let file = format!("{}.pbrec", first.unwrap_or_default());
+    let text = fs::read_to_string(fixture.home.join("recordings").join(file));
+    let text = or_panic(text, "the recording");
+    let last = text.lines().last().unwrap_or_default();
+    let line: pb_proto::RecordingLine = or_panic(serde_json::from_str(last), "a line");
+    assert!(
+        matches!(line.frame.kind, Some(pb_proto::FrameKind::Done(_))),
+        "{last}"
+    );
 }

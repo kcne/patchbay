@@ -6,10 +6,10 @@ use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
 use xtask::{
     deps, gate, green, ledger, licence, lock, packet, ready, schema, test_programs, tests_first,
-    touched, workspace,
+    touched, vt, workspace,
 };
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger | packet <issue>>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger | packet <issue> | vt>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,6 +25,10 @@ fn main() -> Result<ExitCode> {
     }
     if args.first().map(String::as_str) == Some("packet") {
         return run_packet(&root, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("vt") {
+        vt::run(&root)?;
+        return Ok(ExitCode::SUCCESS);
     }
     let members = workspace::load(&root)?;
 

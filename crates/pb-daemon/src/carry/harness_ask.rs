@@ -12,6 +12,7 @@ use pb_proto::{RpcError, RunHookParams, RunHookResult};
 use serde_json::Value;
 use tokio::sync::oneshot;
 
+use super::review::Reviewed;
 use super::{CarriedPatch, Clock, EventSink, Ids, LiveAnswer, LiveCommands, Refused};
 use crate::log::PatchLog;
 
@@ -234,8 +235,8 @@ impl CarriedPatch {
             via,
             now: hook_world.clock.now(),
         };
-        // The core may have closed the ask already, at a blocked stop or a
-        // review: then there is nothing to record, but the hook still goes.
+        // The core may have closed the ask already, at the run's end: then
+        // there is nothing to record, but the hook still goes.
         let decided = match self.decide(&cmd) {
             Ok(decided) => decided,
             Err(PatchError::AskNotOpen(_)) => Vec::new(),
@@ -260,21 +261,38 @@ impl CarriedPatch {
         (key, terminal): (&RunKey, TerminalId),
         (held, ending): (&mut Option<HeldAsk>, bool),
         live: Option<&mut (dyn LiveCommands + '_)>,
-    ) -> anyhow::Result<()> {
+    ) -> anyhow::Result<Option<Reviewed>> {
         let Some(live) = live else {
-            return Ok(());
+            return Ok(None);
         };
         if self.release_gone_hook(log, (&mut *events, clock), (key, terminal), (held, ending))? {
             live.asks_changed(self.open_asks());
         }
+        let mut reviewed = None;
         live.answers(&mut |answer| {
             let hook_world = HookWorld {
                 clock,
                 ids: &mut *ids,
                 events: &mut *events,
             };
-            self.answer_held(log, hook_world, (key, terminal), held, answer)
-        })
+            if self.review_ask(key) != Some(answer.ask) {
+                return self.answer_held(log, hook_world, (key, terminal), held, answer);
+            }
+            let answered = self.answer_live_review(log, hook_world, held.is_some(), answer)?;
+            Ok(answered.map(|then| {
+                // A run that ends takes its harness ask with it.
+                if matches!(then, Some(Reviewed::Ends))
+                    && let Some(held) = held.take()
+                {
+                    let _ = held.reply.send(Ok(RunHookResult::new(None)));
+                }
+                if then.is_some() {
+                    reviewed = then;
+                }
+                self.open_asks()
+            }))
+        })?;
+        Ok(reviewed)
     }
 
     /// A client's answer to the held ask: recorded, then replied to the hook,
@@ -299,7 +317,7 @@ impl CarriedPatch {
                 "claude no longer waits on that ask: it is closing".to_string(),
             )));
         }
-        if answer.acts {
+        if answer.acts || answer.review.is_some() {
             let takes = match waiting.waits {
                 Waits::Permission(_) => "allow, always or deny",
                 Waits::Question { .. } => "a choice or text",
