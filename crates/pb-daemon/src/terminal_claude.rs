@@ -3042,6 +3042,90 @@ mod tests {
         });
     }
 
+    /// Invalid stops under review, blocked, up to `times`.
+    fn qa_blocked_under_review(run: &Playing<'_>, times: usize) {
+        fs::remove_file(&run.handoff).expect("remove");
+        for _ in 0..times {
+            let reply = wait_for(run.scene.hook("stop", json!({})));
+            assert!(reply.expect("answered").reply.is_some(), "blocked");
+        }
+    }
+
+    /// Counts across the process: nextest gives each test its own.
+    #[test]
+    fn qa_a_block_then_changes_counts_the_run_once() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            qa_blocked_under_review(run, 1);
+            assert_eq!(running(), 1, "claude goes on");
+
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
+            run.a_moment();
+            assert_eq!(running(), 1, "one run, counted once");
+
+            run.stops("Renamed.");
+            assert_eq!(running(), 0, "a valid stop idles it");
+            run.scene.exit(1);
+        });
+
+        assert_eq!(running(), 0);
+    }
+
+    /// Counts across the process: nextest gives each test its own.
+    #[test]
+    fn qa_a_valid_stop_after_a_block_under_review_idles_the_run() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            qa_blocked_under_review(run, 1);
+            run.stops("Done again.");
+            assert_eq!(running(), 0, "it waits for review again");
+
+            // Only a stop changes the count: other hooks let go don't.
+            run.a_moment();
+            assert_eq!(running(), 0);
+            qa_blocked_under_review(run, 1);
+            run.a_moment();
+            assert_eq!(running(), 1, "still working");
+            assert_eq!(run.desk.review(ReviewAnswer::Approve, None), Ok(()));
+            run.dies_killed();
+        });
+
+        assert_eq!(running(), 0, "the end leaves no count behind");
+    }
+
+    /// Counts across the process: nextest gives each test its own.
+    #[test]
+    fn qa_out_of_blocks_before_any_review_still_counts_the_run() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            for _ in 0..2 {
+                let reply = wait_for(run.scene.hook("stop", json!({})));
+                assert!(reply.expect("answered").reply.is_some(), "blocked");
+                assert_eq!(running(), 1, "counted once");
+            }
+            let reply = wait_for(run.scene.hook("stop", json!({})));
+            assert_eq!(reply.expect("answered").reply, None, "out of blocks");
+            assert!(run.desk.review_ask().is_none());
+            assert_eq!(running(), 1, "no review to wait for");
+            run.scene.exit(1);
+        });
+
+        assert_eq!(running(), 0);
+    }
+
     #[test]
     fn qa_out_of_blocks_with_a_permission_open_ends_on_one_ask() {
         let (_tmp, dir) = carried_dir();
