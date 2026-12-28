@@ -325,3 +325,18 @@ fn declared_files_are_read_as_issues_write_them() {
     assert!(files.contains("1 outside"), "{files}");
     assert!(files.contains("`crates/pb-ui/src/c.rs`"), "{files}");
 }
+
+#[test]
+fn a_negated_files_entry_declares_nothing() {
+    let fixture = Fixture::new();
+    fixture.write("crates/pb-git/src/a.rs", "// a\n");
+    fixture.write("crates/pb-ui/src/c.rs", "// c\n");
+    fixture.write("tools/xtask/src/d.rs", "// d\n");
+    fixture.commit();
+    let body = "### Files\n\n`tools/xtask/`. No `pb-git` changes, and not `pb-ui`.\n";
+
+    let packet = packet(&fixture.sources(Some(body)));
+
+    let files = field(&packet, "Files");
+    assert!(files.contains("2 outside"), "{files}");
+}
