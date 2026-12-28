@@ -2158,6 +2158,74 @@ mod tests {
         assert!(matches!(end, ShellEnd::Unread(_)), "{end:?}");
     }
 
+    // Measured with Claude Code 2.1.358 and `statusLine.refreshInterval: 1` in
+    // the person's settings, which Patchbay's own `statusLine` doesn't undo: at
+    // its prompt it draws 417 to 584 bytes in 10 s, as much as one at work with
+    // `prefersReducedMotion`. Its title does tell them apart: `✳` at the prompt,
+    // `◐` or `◑` behind a hook and while it compacts.
+    #[test]
+    #[ignore = "qa: a status line with a clock keeps an idle session shown as running"]
+    fn qa_an_idle_session_whose_status_line_has_a_clock_is_ended() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            scene.print("\x1b]0;✳ Claude Code\x07");
+            let until = Instant::now() + 3 * QA_WITHIN;
+            let mut second = 0;
+            while !was_killed(&scene.host) && Instant::now() < until {
+                let path = json!({"transcript_path": transcript});
+                let _ = wait_for(scene.hook("statusline", path));
+                scene.print(&format!(
+                    "\x1b[H\r\x1b[9C\x1b[47B\x1b[38;2;168;168;168m{}\x1b[39m\x1b[50;1H\x1b[46;3H",
+                    second % 10
+                ));
+                second += 1;
+                // A second, in a session that gets `QA_WITHIN` and not 30 s.
+                thread::sleep(QA_WITHIN / 30);
+            }
+            ended = Some(was_killed(&scene.host));
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert_eq!(ended, Some(true), "an idle session is shown as running");
+    }
+
+    #[test]
+    fn qa_a_turn_that_came_late_keeps_a_session_that_then_sits_still() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            draws(scene, QA_WITHIN * 3 / 2);
+            append(transcript, &user_line("go on"));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false), "ended a session that took its turn");
+    }
+
+    #[test]
+    fn qa_only_the_last_window_decides_and_the_limit_itself_is_idle() {
+        let start = Instant::now();
+        let window = Duration::from_secs(10);
+        let idle = |drawn: [usize; 3]| {
+            let mut untaken = Untaken::from(start, 3 * window);
+            let mut windows = 0;
+            drawn.map(|bytes| {
+                windows += 1;
+                untaken.drawn = bytes;
+                untaken.idle(start + windows * window)
+            })
+        };
+
+        assert_eq!(idle([9000, 9000, IDLE_DRAWS]), [false, false, true]);
+        assert_eq!(idle([0, 0, IDLE_DRAWS + 1]), [false, false, false]);
+    }
+
     #[test]
     fn qa_a_slow_version_check_does_not_count_against_the_session() {
         let rig = Rig::new();
