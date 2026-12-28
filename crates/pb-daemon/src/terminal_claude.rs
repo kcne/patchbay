@@ -75,6 +75,12 @@ impl<'a> TerminalClaude<'a> {
         self.home = home;
         self
     }
+
+    /// How long a resumed session gets to take a turn.
+    #[cfg(test)]
+    fn with_taken_within(self, _within: Duration) -> Self {
+        todo!()
+    }
 }
 
 /// A patch's agent runs: each goes where its step's `mode` says, piped for
@@ -1700,6 +1706,166 @@ mod tests {
             .position(|arg| arg == "--resume")
             .expect("--resume");
         assert_eq!(args[at + 1], session);
+    }
+
+    /// A run stopped with the daemon, whose session has a transcript under
+    /// `home` that ends with what Claude Code 2.1.358 writes as it resumes a
+    /// session that lost a background task, and no message.
+    struct LostATask {
+        home: PathBuf,
+        stopped: Stopped,
+        transcript: PathBuf,
+    }
+
+    impl AgentRuns for LostATask {
+        fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            self.transcript = transcript_path(&self.home, &run.spec.cwd, run.session.as_str());
+            fs::create_dir_all(self.transcript.parent().expect("a folder")).expect("folder");
+            fs::write(&self.transcript, user_line("start")).expect("transcript");
+            self.stopped.run(run, on)
+        }
+    }
+
+    fn user_line(content: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type": "user", "timestamp": Timestamp::now().to_string(),
+                "message": {"role": "user", "content": content}})
+        )
+    }
+
+    /// Continues a run the daemon's restart cut, in a real terminal runner whose
+    /// session gets `appended` once its terminal is up. The log at the end, and
+    /// whether the terminal was ended within `watched`.
+    fn continue_in_a_terminal(
+        appended: Option<&str>,
+        watched: Duration,
+    ) -> (Vec<PatchEvent>, bool) {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let home = dir.join("home");
+        let rig = Rig::new();
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        )
+        .with_home(Some(home.clone()))
+        .with_taken_within(Duration::from_secs(1));
+        let mut before = LostATask {
+            home,
+            stopped: Stopped::default(),
+            transcript: PathBuf::new(),
+        };
+        let transcript = || {
+            let (_, spec) = spawned(&rig.host);
+            let at = spec.args.iter().position(|arg| arg == "--resume");
+            let session = &spec.args[at.expect("--resume") + 1];
+            transcript_path(&dir.join("home"), &spec.workdir, session)
+        };
+        let killed = || {
+            rig.host
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::Kill { .. }))
+        };
+
+        thread::scope(|scope| {
+            let script = scope.spawn(|| {
+                let (id, _) = spawned(&rig.host);
+                if let Some(line) = appended {
+                    append(&transcript(), line);
+                }
+                let until = Instant::now() + watched;
+                while !killed() && Instant::now() < until {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let ended = killed();
+                rig.host.exit(&id, ExitReport::Signal("HUP".to_string()));
+                ended
+            });
+            let (events, _) = carry_rounds(
+                &dir,
+                vec![
+                    (&mut before, Before::Nothing),
+                    (&mut Never, Before::Nothing),
+                    (&mut claude, Before::Continue),
+                ],
+                None,
+            );
+            (events, script.join().expect("the script"))
+        })
+    }
+
+    #[test]
+    fn continue_after_a_restart_reaches_a_session_that_had_a_background_task() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let (mut before, mut after) = (Stopped::default(), Stopped::default());
+
+        carry_rounds(
+            &dir,
+            vec![
+                (&mut before, Before::Nothing),
+                (&mut Never, Before::Nothing),
+                (&mut after, Before::Continue),
+            ],
+            None,
+        );
+
+        let args = &after.launched[0].spec.args;
+        assert_eq!(
+            args[args.len() - 2..],
+            [
+                "--".to_string(),
+                pb_harness::claude_code::CARRY_ON.to_string()
+            ],
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn a_continued_run_that_takes_no_turn_is_not_shown_as_running() {
+        let (events, ended) = continue_in_a_terminal(None, PATIENCE);
+
+        assert!(ended, "the idle terminal stayed");
+        let continued = events
+            .iter()
+            .rposition(|event| matches!(event, PatchEvent::RunContinued { .. }))
+            .expect("continued");
+        let after = &events[continued..];
+        assert!(
+            after
+                .iter()
+                .any(|event| matches!(event, PatchEvent::RunExited { exit: None, .. })),
+            "{events:#?}"
+        );
+        assert!(
+            after.iter().any(|event| matches!(
+                event,
+                PatchEvent::AskOpened {
+                    why: Some(pb_core::Why::Exited),
+                    ..
+                }
+            )),
+            "{events:#?}"
+        );
+    }
+
+    #[test]
+    fn a_continued_run_that_takes_a_turn_is_left_running() {
+        let line = user_line(pb_harness::claude_code::CARRY_ON);
+
+        let (_, ended) = continue_in_a_terminal(Some(&line), Duration::from_secs(3));
+
+        assert!(!ended, "a working session's terminal was ended");
     }
 
     #[test]

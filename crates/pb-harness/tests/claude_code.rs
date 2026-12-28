@@ -1335,15 +1335,9 @@ fn continuing_an_interactive_run_resumes_its_session() {
         with_message.args.last().map(String::as_str),
         Some("and the docs")
     );
-    assert!(
-        !carry_on.args.iter().any(|arg| arg.is_empty()),
-        "{:?}",
-        carry_on.args
-    );
-    assert!(
-        !carry_on.args.iter().any(|arg| arg == "--"),
-        "{:?}",
-        carry_on.args
+    assert_eq!(
+        carry_on.args.last().map(String::as_str),
+        Some(claude_code::CARRY_ON)
     );
 }
 
