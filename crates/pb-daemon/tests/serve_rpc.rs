@@ -2,6 +2,9 @@
 //! `patch.pause` and `patch.resume` (#225). The real binary on a temp
 //! `PATCHBAY_HOME` with a fake `claude` (`PATCHBAY_CLAUDE`).
 
+#[path = "common/program.rs"]
+mod program;
+
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Write};
@@ -80,7 +83,7 @@ impl Fixture {
         let bin = self.root.join("bin");
         or_panic(fs::create_dir(&bin), "bin dir");
         let program = bin.join("patchbayd");
-        or_panic(fs::copy(&self.program, &program), "copy patchbayd");
+        or_panic(program::link(&self.program, &program), "copy patchbayd");
         or_panic(fs::write(bin.join("patchbay"), ""), "patchbay stand-in");
         self.program = program;
         self
@@ -130,11 +133,7 @@ impl Fixture {
             calls = calls.display(),
             conductor = conductor.display()
         );
-        or_panic(fs::write(&self.claude, text), "fake claude");
-        or_panic(
-            fs::set_permissions(&self.claude, fs::Permissions::from_mode(0o755)),
-            "chmod",
-        );
+        or_panic(program::write(&self.claude, text), "fake claude");
     }
 
     /// What the Conductor's launch of the fake `claude` runs, sourced with its
@@ -1834,7 +1833,7 @@ fn patch_list_answers_while_a_start_is_checked() {
     // A login shell that waits for the test: finding a bare `claude` reads it.
     let shell = fixture.root.join("slow-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             format!(
                 "#!/bin/sh\ntouch {}\n{}\nexec /bin/sh \"$@\"\n",
@@ -1843,10 +1842,6 @@ fn patch_list_answers_while_a_start_is_checked() {
             ),
         ),
         "slow shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     let _daemon = fixture.serve_with(&[
         ("SHELL", shell.as_path()),
@@ -1986,7 +1981,7 @@ fn a_start_checked_while_the_daemon_stops_writes_nothing() {
     // A login shell that waits for the test, then finds the fake `claude`.
     let shell = fixture.root.join("slow-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             format!(
                 "#!/bin/sh\ntouch {}\n{}\nPATH={}:$PATH exec /bin/sh \"$@\"\n",
@@ -1996,10 +1991,6 @@ fn a_start_checked_while_the_daemon_stops_writes_nothing() {
             ),
         ),
         "slow shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     let mut daemon = fixture.serve_with(&[
         ("SHELL", shell.as_path()),
@@ -2043,15 +2034,11 @@ fn a_stopping_daemon_ends_a_login_shell_a_start_still_reads() {
     // A login shell that never prints: only the daemon's stop ends it.
     let shell = fixture.root.join("hung-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             format!("#!/bin/sh\ntouch {}\nexec sleep 60\n", started.display()),
         ),
         "hung shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     // A bare `claude` makes the start's check read the login shell to find it.
     let mut daemon = fixture.serve_with(&[
@@ -2099,15 +2086,11 @@ fn qa_two_starts_checked_while_the_daemon_stops_both_hear_it() {
     // A login shell that never prints; each one marks that it started.
     let shell = fixture.root.join("hung-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             format!("#!/bin/sh\ntouch {}/$$\nexec sleep 60\n", shells.display()),
         ),
         "hung shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     let mut daemon = fixture.serve_with(&[
         ("SHELL", shell.as_path()),
@@ -7609,18 +7592,14 @@ fn qa_hooks_run_when_patchbay_sits_in_a_folder_with_a_space() {
     let bin = fixture.root.join("my bin");
     or_panic(fs::create_dir(&bin), "bin dir");
     let program = bin.join("patchbayd");
-    or_panic(fs::copy(&fixture.program, &program), "copy patchbayd");
+    or_panic(program::link(&fixture.program, &program), "copy patchbayd");
     let ran = fixture.root.join("calls").join("ran");
     or_panic(
-        fs::write(
-            bin.join("patchbay"),
+        program::write(
+            &bin.join("patchbay"),
             format!("#!/bin/sh\necho \"$@\" > '{}'\n", ran.display()),
         ),
         "patchbay stand-in",
-    );
-    or_panic(
-        fs::set_permissions(bin.join("patchbay"), fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     fixture.program = program;
     // The fake runs the Stop hook's command as Claude Code does: through a shell.
@@ -9541,15 +9520,11 @@ fn terminal_open_spawns_the_login_shell_in_the_workdir() {
     // (`-l -i -c ...`) doesn't leak into the tab's.
     let shell = fixture.root.join("login-shell");
     or_panic(
-        fs::write(
+        program::write(
             &shell,
             "#!/bin/sh\nPB_SHELL_ARGS=\"$*\"\nexport PB_SHELL_ARGS\nexec /bin/sh \"$@\"\n",
         ),
         "login shell",
-    );
-    or_panic(
-        fs::set_permissions(&shell, fs::Permissions::from_mode(0o755)),
-        "chmod",
     );
     let _daemon = fixture.serve_with(&[("SHELL", shell.as_path())]);
     let mut client = fixture.connect();

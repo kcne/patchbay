@@ -4,9 +4,9 @@ use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
-use xtask::{deps, green, licence, schema, tests_first, touched, workspace};
+use xtask::{deps, green, licence, schema, test_programs, tests_first, touched, workspace};
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ship <issue> [--from build|qa|inspect|resolve]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ship <issue> [--from build|qa|inspect|resolve]>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -80,6 +80,18 @@ fn main() -> Result<ExitCode> {
             }
             for name in missing {
                 eprintln!("{name}: license must be \"{}\"", licence::LICENCE);
+            }
+            Ok(ExitCode::FAILURE)
+        }
+        Some("test-programs") => {
+            let found = test_programs::check(&root)?;
+            if found.is_empty() {
+                return Ok(ExitCode::SUCCESS);
+            }
+            for place in found {
+                eprintln!(
+                    "{place}: makes its own program; use script() or program::write (macOS scans each new one)"
+                );
             }
             Ok(ExitCode::FAILURE)
         }
