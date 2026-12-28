@@ -228,7 +228,7 @@ fn a_run_all_in_a_subagent_has_its_turns() {
     let at = "2026-12-28T11:01:00Z";
     let lines = [message("m1", at), message("m2", at)]
         .concat()
-        .replace("{\"message\"", "{\"isSidechain\":true,\"message\"");
+        .replace("\"timestamp\"", "\"isSidechain\":true,\"timestamp\"");
     assert!(lines.contains("isSidechain"));
     write(&fixture.subagent(), &lines);
 
