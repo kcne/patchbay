@@ -3,7 +3,7 @@
 //! `.github/workflows/libghostty-vt.yml` builds the archives; `vt.sha256` beside
 //! this crate holds the only checksums `just vt` accepts.
 
-use std::fs;
+use std::fs::{self, File};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -66,6 +66,13 @@ pub fn fetch(
              workflow on GitHub and commit the SHA256SUMS of its release"
         );
     };
+    // A second run in the same checkout waits here, then finds the library.
+    // The lock is on the folder itself and ends with this function.
+    let parent = dest.parent().context("no folder to unpack into")?;
+    fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))?;
+    let lock = File::open(parent).with_context(|| format!("opening {}", parent.display()))?;
+    lock.lock()
+        .with_context(|| format!("locking {}", parent.display()))?;
     if is_there(dest, pinned) {
         return Ok(Outcome::AlreadyThere);
     }
