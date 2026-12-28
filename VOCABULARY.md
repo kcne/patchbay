@@ -453,6 +453,14 @@ The macOS app, the daemon (one per user per machine; it owns every patch and ter
 A machine running `patchbayd`: the Mac itself, or a cloud or office machine reached remotely (D48). Its patches, workdirs and terminals live on it; clients are windows onto it, and the app can show several hosts at once.
 Code: `patchbay proxy`. _Avoid:_ server, remote, box, node, machine (for a host).
 
+**Final diff**
+Everything a patch changes against the commit its branch started from, uncommitted and untracked files included.
+Code: `patch.diff {base: true}`. _Avoid:_ total diff, patch diff, PR diff.
+
+**Pull request**
+The pull request of a patch's branch on its `origin`, as `gh` reports it. Patchbay reads it and never creates, pushes or merges one.
+Code: `PullRequest`, `PrState`. _Avoid:_ merge request.
+
 **Views**
 - **Plan**: where work is prepared, the inbox of briefs and the workflow editor.
 - **Patches**: the main screen, every live patch as a row with its **step bar** (one box per step, the current one lit) and status. Open a patch for its terminals, the step view and the review.

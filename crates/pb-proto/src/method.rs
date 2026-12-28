@@ -367,7 +367,11 @@ impl PatchDiff {
 
     /// The patch's final diff.
     pub fn final_diff(patch: PatchId) -> Self {
-        todo!("{patch}")
+        Self {
+            patch,
+            run: None,
+            base: true,
+        }
     }
 }
 
