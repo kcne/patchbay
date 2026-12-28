@@ -274,16 +274,64 @@ mod tests {
                 "--package",
                 "pb-git",
                 "-E",
-                "package(=pb-proto)|package(=pb-harness)|package(=pb-daemon)|binary_id(=pb-git::foo)"
+                "package(=pb-proto)|package(=pb-harness)|(package(=pb-daemon)&!kind(test))|binary_id(=pb-git::foo)"
             ]
         );
     }
 
     #[test]
     fn whole_crates_alone_need_no_filterset() {
+        let args = nextest_args(&select(
+            &members(),
+            &paths(&["crates/pb-daemon/Cargo.toml"]),
+        ));
+
+        assert!(
+            args.contains(&"-E".to_string()),
+            "the daemon's are filtered"
+        );
+        let harness = Selection {
+            crates: vec!["pb-harness".into()],
+            binaries: Vec::new(),
+        };
+        assert_eq!(nextest_args(&harness), ["--package", "pb-harness"]);
+    }
+
+    #[test]
+    fn the_daemons_integration_tests_are_left_to_ci() {
         let args = nextest_args(&select(&members(), &paths(&["crates/pb-git/src/lib.rs"])));
 
-        assert_eq!(args, ["--package", "pb-git", "--package", "pb-daemon"]);
+        assert_eq!(
+            args,
+            [
+                "--package",
+                "pb-git",
+                "--package",
+                "pb-daemon",
+                "-E",
+                "package(=pb-git)|(package(=pb-daemon)&!kind(test))"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_changed_daemon_test_file_still_runs_beside_its_source() {
+        let changed = paths(&[
+            "crates/pb-daemon/src/main.rs",
+            "crates/pb-daemon/tests/start.rs",
+        ]);
+
+        let args = nextest_args(&select(&members(), &changed));
+
+        assert_eq!(
+            args,
+            [
+                "--package",
+                "pb-daemon",
+                "-E",
+                "(package(=pb-daemon)&!kind(test))|binary_id(=pb-daemon::start)"
+            ]
+        );
     }
 
     #[test]
