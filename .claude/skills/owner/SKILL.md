@@ -22,7 +22,7 @@ You own this change from plan to pull request. A fresh agent wrote the acceptanc
 ## Later runs
 
 - **Red gate:** fix what its output names.
-- **Findings:** fix every one, test first. Commit the verifier's uncommitted tests as they are (`test(<crate>): edge cases from verify`), then remove each `#[ignore = "qa: …"]` and make it pass. Only three reasons let a finding stay: it needs the person's decision, it changes a stored format, or it is another issue's behaviour, which you name. A wrong finding stays too, with why. When a kept finding has a failing test you can't make pass without that decision, report `fail`.
+- **Findings:** fix every one, test first. Commit the verifier's uncommitted tests as they are (`test(<crate>): edge cases from verify`), then remove each `#[ignore = "qa: …"]` and make it pass. Only three reasons let a finding stay: it needs the person's decision, it changes a stored format, or it is another issue's behaviour, which you name. A wrong finding stays too, with why. When a finding that stays, wrong ones included, has a failing test, report `fail`: only the person drops a test.
 - **Pull request step:** a red CI check is fixed test first. Ten open pull requests: report `fail`, naming them.
 
 ## Locked tests
