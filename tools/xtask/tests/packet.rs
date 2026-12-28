@@ -71,7 +71,9 @@ impl Fixture {
     fn ledger(&self, findings: &str) {
         self.write(
             ".work/resolve.md",
-            &format!("## What I did\n\nx\n\n## Findings ledger\n\n{findings}\n\n## Known gaps\n\ny\n"),
+            &format!(
+                "## What I did\n\nx\n\n## Findings ledger\n\n{findings}\n\n## Known gaps\n\ny\n"
+            ),
         );
     }
 
@@ -143,8 +145,14 @@ fn a_missing_source_reads_unknown() {
     for name in ["Findings", "Acceptance tests", "Gate", "Runs", "Tokens"] {
         assert!(field(&packet, name).contains("unknown"), "{packet}");
     }
-    assert!(field(&packet, "Size").contains("estimated unknown"), "{packet}");
-    assert!(field(&packet, "Files").contains("declared unknown"), "{packet}");
+    assert!(
+        field(&packet, "Size").contains("estimated unknown"),
+        "{packet}"
+    );
+    assert!(
+        field(&packet, "Files").contains("declared unknown"),
+        "{packet}"
+    );
 }
 
 #[test]
@@ -165,9 +173,18 @@ fn an_absolute_path_never_reaches_the_packet() {
     for leak in ["someone", "secret", "notes", "folders", "Support"] {
         assert!(!packet.contains(leak), "{leak}:\n{packet}");
     }
-    assert!(!packet.contains(&fixture.root().display().to_string()), "{packet}");
-    assert!(packet.contains("panics in tools/xtask/src/a.rs → fixed"), "{packet}");
-    assert!(packet.contains("https://example.com/a/b and /ship"), "{packet}");
+    assert!(
+        !packet.contains(&fixture.root().display().to_string()),
+        "{packet}"
+    );
+    assert!(
+        packet.contains("panics in tools/xtask/src/a.rs → fixed"),
+        "{packet}"
+    );
+    assert!(
+        packet.contains("https://example.com/a/b and /ship"),
+        "{packet}"
+    );
 }
 
 #[test]
@@ -184,7 +201,11 @@ fn findings_left_open_are_listed_first() {
 
     let findings = field(&packet, "Findings");
     assert!(findings.contains("2 left open, 2 fixed"), "{findings}");
-    let at = |text: &str| packet.find(text).unwrap_or_else(|| panic!("no {text}:\n{packet}"));
+    let at = |text: &str| {
+        packet
+            .find(text)
+            .unwrap_or_else(|| panic!("no {text}:\n{packet}"))
+    };
     assert!(at("inspect 1: two") < at("qa gap 1: one"), "{packet}");
     assert!(at("inspect 3: four") < at("qa gap 1: one"), "{packet}");
     assert!(at("**Findings:**") < at("**Size:**"), "{packet}");
@@ -193,14 +214,20 @@ fn findings_left_open_are_listed_first() {
 #[test]
 fn acceptance_tests_are_looked_up_in_the_code() {
     let fixture = Fixture::new();
-    fixture.write("tools/xtask/tests/t.rs", "#[test]\nfn the_thing_works() {}\n");
+    fixture.write(
+        "tools/xtask/tests/t.rs",
+        "#[test]\nfn the_thing_works() {}\n",
+    );
     fixture.commit();
 
     let packet = fixture.packet();
 
     let tests = field(&packet, "Acceptance tests");
     assert!(tests.contains("1 of 2 written"), "{tests}");
-    assert!(tests.contains("missing `the_thing_fails_loudly`"), "{tests}");
+    assert!(
+        tests.contains("missing `the_thing_fails_loudly`"),
+        "{tests}"
+    );
 }
 
 #[test]
@@ -231,6 +258,9 @@ fn runs_and_tokens_are_the_issues_own() {
 
     let packet = fixture.packet();
 
-    assert!(field(&packet, "Runs").contains("2 (1 extra round)"), "{packet}");
+    assert!(
+        field(&packet, "Runs").contains("2 (1 extra round)"),
+        "{packet}"
+    );
     assert!(field(&packet, "Tokens").ends_with(" 32"), "{packet}");
 }

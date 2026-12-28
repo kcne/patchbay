@@ -5,11 +5,11 @@ use std::process::{Command, ExitCode, Stdio};
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
 use xtask::{
-    deps, gate, green, ledger, licence, lock, ready, schema, test_programs, tests_first, touched,
-    workspace,
+    deps, gate, green, ledger, licence, lock, packet, ready, schema, test_programs, tests_first,
+    touched, workspace,
 };
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger | packet <issue>>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,6 +22,9 @@ fn main() -> Result<ExitCode> {
     }
     if args.first().map(String::as_str) == Some("ledger") {
         return run_ledger(&root);
+    }
+    if args.first().map(String::as_str) == Some("packet") {
+        return run_packet(&root, &args[1..]);
     }
     let members = workspace::load(&root)?;
 
@@ -196,10 +199,7 @@ fn just(root: &Path, recipe: &str) -> Result<bool> {
 /// `ready <issue>`: prints the issue's contract, or what it lacks.
 fn run_ready(root: &Path, args: &[String]) -> Result<ExitCode> {
     let [issue] = args else { bail!(USAGE) };
-    let number: u32 = issue
-        .trim_start_matches('#')
-        .parse()
-        .with_context(|| format!("issue must be a number: {issue}"))?;
+    let number = issue_number(issue)?;
     let mut title = String::new();
     let checked = ready::check(number, |wanted| {
         let issue = gh_issue(root, wanted)?;
@@ -221,6 +221,13 @@ fn run_ready(root: &Path, args: &[String]) -> Result<ExitCode> {
             Ok(ExitCode::FAILURE)
         }
     }
+}
+
+fn issue_number(issue: &str) -> Result<u32> {
+    issue
+        .trim_start_matches('#')
+        .parse()
+        .with_context(|| format!("issue must be a number: {issue}"))
 }
 
 /// Reads an issue of this repo with `gh`.
@@ -253,6 +260,37 @@ fn main_checkout(root: &Path) -> Result<PathBuf> {
 /// `ledger`: updates `.ledger/runs.jsonl` and prints a line per issue.
 /// `PATCHBAY_HOME` and `CLAUDE_CONFIG_DIR` point the sources elsewhere.
 fn run_ledger(root: &Path) -> Result<ExitCode> {
+    print!("{}", ledger::summary(&update_ledger(root)?));
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `packet <issue>`: prints the review packet of this worktree's branch. A
+/// source that can't be read is warned about and reads "unknown".
+fn run_packet(root: &Path, args: &[String]) -> Result<ExitCode> {
+    let [issue] = args else { bail!(USAGE) };
+    let issue = issue_number(issue)?;
+    let repo = main_checkout(root)?;
+    if let Err(why) = update_ledger(root) {
+        eprintln!("packet: the ledger is not up to date: {why:#}");
+    }
+    let body = match gh_issue(root, issue) {
+        Ok(found) => Some(found.body),
+        Err(why) => {
+            eprintln!("packet: {why:#}");
+            None
+        }
+    };
+    let sources = packet::Sources {
+        issue,
+        body,
+        worktree: root.to_path_buf(),
+        repo,
+    };
+    print!("{}", packet::packet(&sources));
+    Ok(ExitCode::SUCCESS)
+}
+
+fn update_ledger(root: &Path) -> Result<Vec<ledger::Row>> {
     let folder = |variable: &str, default: &str| -> Result<PathBuf> {
         if let Some(dir) = std::env::var_os(variable) {
             return Ok(dir.into());
@@ -265,8 +303,7 @@ fn run_ledger(root: &Path) -> Result<ExitCode> {
         transcripts: folder("CLAUDE_CONFIG_DIR", ".claude")?.join("projects"),
         repo: main_checkout(root)?,
     };
-    print!("{}", ledger::summary(&ledger::update(&sources)?));
-    Ok(ExitCode::SUCCESS)
+    ledger::update(&sources)
 }
 
 /// Files that differ from the last green run in this worktree; without a
