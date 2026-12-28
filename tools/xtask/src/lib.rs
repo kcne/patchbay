@@ -7,6 +7,7 @@ pub mod deps;
 pub mod green;
 pub mod ledger;
 pub mod licence;
+pub mod ready;
 pub mod schema;
 pub mod ship;
 pub mod test_programs;
