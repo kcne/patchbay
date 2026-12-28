@@ -4,15 +4,18 @@ use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
-use xtask::{deps, green, licence, schema, test_programs, tests_first, touched, workspace};
+use xtask::{deps, green, licence, ready, schema, test_programs, tests_first, touched, workspace};
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ship <issue> [--from build|qa|inspect|resolve]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ready <issue> | ship <issue> [--from build|qa|inspect|resolve]>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = workspace::root().canonicalize()?;
     if args.first().map(String::as_str) == Some("ship") {
         return run_ship(&root, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("ready") {
+        return run_ready(&root, &args[1..]);
     }
     let members = workspace::load(&root)?;
 
@@ -121,6 +124,65 @@ fn main() -> Result<ExitCode> {
         }
         _ => bail!(USAGE),
     }
+}
+
+/// `ready <issue>`: prints the issue's contract, or what it lacks.
+fn run_ready(root: &Path, args: &[String]) -> Result<ExitCode> {
+    let [issue] = args else { bail!(USAGE) };
+    let number: u32 = issue
+        .trim_start_matches('#')
+        .parse()
+        .with_context(|| format!("issue must be a number: {issue}"))?;
+    let mut title = String::new();
+    let checked = ready::check(number, |wanted| {
+        let issue = gh_issue(root, wanted)?;
+        if wanted == number {
+            title.clone_from(&issue.title);
+        }
+        Ok(issue)
+    })?;
+    match checked {
+        Ok(contract) => {
+            print!("#{number} {title} is ready\n{contract}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(problems) => {
+            eprintln!("#{number} {title} is not ready:");
+            for problem in problems {
+                eprintln!("{problem}");
+            }
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// Reads an issue of this repo with `gh`.
+fn gh_issue(root: &Path, number: u32) -> Result<ready::Issue> {
+    let output = Command::new("gh")
+        .current_dir(root)
+        .args(["issue", "view", &number.to_string()])
+        .args(["--json", "title,body,state"])
+        .output()
+        .context("running gh; is the GitHub CLI installed and on PATH?")?;
+    if !output.status.success() {
+        bail!(
+            "gh issue view {number} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
+    let text = |key: &str| {
+        json[key]
+            .as_str()
+            .map(str::to_string)
+            .with_context(|| format!("gh issue view {number}: no {key}"))
+    };
+    Ok(ready::Issue {
+        title: text("title")?,
+        body: text("body")?,
+        // A pull request named as a blocker is MERGED or CLOSED.
+        open: text("state")? == "OPEN",
+    })
 }
 
 /// Files that differ from the last green run in this worktree; without a
