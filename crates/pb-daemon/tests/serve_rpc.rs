@@ -14209,7 +14209,6 @@ fn qa_pause_under_review_ends_the_terminal_and_changes_resume_the_session() {
 }
 
 #[test]
-#[ignore = "qa: a patch closed under review leaves its review ask in the queue"]
 fn qa_close_under_review_ends_the_terminal_and_the_patch() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();

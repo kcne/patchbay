@@ -1932,6 +1932,15 @@ mod tests {
 
         /// `ask.answer` of the open review ask, once taken and told.
         fn review(&self, review: ReviewAnswer, text: Option<&str>) -> Result<(), String> {
+            self.review_via(review, text, Via::Cli)
+        }
+
+        fn review_via(
+            &self,
+            review: ReviewAnswer,
+            text: Option<&str>,
+            via: Via,
+        ) -> Result<(), String> {
             let ask = self.review_ask().expect("a review ask").id;
             let told = self.told.lock().expect("lock").len();
             self.answers.lock().expect("lock").push(LiveAnswer {
@@ -1941,7 +1950,7 @@ mod tests {
                 choice: None,
                 text: text.map(str::to_string),
                 by: By::Person,
-                via: Via::Cli,
+                via,
             });
             until("the answer", || {
                 self.told.lock().expect("lock").len() > told
@@ -1965,12 +1974,17 @@ mod tests {
             answer
         }
 
-        fn has_permission_ask(&self) -> bool {
+        fn permission_ask(&self) -> Option<pb_proto::AskView> {
             self.asks
                 .lock()
                 .expect("lock")
                 .iter()
-                .any(|ask| ask.kind == pb_core::AskKind::Permission)
+                .find(|ask| ask.kind == pb_core::AskKind::Permission)
+                .cloned()
+        }
+
+        fn has_permission_ask(&self) -> bool {
+            self.permission_ask().is_some()
         }
     }
 
@@ -2083,13 +2097,25 @@ mod tests {
         step: &str,
         script: impl FnOnce(&Playing<'_>) + Send,
     ) -> Vec<PatchEvent> {
+        carry_live_on(dir, rig, &*rig.host, step, script)
+    }
+
+    /// `carry_live_step` with its terminals on `host`, which the rig's is
+    /// behind.
+    fn carry_live_on(
+        dir: &Path,
+        rig: &Rig,
+        host: &dyn TerminalHost,
+        step: &str,
+        script: impl FnOnce(&Playing<'_>) + Send,
+    ) -> Vec<PatchEvent> {
         let environment = StepEnvironment::fixed(Vec::new());
         let hooks = Hooks {
             socket: dir.join("patchbayd.sock"),
             tokens: Box::new(Tokens(rig.calls.clone())),
         };
         let mut claude = TerminalClaude::new(
-            &*rig.host,
+            host,
             rig.runtime.handle().clone(),
             &environment,
             &rig.ending,
@@ -2306,6 +2332,122 @@ mod tests {
         );
     }
 
+    /// A terminal whose input can't be written.
+    struct Deaf<'a>(&'a FakeHost);
+
+    impl TerminalHost for Deaf<'_> {
+        fn spawn(
+            &self,
+            id: TerminalId,
+            spec: TerminalSpec,
+        ) -> Result<pb_pty::Subscription, pb_pty::Error> {
+            self.0.spawn(id, spec)
+        }
+
+        fn subscribe(&self, id: &TerminalId) -> Result<pb_pty::Subscription, pb_pty::Error> {
+            self.0.subscribe(id)
+        }
+
+        fn write(&self, id: &TerminalId, _bytes: &[u8]) -> Result<(), pb_pty::Error> {
+            Err(pb_pty::Error::Ended(*id))
+        }
+
+        fn resize(&self, id: &TerminalId, size: TerminalSize) -> Result<(), pb_pty::Error> {
+            self.0.resize(id, size)
+        }
+
+        fn kill(&self, id: &TerminalId) -> Result<(), pb_pty::Error> {
+            self.0.kill(id)
+        }
+    }
+
+    #[test]
+    fn comments_that_cant_be_typed_resume_the_session() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_on(&dir, &rig, &Deaf(&rig.host), REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            run.dies_killed();
+
+            let mut relaunch = None;
+            until("the session resumed", || {
+                relaunch = run
+                    .scene
+                    .host
+                    .calls()
+                    .into_iter()
+                    .find_map(|call| match call {
+                        Call::Spawn { id, spec } if id != run.scene.terminal => Some((id, spec)),
+                        _ => None,
+                    });
+                relaunch.is_some()
+            });
+            let (second, spec) = relaunch.expect("a second terminal");
+            // Ended first: an assertion that fails leaves no run waiting.
+            run.scene.host.exit(&second, ExitReport::Code(1));
+            assert!(spec.args.iter().any(|arg| arg == "--resume"), "{spec:?}");
+            assert!(
+                spec.args.iter().any(|arg| arg.contains("rename X")),
+                "{spec:?}"
+            );
+        });
+
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::RunContinued { .. })),
+            1
+        );
+    }
+
+    #[test]
+    fn changes_typed_in_the_terminal_leave_it_open() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            let told = run
+                .desk
+                .review_via(changes, Some("rename X"), Via::Terminal);
+            assert_eq!(told, Ok(()));
+
+            run.a_moment();
+            assert!(!was_killed(&run.scene.host), "the run goes on");
+            assert!(written(&run.scene.host).is_empty(), "typed already");
+            run.stops("Renamed.");
+            assert_eq!(run.desk.review(ReviewAnswer::Approve, None), Ok(()));
+            run.dies_killed();
+        });
+
+        assert_eq!(done_outcomes(&events), [Some(pb_core::Outcome::Success)]);
+    }
+
+    /// Counts across the process: nextest gives each test its own.
+    #[test]
+    fn a_run_under_review_leaves_its_cores_to_the_others() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            assert_eq!(running(), 1, "working");
+            run.stops("Done.");
+            until("idle", || running() == 0);
+
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("working again", || running() == 1);
+            run.stops("Renamed.");
+            until("idle again", || running() == 0);
+            run.scene.exit(1);
+        });
+
+        assert_eq!(running(), 0);
+    }
+
     /// One reviewed run that stops, then `ends` how its terminal does; then the
     /// patch is carried again by `after`, with `before` done first.
     fn reviewed_then(
@@ -2467,7 +2609,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: a refreshed review leaves a permission ask that is closed, and it blocks Changes"]
     fn qa_a_stop_with_a_permission_open_leaves_no_ask_nobody_can_answer() {
         let (_tmp, dir) = carried_dir();
         let rig = Rig::new();
@@ -2488,6 +2629,33 @@ mod tests {
             let changes = ReviewAnswer::Changes { fresh: false };
             assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
             drop(hook);
+            run.scene.exit(1);
+        });
+    }
+
+    #[test]
+    fn changes_wait_for_a_permission_open_across_a_stop_and_then_are_typed() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let hook = run.ask_permission();
+            run.stops("Done, a background agent still asks.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+
+            assert!(run.desk.review(changes, Some("rename X")).is_err());
+            assert!(written(&run.scene.host).is_empty(), "nothing typed");
+
+            let ask = run.desk.permission_ask().expect("still listed").id;
+            assert_eq!(run.chooses(ask, "allow"), Ok(()));
+            let reply = wait_for(hook).expect("answered").reply.expect("a decision");
+            assert_eq!(
+                reply["hookSpecificOutput"]["decision"]["behavior"], "allow",
+                "{reply}"
+            );
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
             run.scene.exit(1);
         });
     }
