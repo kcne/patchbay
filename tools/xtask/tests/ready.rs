@@ -276,3 +276,20 @@ fn a_closed_issue_is_not_ready() -> Result<()> {
     assert_eq!(problems(&[(1, issue)])?, ["State: closed"]);
     Ok(())
 }
+
+#[test]
+fn an_issue_is_read_from_what_gh_prints() -> Result<()> {
+    for (state, open) in [("OPEN", true), ("CLOSED", false), ("MERGED", false)] {
+        let json = format!(r#"{{"title": "a thing", "body": "text", "state": "{state}"}}"#);
+
+        let issue = Issue::from_gh(json.as_bytes())?;
+
+        assert_eq!(
+            (issue.title.as_str(), issue.body.as_str()),
+            ("a thing", "text")
+        );
+        assert_eq!(issue.open, open, "{state}");
+    }
+    assert!(Issue::from_gh(br#"{"title": "a thing"}"#).is_err());
+    Ok(())
+}

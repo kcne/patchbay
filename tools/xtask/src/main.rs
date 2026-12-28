@@ -170,19 +170,7 @@ fn gh_issue(root: &Path, number: u32) -> Result<ready::Issue> {
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout)?;
-    let text = |key: &str| {
-        json[key]
-            .as_str()
-            .map(str::to_string)
-            .with_context(|| format!("gh issue view {number}: no {key}"))
-    };
-    Ok(ready::Issue {
-        title: text("title")?,
-        body: text("body")?,
-        // A pull request named as a blocker is MERGED or CLOSED.
-        open: text("state")? == "OPEN",
-    })
+    ready::Issue::from_gh(&output.stdout).with_context(|| format!("gh issue view {number}"))
 }
 
 /// Files that differ from the last green run in this worktree; without a

@@ -1,14 +1,29 @@
 //! An issue is ready for a patch when its contract is complete: behaviour,
 //! acceptance tests, a size of at most M, files, risk and no open blocker.
 //!
-//! A field is a `### <label>` section, as the issue form renders it. The four
+//! A field is a `### <label>` section, as the issue form renders it, or a
+//! `## <label>` one, as issues written by hand have it. The four
 //! short ones may instead share one line under `### Contract`:
 //! `Size: M · Files: … · Blocked by: nothing · Risk: low`.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 
-use anyhow::Result;
+use anyhow::{Context, Error, Result};
+
+/// The sections an issue is made of.
+const SECTIONS: [&str; 10] = [
+    "Behaviour",
+    "Spec",
+    "Acceptance tests",
+    "Size",
+    "Files",
+    "Blocked by",
+    "Risk",
+    "Out of scope",
+    "Contract",
+    "Reference",
+];
 
 /// The fields a `### Contract` line may hold.
 const CONTRACT_FIELDS: [&str; 4] = ["Size", "Files", "Blocked by", "Risk"];
@@ -25,6 +40,25 @@ pub struct Issue {
     pub title: String,
     pub body: String,
     pub open: bool,
+}
+
+impl Issue {
+    /// Reads what `gh issue view --json title,body,state` prints.
+    pub fn from_gh(json: &[u8]) -> Result<Self> {
+        let json: serde_json::Value = serde_json::from_slice(json)?;
+        let text = |key: &str| {
+            json[key]
+                .as_str()
+                .map(str::to_string)
+                .with_context(|| format!("no {key}"))
+        };
+        Ok(Self {
+            title: text("title")?,
+            body: text("body")?,
+            // A pull request named as a blocker is MERGED or CLOSED.
+            open: text("state")? == "OPEN",
+        })
+    }
 }
 
 /// The contract of a ready issue.
@@ -57,7 +91,8 @@ impl fmt::Display for Contract {
 }
 
 /// The contract of issue `number`, or one line per missing or wrong field,
-/// each starting with the field's name. `fetch` reads an issue by number.
+/// each starting with the field's name. `fetch` reads an issue by number; only
+/// failing to read issue `number` itself is an error.
 pub fn check(
     number: u32,
     fetch: impl FnMut(u32) -> Result<Issue>,
@@ -66,10 +101,14 @@ pub fn check(
         fetch,
         read: HashMap::new(),
     };
-    let fields = fields(&issues.get(number)?.body);
+    let issue = issues.get(number).map_err(Error::msg)?;
+    let fields = fields(&issue.body);
     let value = |label: &str| fields.get(label).map(String::as_str);
     let mut problems = Vec::new();
 
+    if !issue.open {
+        problems.push("State: closed".to_string());
+    }
     if value("Behaviour").is_none() {
         problems.push("Behaviour: missing".to_string());
     }
@@ -115,11 +154,15 @@ pub fn check(
     }
 
     for &blocker in &blocked_by {
-        if issues.get(blocker)?.open {
-            problems.push(format!("Blocked by: #{blocker} is still open"));
+        match issues.get(blocker) {
+            Ok(issue) if issue.open => {
+                problems.push(format!("Blocked by: #{blocker} is still open"));
+            }
+            Ok(_) => {}
+            Err(why) => problems.push(format!("Blocked by: can't read #{blocker}: {why}")),
         }
     }
-    if let Some(cycle) = issues.cycle(&mut vec![number], &mut HashSet::new())? {
+    if let Some(cycle) = issues.cycle(&mut vec![number], &mut HashSet::new()) {
         let cycle: Vec<String> = cycle.iter().map(|n| format!("#{n}")).collect();
         problems.push(format!("Blocked by: cycle {}", cycle.join(" -> ")));
     }
@@ -136,33 +179,28 @@ pub fn check(
     }))
 }
 
-/// Each issue is read once.
+/// Each issue is read once; one that can't be read keeps the reason.
 struct Issues<F> {
     fetch: F,
-    read: HashMap<u32, Issue>,
+    read: HashMap<u32, std::result::Result<Issue, String>>,
 }
 
 impl<F: FnMut(u32) -> Result<Issue>> Issues<F> {
-    fn get(&mut self, number: u32) -> Result<Issue> {
+    fn get(&mut self, number: u32) -> std::result::Result<Issue, String> {
         if let Some(issue) = self.read.get(&number) {
-            return Ok(issue.clone());
+            return issue.clone();
         }
-        let issue = (self.fetch)(number)?;
+        let issue = (self.fetch)(number).map_err(|why| format!("{why:#}"));
         self.read.insert(number, issue.clone());
-        Ok(issue)
+        issue
     }
 
     /// The first loop of blockers reachable from the end of `path`, as the
-    /// numbers around it. A closed issue blocks nothing, so it ends a path.
-    fn cycle(
-        &mut self,
-        path: &mut Vec<u32>,
-        cleared: &mut HashSet<u32>,
-    ) -> Result<Option<Vec<u32>>> {
-        let Some(&last) = path.last() else {
-            return Ok(None);
-        };
-        let body = self.get(last)?.body;
+    /// numbers around it. A closed issue blocks nothing, so it ends a path; so
+    /// does one that can't be read.
+    fn cycle(&mut self, path: &mut Vec<u32>, cleared: &mut HashSet<u32>) -> Option<Vec<u32>> {
+        let last = *path.last()?;
+        let body = self.get(last).ok()?.body;
         let blocked_by = fields(&body)
             .get("Blocked by")
             .map(|value| blockers(value).0)
@@ -171,39 +209,54 @@ impl<F: FnMut(u32) -> Result<Issue>> Issues<F> {
             if let Some(start) = path.iter().position(|&n| n == next) {
                 let mut cycle = path[start..].to_vec();
                 cycle.push(next);
-                return Ok(Some(cycle));
+                return Some(cycle);
             }
-            if cleared.contains(&next) || !self.get(next)?.open {
+            if cleared.contains(&next) || !self.get(next).is_ok_and(|issue| issue.open) {
                 continue;
             }
             path.push(next);
-            let found = self.cycle(path, cleared)?;
+            let found = self.cycle(path, cleared);
             path.pop();
             if found.is_some() {
-                return Ok(found);
+                return found;
             }
         }
         cleared.insert(last);
-        Ok(None)
+        None
     }
 }
 
-/// The body's fields by label; an empty one is left out.
+/// The level and label of a second- or third-level heading; a note in brackets
+/// after the label isn't part of it.
+fn heading(line: &str) -> Option<(usize, &str)> {
+    let (level, text) = match line.strip_prefix("## ") {
+        Some(text) => (2, text),
+        None => (3, line.strip_prefix("### ")?),
+    };
+    let label = text.split(" (").next().unwrap_or(text);
+    Some((level, label.trim()))
+}
+
+/// The body's fields by label; an empty one is left out. A heading below a
+/// field's own, such as `### In the app` under `## Behaviour`, is part of that
+/// field unless it names a section itself.
 fn fields(body: &str) -> BTreeMap<String, String> {
     let mut sections: BTreeMap<String, Vec<&str>> = BTreeMap::new();
-    let mut label = None;
+    let mut section: Option<(usize, &str)> = None;
     let mut fenced = false;
     for line in body.lines() {
         if line.trim_start().starts_with("```") {
             fenced = !fenced;
         }
-        match line.strip_prefix("### ").filter(|_| !fenced) {
-            Some(heading) => label = Some(heading.trim().to_string()),
-            None => {
-                if let Some(label) = &label {
-                    sections.entry(label.clone()).or_default().push(line);
-                }
-            }
+        let starts = heading(line).filter(|(level, label)| {
+            !fenced
+                && (SECTIONS.contains(label)
+                    || section.is_none_or(|(current, _)| *level <= current))
+        });
+        if starts.is_some() {
+            section = starts;
+        } else if let Some((_, label)) = section {
+            sections.entry(label.to_string()).or_default().push(line);
         }
     }
 
@@ -239,24 +292,28 @@ fn test_names(section: &str) -> Vec<String> {
         .collect()
 }
 
-/// The issue numbers a `Blocked by` value names, and the words that are
-/// neither a number nor `nothing`.
+/// The issue numbers a `Blocked by` value names, and what is wrong in it: the
+/// words that are neither a number nor `nothing`, or the whole value when it
+/// names neither or both.
 fn blockers(value: &str) -> (Vec<u32>, Vec<&str>) {
-    if value.eq_ignore_ascii_case("nothing") {
-        return (Vec::new(), Vec::new());
-    }
     let mut numbers = Vec::new();
+    let mut nothing = false;
     let mut wrong = Vec::new();
     let words = value
         .split(|c: char| c == ',' || c.is_whitespace())
+        .map(|word| word.trim_end_matches('.'))
         .filter(|word| !word.is_empty());
     for word in words {
         match word.trim_start_matches('#').parse() {
             Ok(number) => numbers.push(number),
+            Err(_) if word.eq_ignore_ascii_case("nothing") => nothing = true,
             // A list item's bullet, or the "and" before the last one.
             Err(_) if matches!(word, "-" | "*" | "and") => {}
             Err(_) => wrong.push(word),
         }
+    }
+    if wrong.is_empty() && nothing != numbers.is_empty() {
+        wrong.push(value);
     }
     (numbers, wrong)
 }
