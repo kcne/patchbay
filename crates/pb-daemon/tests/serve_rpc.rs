@@ -14728,6 +14728,49 @@ fn a_gh_installed_after_the_daemon_started_is_found() {
     client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
 }
 
+/// One branch's lookups always work, another's only with a variable the login
+/// shell gains later: the working ones mustn't hide that it has to be read again.
+#[test]
+fn a_variable_gained_later_is_found_though_other_lookups_work() {
+    let fixture = Fixture::new().with_bare_origin();
+    let answering = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let root = fixture.root.display();
+    let gh = fixture.root.join("partly-failing-gh");
+    let text = format!(
+        "#!/bin/sh\nif [ \"$3\" = pb/two ] && [ -z \"$LATE_TOKEN\" ]; then echo x >> {root}/calls/refused; exit 4; fi\nexec {} \"$@\"\n",
+        answering.display()
+    );
+    or_panic(program::write(&gh, text), "partly failing gh");
+    let shell = fixture.root.join("shell");
+    let text = format!(
+        "#!/bin/sh\nif [ -e {root}/late-token ]; then LATE_TOKEN=1; export LATE_TOKEN; fi\nexec /bin/sh -c \"$4\"\n"
+    );
+    or_panic(program::write(&shell, text), "shell");
+    let _daemon = fixture.serve_with(&[
+        ("SHELL", &shell),
+        ("PATCHBAY_GH", &gh),
+        ("PATCHBAY_REMOTE_CHECK_MS", Path::new("100")),
+        ("PATCHBAY_PR_CHECK_MS", Path::new("100")),
+    ]);
+    let mut client = fixture.connect();
+    let works = client.start_shell(&fixture, PUSH, "one");
+    let refused = client.start_shell(&fixture, PUSH, "two");
+    client.summary_where(&works, "the pull request", |s| s.pr.is_some());
+    eventually("gh refuses the other", || {
+        fixture
+            .root
+            .join("calls")
+            .join("refused")
+            .exists()
+            .then_some(())
+    });
+
+    or_panic(fs::write(fixture.root.join("late-token"), ""), "late-token");
+
+    client.summary_where(&refused, "the pull request", |s| s.pr.is_some());
+}
+
 #[test]
 fn a_gh_that_keeps_failing_is_logged_once() {
     let fixture = Fixture::new().with_bare_origin();

@@ -56,6 +56,18 @@ fn the_url_is_origins_and_none_without_it() -> Setup<()> {
     Ok(())
 }
 
+/// `git remote get-url` prints the remote's name when it has no URL.
+#[test]
+fn an_origin_without_a_url_has_none() -> Setup<()> {
+    let repo = repo()?;
+    let fetch = "+refs/heads/*:refs/remotes/origin/*";
+
+    git(repo.path(), &["config", "remote.origin.fetch", fetch])?;
+
+    assert_eq!(remote_url(repo.path()), None);
+    Ok(())
+}
+
 #[test]
 fn a_branch_is_on_origin_once_pushed() -> Setup<()> {
     let repo = repo()?;
