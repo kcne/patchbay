@@ -60,9 +60,6 @@ const QUICK_END: Duration = Duration::from_secs(10);
 /// session is slow to start.
 const TAKEN_WITHIN: Duration = Duration::from_secs(30);
 
-/// What every milestone note begins with.
-const NOTE: &str = "[patchbay]";
-
 /// What a run's environment says, which the Conductor's never does.
 const RUN_VARIABLES: [&str; 4] = [
     "PATCHBAY_TOKEN",
@@ -122,6 +119,10 @@ struct Open {
     talk: Talk,
     /// Whether a note woke it and the person hasn't typed since.
     woken: NoteWoken,
+    /// The first line of each wake handed to it whose own prompt hasn't come.
+    /// Claude Code keeps a wake until the turn under way ends, so a `Stop`
+    /// doesn't say it was taken.
+    wakes: Vec<String>,
     /// How long it gets to take a message.
     taken_within: Duration,
     /// When its terminal last drew.
@@ -579,7 +580,11 @@ impl<'a> Conductor<'a> {
         // A workflow's `[conductor]` prompt or skill may say what to do on a
         // milestone, so its connections are never held by a note (D53).
         let woken = NoteWoken::default();
-        let held = if opening.prompt.is_some() || opening.skill.is_some() {
+        let prompted = opening
+            .prompt
+            .as_ref()
+            .is_some_and(|prompt| !prompt.trim().is_empty());
+        let held = if prompted || opening.skill.is_some() {
             NoteWoken::default()
         } else {
             woken.clone()
@@ -642,6 +647,7 @@ impl<'a> Conductor<'a> {
             under_way: launched.then_some(UnderWay::Launched),
             talk: Talk::launched(!message.is_empty()),
             woken,
+            wakes: Vec::new(),
             taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", TAKEN_WITHIN),
             drawn: drawn.clone(),
             escapes: self.tools.escapes.clone(),
@@ -945,7 +951,7 @@ fn note(open: &mut Open, hook: &RunHookParams) -> Heard {
             if let Some(prompt) = payload["prompt"].as_str() {
                 if !is_notification(prompt) {
                     open.woken.set(false);
-                } else if prompt.contains(NOTE) {
+                } else if open.wakes_on(prompt) {
                     open.woken.set(true);
                 }
             }

@@ -14202,7 +14202,6 @@ fn held(conductor: &mut Client, ask: AskId) -> Option<RpcError> {
 /// A turn the person started, during which another background task of the
 /// Conductor's ends: its notification quotes a note, but none was handed over.
 #[test]
-#[ignore = "qa: another task's notification quoting [patchbay] holds the person's turn"]
 fn qa_another_tasks_notification_that_quotes_a_note_doesnt_hold_the_persons_turn() {
     let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
     let ask = client.ask_of(&patch).id;
@@ -14224,6 +14223,48 @@ fn qa_another_tasks_notification_that_quotes_a_note_doesnt_hold_the_persons_turn
     let refused = held(&mut conductor, ask);
 
     assert!(refused.is_none(), "{refused:?}");
+}
+
+/// Claude Code keeps a wake until the turn under way ends: the note's own turn
+/// may come after the person's, whose `Stop` says nothing of it.
+#[test]
+fn a_notes_turn_that_comes_after_the_persons_cannot_act() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("mute", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflow = conducted("milestones = [\"ask-opened\"]\n", "false");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let note = fixture.notes_with("ask opened");
+    let mut conductor = fixture.as_conductor(&patch);
+    // Refused in any case, as no run is live; for the note only while held.
+    let interrupt = Method::PatchInterrupt(PatchInterrupt::new(patch_id(&patch), None));
+    let refused = conductor.refusal_of(interrupt.clone());
+    assert!(refused.message.contains("milestone note"), "{refused:?}");
+
+    type_into_conductor(&fixture, &mut client, &patch, "what failed?");
+    eventually("the person's turn lifts the hold", || {
+        let refused = conductor.refusal_of(interrupt.clone());
+        (!refused.message.contains("milestone note")).then_some(())
+    });
+    // Its `Stop` too.
+    settle();
+    let first = note.lines().next().unwrap_or_default();
+    // The fake's `submits` puts what is typed in a `sed` replacement.
+    let own = format!("<task-notification> {first}").replace('/', "\\/");
+    type_into_conductor(&fixture, &mut client, &patch, &own);
+
+    eventually("the note's turn is held", || {
+        let refused = conductor.refusal_of(interrupt.clone());
+        refused.message.contains("milestone note").then_some(())
+    });
+    assert!(held(&mut conductor, ask).is_some());
 }
 
 #[test]
@@ -14328,7 +14369,6 @@ fn qa_a_message_the_person_sent_from_a_client_lifts_the_hold() {
 
 /// A `[conductor]` prompt that says nothing asks for nothing.
 #[test]
-#[ignore = "qa: a blank [conductor] prompt lifts the hold"]
 fn qa_a_blank_conductor_prompt_doesnt_lift_the_hold() {
     let (fixture, _daemon, mut client, patch) = woken_at_an_ask("prompt = \"  \"\n");
     let ask = client.ask_of(&patch).id;
