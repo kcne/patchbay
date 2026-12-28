@@ -22,7 +22,9 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use pb_core::{StepMode, TerminalId};
-use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_interrupts, transcript_usage};
+use pb_harness::claude_code::{
+    Signal, TranscriptUsage, transcript_began_turn, transcript_interrupts, transcript_usage,
+};
 use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, Output, TerminalHost, TerminalSize, TerminalSpec};
 use tokio::runtime::Handle;
@@ -50,6 +52,8 @@ pub(crate) struct TerminalClaude<'a> {
     hooks: Hooks,
     /// The home folder Claude Code keeps its transcripts under.
     home: Option<PathBuf>,
+    /// How long a resumed session gets to take a turn.
+    taken_within: Duration,
 }
 
 impl<'a> TerminalClaude<'a> {
@@ -67,6 +71,7 @@ impl<'a> TerminalClaude<'a> {
             ending: ending.clone(),
             hooks,
             home: None,
+            taken_within: conductor::TAKEN_WITHIN,
         }
     }
 
@@ -78,8 +83,9 @@ impl<'a> TerminalClaude<'a> {
 
     /// How long a resumed session gets to take a turn.
     #[cfg(test)]
-    fn with_taken_within(self, _within: Duration) -> Self {
-        todo!()
+    fn with_taken_within(mut self, within: Duration) -> Self {
+        self.taken_within = within;
+        self
     }
 }
 
@@ -158,6 +164,8 @@ struct Tail {
     read: Instant,
     /// An unreadable file is warned about once.
     warned: bool,
+    /// Whether what was appended shows a turn.
+    began_turn: bool,
 }
 
 impl Tail {
@@ -171,6 +179,7 @@ impl Tail {
             launched: Timestamp::now(),
             read: Instant::now(),
             warned: false,
+            began_turn: false,
         }
     }
 
@@ -181,6 +190,7 @@ impl Tail {
     /// Tells `on` of each interrupt appended to `path` since the last read.
     fn read(&mut self, path: &Path, on: &mut dyn FnMut(AgentSignal)) {
         let lines = self.appended(path, &mut |text| on(AgentSignal::Warned(text)));
+        self.began_turn |= transcript_began_turn(lines.as_slice());
         for line in transcript_interrupts(lines.as_slice()) {
             if line.at >= self.launched {
                 on(AgentSignal::TranscriptInterrupted(line));
@@ -302,6 +312,12 @@ impl TerminalClaude<'_> {
             .as_deref()
             .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
         let mut tail = Tail::from(launched_on.as_deref(), launch_offset);
+        // A resumed session is judged by its transcript, so only one that is
+        // where we look: else a working agent would look idle.
+        let mut turn_due = (spec.args.iter().any(|arg| arg == "--resume")
+            && launched_on.as_deref().is_some_and(Path::is_file))
+        .then(|| Instant::now() + self.taken_within);
+        let mut took_no_turn = false;
         let mut env: Vec<(String, String)> = self
             .environment
             .get()
@@ -352,10 +368,13 @@ impl TerminalClaude<'_> {
             version,
         }));
         let mut told = Told::default();
+        let mut hooked = false;
         let mut killed = false;
         let report = loop {
             while let Ok(call) = hook_calls.try_recv() {
                 if let Some(call) = told.hear(call) {
+                    // A `Stop` or a permission: the session is in a turn.
+                    hooked = true;
                     on(AgentSignal::Hook(call));
                 }
             }
@@ -370,7 +389,18 @@ impl TerminalClaude<'_> {
                 let sent = self.host.write(&terminal, &[ESC]);
                 on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
             }
-            if (self.ending.asked() || gate.passed()) && !killed {
+            if let Some(due) = turn_due
+                && Instant::now() >= due
+            {
+                if let Some(path) =
+                    self.transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
+                {
+                    tail.read(&path, on);
+                }
+                took_no_turn = !hooked && !tail.began_turn;
+                turn_due = None;
+            }
+            if (self.ending.asked() || gate.passed() || took_no_turn) && !killed {
                 killed = true;
                 // A terminal that already ended is the goal.
                 let _ = self.host.kill(&terminal);
@@ -416,6 +446,13 @@ impl TerminalClaude<'_> {
             // Its Stop passed the handoff gate: the run is done, however the
             // terminal it ended went.
             return ShellEnd::Exit(0);
+        }
+        if !stopped && took_no_turn {
+            // However the terminal we ended went: its run isn't done.
+            return ShellEnd::Unread(format!(
+                "the resumed session took no turn in {} s, so its terminal was ended",
+                self.taken_within.as_secs()
+            ));
         }
         ended(report, told.session_ended, stopped, on)
     }
