@@ -236,11 +236,11 @@ fn files(worktree: &Path, declared: Option<&String>) -> String {
 
 /// The paths and names a `Files` value declares. `cargo xtask ready` takes any
 /// text there, so prose declares nothing: an item is its backticked words, or
-/// else the one word it is. Reading too little only lists a file as outside;
+/// else the one word it is, and one saying what stays unchanged is neither. Reading too little only lists a file as outside;
 /// reading a stray "crates" would hide one.
 fn declared_entries(value: &str) -> Vec<String> {
     let mut entries = Vec::new();
-    for item in items(value) {
+    for item in items(value).iter().filter(|item| !negated(item)) {
         let quoted: Vec<&str> = item.split('`').skip(1).step_by(2).collect();
         let words = if quoted.is_empty() {
             // A list item's bullet, and a note in brackets, aren't the entry.
@@ -264,6 +264,25 @@ fn declared_entries(value: &str) -> Vec<String> {
         }
     }
     entries
+}
+
+/// Whether an item says what stays as it is, as "no `pb-git` changes" does.
+fn negated(item: &str) -> bool {
+    // Only the words outside backticks: a name there isn't the sentence's.
+    item.split('`').step_by(2).any(|prose| {
+        prose.split(|c: char| !c.is_alphabetic()).any(|word| {
+            [
+                "no",
+                "not",
+                "without",
+                "except",
+                "never",
+                "unchanged",
+                "untouched",
+            ]
+            .contains(&word.to_ascii_lowercase().as_str())
+        })
+    })
 }
 
 /// A `Files` value cut at commas, semicolons, new lines, sentences and "and",
