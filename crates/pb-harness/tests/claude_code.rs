@@ -1637,7 +1637,7 @@ fn the_conductor_is_told_patchbay_holds_a_note_woken_turn() {
     let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
 
     let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
-    let held = "Patchbay refuses its actions until the person types";
+    let held = "Patchbay refuses your actions until the person types";
     assert!(prompt.contains(held), "{prompt}");
 }
 
