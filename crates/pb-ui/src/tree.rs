@@ -416,6 +416,18 @@ mod tests {
     }
 
     #[test]
+    fn a_run_that_reported_fail_makes_a_patch_failed() {
+        let patch = patch(1, "needs-you");
+        let ended = |outcome: &str| {
+            let why = format!("ended({outcome})");
+            [ask_with(1, 1, "next", serde_json::json!({"why": why}))]
+        };
+
+        assert_eq!(RowState::of(&patch, &ended("fail")), RowState::Failed);
+        assert_eq!(RowState::of(&patch, &ended("success")), RowState::NeedsYou);
+    }
+
+    #[test]
     fn an_issue_number_is_not_a_part_of_another() {
         let mut patch = patch(1, "running");
         patch.branch = "pb/434-patch-tree".to_string();

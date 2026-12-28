@@ -87,6 +87,11 @@ fn short_path(path: &str) -> String {
     }
 }
 
+/// Where a found patch lives: its repo and branch.
+pub(crate) fn whereabouts(patch: &PatchSummary) -> String {
+    format!("{} · {}", repo_name(&patch.repo), patch.branch)
+}
+
 /// What a row says of where the patch lives and what runs or waits on it.
 fn second_line(theme: &Theme, patch: &PatchSummary, now: &Now) -> Div {
     // A workdir that is a plain folder has no branch.
@@ -425,7 +430,12 @@ fn filter_key(theme: &Theme, filter: Filter, on: bool, count: usize) -> Stateful
         .children(path.map(|path| icon(path, color)))
         .children(label)
         .when(filter != Filter::History, |key| {
-            key.child(typeset(div(), pb_theme::MONO_XS).child(count.to_string()))
+            let selector = format!("filter-{slug}-{count}");
+            key.child(
+                typeset(div(), pb_theme::MONO_XS)
+                    .debug_selector(|| selector)
+                    .child(count.to_string()),
+            )
         })
 }
 

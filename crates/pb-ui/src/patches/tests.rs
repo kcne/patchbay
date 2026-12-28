@@ -63,6 +63,14 @@ fn click(cx: Cx<'_>, id: &'static str) {
     cx.run_until_parked();
 }
 
+fn drag(cx: Cx<'_>, from: &'static str, onto: &'static str) {
+    let from = bounds(cx, from).expect("the dragged row").center();
+    let onto = bounds(cx, onto).expect("the row under it").center();
+    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_move(onto, gpui::MouseButton::Left, Modifiers::none());
+    cx.simulate_mouse_up(onto, gpui::MouseButton::Left, Modifiers::none());
+}
+
 fn picked(shell: &Entity<Shell>, cx: Cx<'_>) -> Option<String> {
     cx.update(|_, cx| {
         let store = shell.read(cx).store.read(cx);
@@ -151,7 +159,7 @@ fn a_row_shows_the_running_run_or_the_open_ask(cx: &mut TestAppContext) {
     assert!(bounds(cx, "now-patch-1-build#2").is_some());
     assert!(bounds(cx, "now-patch-2-qa#1 · allow Bash?").is_some());
     assert_eq!(bounds(cx, "now-patch-3"), None);
-    assert!(bounds(cx, "place-patch-1-pb/1").is_some());
+    assert!(bounds(cx, "place-patch-1-1").is_some());
 }
 
 #[gpui::test]
@@ -346,12 +354,7 @@ fn a_repo_dragged_onto_another_takes_its_place(cx: &mut TestAppContext) {
         None,
         vec![row(1, "running", "alpha", 1), row(2, "running", "zeta", 2)],
     );
-    let from = bounds(cx, "repo-zeta").expect("zeta").center();
-    let onto = bounds(cx, "repo-alpha").expect("alpha").center();
-
-    cx.simulate_mouse_down(from, gpui::MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_move(onto, gpui::MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(onto, gpui::MouseButton::Left, Modifiers::none());
+    drag(cx, "repo-zeta", "repo-alpha");
 
     assert_column(cx, &["repo-zeta", "repo-alpha"]);
 }
@@ -400,4 +403,95 @@ fn the_order_of_the_rows_survives_a_restart(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, Some(path.clone())));
 
     assert_column(cx, &["patch-row-patch-2", "patch-row-patch-1"]);
+}
+
+#[gpui::test]
+fn a_drag_under_a_filter_keeps_the_place_of_the_repos_it_hides(cx: &mut TestAppContext) {
+    let (_shell, _tell, cx) = open(
+        cx,
+        None,
+        vec![
+            row(1, "finished", "alpha", 1),
+            row(2, "running", "beta", 2),
+            row(3, "running", "gamma", 3),
+            row(4, "finished", "zeta", 4),
+        ],
+    );
+    drag(cx, "repo-zeta", "repo-alpha");
+    assert_column(cx, &["repo-zeta", "repo-alpha", "repo-beta", "repo-gamma"]);
+
+    click(cx, "filter-running");
+    drag(cx, "repo-gamma", "repo-beta");
+    click(cx, "filter-all");
+
+    assert_column(cx, &["repo-zeta", "repo-alpha", "repo-gamma", "repo-beta"]);
+}
+
+#[gpui::test]
+fn a_patch_the_daemon_cannot_read_has_a_name(cx: &mut TestAppContext) {
+    let mut unreadable = patch(1, "waiting");
+    for field in [
+        &mut unreadable.name,
+        &mut unreadable.repo,
+        &mut unreadable.workdir,
+        &mut unreadable.branch,
+    ] {
+        field.clear();
+    }
+    unreadable.stuck =
+        Some(serde_json::from_value(serde_json::json!({"error": "x"})).expect("stuck"));
+
+    let (_shell, _tell, cx) = open(cx, None, vec![unreadable.clone()]);
+
+    assert!(bounds(cx, "repo-Unreadable").is_some());
+    assert_eq!(crate::tree::title(&unreadable), "00000000");
+    assert_eq!(bounds(cx, "place--"), None, "no place, no `dir` tag");
+}
+
+#[gpui::test]
+fn the_filters_count_only_the_patches_in_the_widgets_scope(cx: &mut TestAppContext) {
+    let (shell, _tell, cx) = open(
+        cx,
+        None,
+        vec![
+            row(1, "running", "alpha", 1),
+            row(2, "running", "beta", 2),
+            row(3, "running", "beta", 3),
+        ],
+    );
+    assert!(bounds(cx, "filter-all-3").is_some());
+
+    let repo = Some("/work/alpha".to_string());
+    shell.update(cx, |shell, cx| {
+        shell.set_scope("patches", crate::layout::Scope::All { repo }, cx);
+    });
+
+    assert!(bounds(cx, "filter-all-1").is_some());
+    assert!(bounds(cx, "filter-running-1").is_some());
+}
+
+#[gpui::test]
+fn the_arrows_in_the_search_choose_the_row_enter_opens(cx: &mut TestAppContext) {
+    let patches = vec![row(1, "running", "alpha", 1), row(2, "running", "alpha", 2)];
+    let (shell, _tell, cx) = open(cx, None, patches);
+
+    // Newest first: patch-2, then patch-1.
+    cx.simulate_keystrokes("cmd-p down enter");
+    assert_eq!(picked(&shell, cx).as_deref(), Some("patch-1"));
+
+    cx.simulate_keystrokes("cmd-p down up enter");
+    assert_eq!(picked(&shell, cx).as_deref(), Some("patch-2"));
+}
+
+#[test]
+fn a_found_patch_without_a_branch_says_its_folder() {
+    let mut patch = row(1, "running", "alpha", 1);
+    assert_eq!(super::whereabouts(&patch), "alpha · pb/1");
+
+    patch.branch.clear();
+    patch.workdir = "/home/dotfiles".to_string();
+    assert_eq!(super::whereabouts(&patch), "alpha · /home/dotfiles");
+
+    patch.workdir.clear();
+    assert_eq!(super::whereabouts(&patch), "alpha");
 }
