@@ -218,7 +218,7 @@ impl LiveCommands for Live<'_, '_> {
             };
             let recorded = record(LiveAnswer {
                 ask: params.ask,
-                acts: params.action.is_some() || review.is_some(),
+                acts: params.action.is_some(),
                 review,
                 choice: params.choice,
                 text: params.text,

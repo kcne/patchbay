@@ -26,10 +26,11 @@ use sha2::{Digest, Sha256};
 
 use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
 use super::interrupt::{Interrupts, refuse_late};
+use super::review::Reviewed;
 use super::{
     AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, Ledger, RunEnd, RunRecording,
-    ShellEnd, Turn, World, exit_code, symlink_under, take_point, take_restore_point, within,
-    write_handoff,
+    ShellEnd, Turn, TypeAsked, World, exit_code, symlink_under, take_point, take_restore_point,
+    within, write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -148,6 +149,8 @@ impl CarriedPatch {
         let terminal_run = mode == StepMode::Interactive;
         let agents = &mut *world.agents;
         let (interrupt, passed) = (interrupts.asked.clone(), gate.clone());
+        let typing = TypeAsked::default();
+        let typed = typing.clone();
         let mut on = |signal| {
             let now = clock.now();
             match signal {
@@ -227,19 +230,39 @@ impl CarriedPatch {
                         let _ = call.reply.send(Ok(RunHookResult::new(None)));
                         return;
                     }
-                    let reply =
-                        match self.hook(log, hook_world, (key, terminal), &handoff, &call.params) {
-                            Ok(Gated::Passed) => {
-                                gate.pass();
-                                None
+                    // Where the run's terminal stays open, a stop that
+                    // asks for review is recorded now, with its own end.
+                    let mut end = |events: &mut dyn EventSink| {
+                        take_point(&points, &point(RunBoundary::End), &mut |text| {
+                            events.warning(text);
+                        })
+                    };
+                    let end: Option<EndPoint<'_>> = terminal_run.then_some(&mut end);
+                    let gated = self.hook(
+                        log,
+                        hook_world,
+                        (key, terminal),
+                        (&handoff, end),
+                        &call.params,
+                    );
+                    let reply = match gated {
+                        Ok(Gated::Passed) => {
+                            gate.pass();
+                            None
+                        }
+                        Ok(Gated::Refused(reply)) => Some(reply),
+                        Ok(Gated::Reviewing) => {
+                            if let Some(live) = live.as_mut() {
+                                live.asks_changed(self.open_asks());
                             }
-                            Ok(Gated::Refused(reply)) => Some(reply),
-                            Ok(Gated::Not) => None,
-                            Err(error) => {
-                                failure.get_or_insert(error);
-                                None
-                            }
-                        };
+                            None
+                        }
+                        Ok(Gated::Not) => None,
+                        Err(error) => {
+                            failure.get_or_insert(error);
+                            None
+                        }
+                    };
                     let _ = call.reply.send(Ok(RunHookResult::new(reply)));
                     return;
                 }
@@ -259,9 +282,15 @@ impl CarriedPatch {
                         (&mut held, ending.asked()),
                         live.as_mut().map(|live| &mut **live),
                     );
-                    if let Err(error) = result {
-                        failure = Some(error);
-                    } else if let Some(live) = live.as_mut() {
+                    match result {
+                        Ok(Some(Reviewed::Ends)) => gate.pass(),
+                        Ok(Some(Reviewed::Types(message))) => typing.ask(message),
+                        Ok(None) => {}
+                        Err(error) => failure = Some(error),
+                    }
+                    if failure.is_none()
+                        && let Some(live) = live.as_mut()
+                    {
                         interrupts.take_from(key, &mut **live);
                         let ledger = Ledger {
                             carried: self,
@@ -337,12 +366,25 @@ impl CarriedPatch {
                     }
                     return;
                 }
+                AgentSignal::Typed(Err(error)) => {
+                    // The run waits for its comments: with its terminal
+                    // ended, its session is resumed with them.
+                    events.warning(&format!("{key}: comments not typed: {error}"));
+                    gate.pass();
+                    return;
+                }
                 _ => {}
             }
             if failure.is_some() {
                 return;
             }
             let cmd = match signal {
+                AgentSignal::Typed(Ok(())) => PatchCommand::TerminalStarted {
+                    key: key.clone(),
+                    terminal,
+                    restore_point: None,
+                    now,
+                },
                 AgentSignal::Spawned => {
                     spawned = true;
                     *run_recording = Some(RunRecording {
@@ -390,6 +432,7 @@ impl CarriedPatch {
                     session,
                     gate: passed,
                     interrupt,
+                    typing: typed,
                 },
                 &mut on,
             )),
@@ -413,6 +456,13 @@ impl CarriedPatch {
         let Some(done) = done else {
             return Ok(RunEnd::Ended);
         };
+        // A review's answer recorded the run's end, or that its comments
+        // wait for a session to resume: nothing is left to record of it.
+        if spawned && done.end != ShellEnd::Stopped && !self.live.contains_key(key) {
+            world.end_recording();
+            return Ok(RunEnd::Ended);
+        }
+        let reviewing = self.review_point(key);
         // The limit wins over how the process ended: its handoff, report and
         // exit code count for nothing. Recorded once the process is gone, so
         // the run's end restore point is there to take. A stop still stops
@@ -422,7 +472,9 @@ impl CarriedPatch {
                 key: key.clone(),
                 terminal,
                 resets_at,
-                restore_point: take_restore_point(world, &points, &point(RunBoundary::End)),
+                restore_point: reviewing.unwrap_or_else(|| {
+                    take_restore_point(world, &points, &point(RunBoundary::End))
+                }),
                 ask: world.ids.ask(),
                 now: world.clock.now(),
             };
@@ -448,11 +500,16 @@ impl CarriedPatch {
         if let ShellEnd::NotStarted(reason) | ShellEnd::Unread(reason) = &done.end {
             world.warn(&format!("{key}: {reason}"));
         }
-        let end_point = take_restore_point(world, &points, &point(RunBoundary::End));
+        // A run under review keeps what its stop held, however its
+        // terminal ended.
+        let end_point = match reviewing.clone() {
+            Some(held) => held,
+            None => take_restore_point(world, &points, &point(RunBoundary::End)),
+        };
         // `claude -p` exits 0 on SIGINT too: an interrupted turn was cut off,
         // never finished, so nothing routes on it.
         let cut_off = !terminal_run && interrupts.sent();
-        if done.end == ShellEnd::Exit(0) && !cut_off {
+        if done.end == ShellEnd::Exit(0) && !cut_off && reviewing.is_none() {
             self.turn_ended(log, world, key, terminal, &handoff, end_point)?;
             return Ok(RunEnd::Ended);
         }
@@ -740,7 +797,9 @@ impl CarriedPatch {
     /// `Stop` is the handoff gate: the stop is refused, with the reason, while
     /// the handoff is invalid or a route step has not reported, at most twice
     /// per run (D23). An allowed stop records nothing here: the exit that
-    /// follows is the gate's one recorded pass. A valid one passes the gate,
+    /// follows is the gate's one recorded pass. A reviewed run's terminal
+    /// stays open instead (D46): given `end`, its stop records the review.
+    /// A valid stop of any other run passes the gate,
     /// which ends an interactive run's terminal (D14); a session's stop is
     /// never gated, so a session never ends on its own (D38).
     fn hook(
@@ -748,7 +807,7 @@ impl CarriedPatch {
         log: &mut PatchLog,
         hook_world: HookWorld<'_>,
         (key, terminal): (&RunKey, TerminalId),
-        handoff: &Path,
+        (handoff, end): (&Path, Option<EndPoint<'_>>),
         hook: &RunHookParams,
     ) -> anyhow::Result<Gated> {
         // A session run's handoff is its last reply, which exists only at its end.
@@ -767,7 +826,7 @@ impl CarriedPatch {
         {
             hook_world.events.warning(&warning);
         }
-        let cmd = PatchCommand::TurnEnded {
+        let mut cmd = PatchCommand::TurnEnded {
             key: key.clone(),
             terminal,
             handoff: check,
@@ -789,6 +848,17 @@ impl CarriedPatch {
             PatchEvent::StopBlocked { reason, .. } => Some(reason.clone()),
             _ => None,
         });
+        let reviews = decided
+            .iter()
+            .any(|event| matches!(event, PatchEvent::ReviewRequested { .. }));
+        if let (None, true, Some(end)) = (&reason, reviews, end) {
+            if let PatchCommand::TurnEnded { restore_point, .. } = &mut cmd {
+                *restore_point = end(&mut *hook_world.events);
+            }
+            let decided = self.decide(&cmd)?;
+            self.append_to(log, hook_world.events, &decided)?;
+            return Ok(Gated::Reviewing);
+        }
         let Some(reason) = reason else {
             // A stop let go for want of blocks left finishes nothing.
             let valid = decided.iter().any(|event| {
@@ -817,7 +887,13 @@ enum Gated {
     Passed,
     /// The stop is refused; the reply tells the agent why.
     Refused(Value),
+    /// A valid stop of a reviewed run whose terminal stays open: its review
+    /// is recorded.
+    Reviewing,
 }
+
+/// Takes a run's end restore point, for a stop that keeps its terminal.
+type EndPoint<'a> = &'a mut dyn FnMut(&mut dyn EventSink) -> Option<CommitSha>;
 
 /// Where the step's `claude` runs: an agent or route step's own `mode`.
 pub(super) fn step_mode(step: &Step) -> StepMode {
