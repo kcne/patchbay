@@ -311,6 +311,8 @@ impl StageRunner for ClaudeStage {
             // A stage started from inside a Claude Code session is still a fresh session.
             .env_remove("CLAUDECODE")
             .env("PATH", path_with_cargo())
+            // `.claude/hooks/merge-guard.py` refuses it a merge.
+            .envs([ship::stage_env(stage)])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()

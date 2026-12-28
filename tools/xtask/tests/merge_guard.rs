@@ -1,6 +1,7 @@
 //! `.claude/hooks/merge-guard.py`: a run working on its own cannot merge a
 //! pull request or push to `main` (issue #479).
 
+use std::fmt::Display;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -11,6 +12,13 @@ use xtask::ship::{self, Stage};
 use xtask::workspace;
 
 const STEP: (&str, &str) = ("PATCHBAY_HANDOFF", "/runs/r1/handoff.md");
+
+fn or_panic<T, E: Display>(result: Result<T, E>, what: &str) -> T {
+    match result {
+        Ok(value) => value,
+        Err(error) => panic!("{what}: {error}"),
+    }
+}
 
 /// Runs the hook as Claude Code does before a Bash call in `cwd`, in a session
 /// carrying only the `mark` given.
@@ -24,30 +32,32 @@ fn hook(mark: Option<(&str, &str)>, cwd: &Path, command: &str) -> Output {
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = hook.spawn().unwrap();
+    let mut child = or_panic(hook.spawn(), "the hook runs");
     let input = json!({
         "tool_name": "Bash",
         "cwd": cwd,
         "tool_input": { "command": command },
     });
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(input.to_string().as_bytes())
-        .unwrap();
-    child.wait_with_output().unwrap()
+    if let Some(mut stdin) = child.stdin.take() {
+        // A session with no mark exits without reading its input.
+        let _ = stdin.write_all(input.to_string().as_bytes());
+    }
+    or_panic(child.wait_with_output(), "the hook finishes")
 }
 
 /// A repository with one commit, checked out on `branch`.
 fn repo(branch: &str) -> TempDir {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp_dir();
     git(dir.path(), &["init", "-q", "-b", branch]);
     git(
         dir.path(),
         &["commit", "-q", "--allow-empty", "-m", "first"],
     );
     dir
+}
+
+fn temp_dir() -> TempDir {
+    or_panic(tempfile::tempdir(), "temp dir")
 }
 
 fn git(dir: &Path, args: &[&str]) {
@@ -58,8 +68,8 @@ fn git(dir: &Path, args: &[&str]) {
         .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
         .args(["-c", "commit.gpgsign=false"])
         .args(args)
-        .status()
-        .unwrap();
+        .status();
+    let status = or_panic(status, "git runs");
     assert!(status.success(), "git {args:?}");
 }
 
@@ -160,9 +170,9 @@ fn a_step_run_is_refused_a_bare_push_from_main() {
 #[test]
 fn a_step_run_is_refused_a_bare_push_whose_upstream_is_main() {
     let origin = repo("main");
-    let dir = tempfile::tempdir().unwrap();
-    let url = origin.path().to_str().unwrap();
-    git(dir.path(), &["clone", "-q", url, "."]);
+    let dir = temp_dir();
+    let url = origin.path().display().to_string();
+    git(dir.path(), &["clone", "-q", &url, "."]);
     git(
         dir.path(),
         &["switch", "-q", "-c", "topic", "--track", "origin/main"],
