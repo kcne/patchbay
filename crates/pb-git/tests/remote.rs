@@ -71,3 +71,23 @@ fn a_branch_is_on_origin_once_pushed() -> Setup<()> {
     assert!(on_origin(repo.path(), "main"));
     Ok(())
 }
+
+/// `git clone --depth 1` and `--single-branch` fetch one branch only, so a push
+/// of another leaves no remote-tracking ref; `push -u` still records it.
+#[test]
+#[ignore = "qa: a branch pushed from a shallow or single-branch clone is never seen on origin"]
+fn qa_a_branch_pushed_from_a_single_branch_clone_is_on_origin() -> Setup<()> {
+    let origin = repo()?;
+    let tmp = TempDir::new()?;
+    let url = origin.path().display().to_string();
+    git(tmp.path(), &["clone", "-q", "--single-branch", &url, "app"])?;
+    let clone = tmp.path().join("app");
+    git(&clone, &["checkout", "-q", "-b", "pb/one"])?;
+    let before = on_origin(&clone, "pb/one");
+
+    git(&clone, &["push", "-q", "-u", "origin", "pb/one"])?;
+
+    assert!(!before);
+    assert!(on_origin(&clone, "pb/one"));
+    Ok(())
+}

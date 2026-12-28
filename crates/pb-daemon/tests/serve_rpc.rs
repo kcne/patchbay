@@ -14313,3 +14313,311 @@ fn base_with_a_run_is_refused() {
 
     assert_eq!(error.code, code::INVALID_PARAMS);
 }
+
+/// How long nothing may change before a test takes it that nothing will: some
+/// ten looks of a daemon started with `serve_looking_up`.
+const LOOKS: Duration = Duration::from_secs(1);
+
+#[test]
+#[ignore = "qa: the last pull request stays on the row after origin is removed"]
+fn qa_without_origin_any_more_the_pull_request_is_absent_too() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, PUSH, "one");
+    client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+
+    git(&fixture.repo, &["remote", "remove", "origin"]);
+
+    let summary = client.summary_where(&patch, "the URL is gone", |s| s.remote_url.is_none());
+    assert_eq!(summary.pr, None);
+}
+
+/// `gh pr view 432` reads the argument as a number first, so it answers with
+/// pull request #432, whoever's it is.
+#[test]
+#[ignore = "qa: a branch named like a number shows another branch's pull request"]
+fn qa_a_branch_named_like_a_number_is_not_shown_another_pull_request() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.root.join("gh");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >> {root}/calls/gh\n\
+         if [ \"$2\" = list ]; then echo '[]'; exit 0; fi\n\
+         if [ \"$3\" = 432 ]; then\n\
+         echo '{{\"number\":432,\"url\":\"https://example.com/pull/432\",\"state\":\"MERGED\",\"isDraft\":false,\"headRefName\":\"someone-elses\"}}'\n\
+         exit 0\nfi\necho 'no pull requests found for branch' >&2\nexit 1\n",
+        root = fixture.root.display()
+    );
+    or_panic(program::write(&gh, text), "fake gh");
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(PatchStart {
+            branch: Some("432".to_string()),
+            ..fixture.start_params(&shell_flow(PUSH), "one")
+        }),
+        "patch.start",
+    );
+    eventually("gh was asked twice", || {
+        (fixture.gh_calls().lines().count() > 1).then_some(())
+    });
+
+    assert_eq!(client.listed(&patch).pr, None);
+}
+
+/// Closed patches stay listed until they are forgotten, so what each look
+/// costs grows with them.
+#[test]
+#[ignore = "qa: every look runs git for each closed patch, whose branch is never looked up"]
+fn qa_a_closed_patch_costs_no_git_process_at_each_look() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    let bin = fixture.root.join("bin");
+    or_panic(fs::create_dir_all(&bin), "bin");
+    let calls = fixture.root.join("calls").join("git");
+    let path = std::env::var("PATH").unwrap_or_default();
+    let wrapper = format!(
+        "#!/bin/sh\necho \"$*\" >> {}\nPATH='{path}' exec git \"$@\"\n",
+        calls.display()
+    );
+    or_panic(program::write(&bin.join("git"), wrapper), "git wrapper");
+    let with_bin = format!("{}:{path}", bin.display());
+    let _daemon = fixture.serve_with(&[
+        ("PATCHBAY_GH", &gh),
+        ("PATCHBAY_REMOTE_CHECK_MS", Path::new("100")),
+        ("PATCHBAY_PR_CHECK_MS", Path::new("100")),
+        ("PATH", Path::new(&with_bin)),
+    ]);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, "exit 1", "one");
+    client.ask_of(&patch);
+    let looks = || {
+        fs::read_to_string(&calls)
+            .unwrap_or_default()
+            .matches("refs/remotes/origin/pb/one")
+            .count()
+    };
+    eventually("the open patch's branch is looked for", || {
+        (looks() > 0).then_some(())
+    });
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    thread::sleep(LOOKS);
+    let closed = looks();
+
+    thread::sleep(LOOKS);
+
+    assert_eq!(looks(), closed);
+}
+
+#[test]
+fn qa_no_row_or_reply_loses_the_remote_through_a_patchs_life() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, PUSH, "one");
+    client.ask_of(&patch);
+    let known = client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
+
+    let replies = [
+        client.pause(&patch),
+        client.rename(&patch, "Renamed"),
+        client.resume(&patch),
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        client.reopen(&patch),
+        client.rename(&patch, "The last"),
+    ];
+
+    for reply in replies {
+        let reply = or_panic(reply, "a reply");
+        assert_eq!(
+            (&reply.remote_url, &reply.pr),
+            (&known.remote_url, &known.pr)
+        );
+    }
+    watcher.patches_until(|patches| {
+        let row = patches.iter().find(|s| s.id.to_string() == patch);
+        let row = row.unwrap_or_else(|| panic!("not listed"));
+        assert_eq!((&row.remote_url, &row.pr), (&known.remote_url, &known.pr));
+        row.title.as_deref() == Some("The last")
+    });
+}
+
+#[test]
+fn qa_a_closed_patchs_pull_request_is_kept_and_not_asked_for_until_it_reopens() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, PUSH, "one");
+    client.ask_of(&patch);
+    client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    thread::sleep(LOOKS);
+    let asked = fixture.gh_calls();
+    fixture.pr("CLOSED", false);
+    thread::sleep(LOOKS);
+
+    let state = |s: &PatchSummary| s.pr.as_ref().map(|pr| pr.state);
+    assert_eq!(fixture.gh_calls(), asked);
+    assert_eq!(state(&client.listed(&patch)), Some(PrState::Open));
+
+    or_panic(client.reopen(&patch), "patch.reopen");
+
+    client.summary_where(&patch, "the closed PR", |s| {
+        state(s) == Some(PrState::Closed)
+    });
+}
+
+#[test]
+fn qa_after_a_restart_the_remote_and_pull_request_are_found_again() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, PUSH, "one");
+    client.ask_of(&patch);
+    let known = client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+
+    drop(daemon);
+    let _daemon = fixture.serve_looking_up(&gh);
+
+    let mut client = fixture.connect();
+    let again = client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+    assert_eq!((again.remote_url, again.pr), (known.remote_url, known.pr));
+}
+
+/// A `gh` that breaks (a login that ran out) or answers nonsense keeps the
+/// last pull request; one that says there is none takes it away.
+#[test]
+fn qa_a_failing_gh_keeps_the_last_pull_request_and_none_clears_it() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, PUSH, "one");
+    client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+
+    or_panic(
+        fs::write(fixture.root.join("pr.json"), "{\"number\":"),
+        "pr",
+    );
+    let asked = fixture.gh_calls().len();
+    eventually("gh was asked again", || {
+        (fixture.gh_calls().len() > asked + 100).then_some(())
+    });
+    assert!(client.listed(&patch).pr.is_some());
+
+    or_panic(fs::remove_file(fixture.root.join("pr.json")), "remove pr");
+
+    client.summary_where(&patch, "no pull request", |s| s.pr.is_none());
+}
+
+#[test]
+fn qa_a_hanging_gh_holds_up_neither_a_patch_nor_a_stop() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.root.join("gh");
+    let text = format!(
+        "#!/bin/sh\necho \"$*\" >> {}/calls/gh\nexec sleep 60\n",
+        fixture.root.display()
+    );
+    or_panic(program::write(&gh, text), "fake gh");
+    let mut daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    client.start_shell(&fixture, PUSH, "one");
+    eventually("gh hangs", || {
+        (!fixture.gh_calls().is_empty()).then_some(())
+    });
+
+    let second = client.start_shell(&fixture, "exit 1", "two");
+    client.ask_of(&second);
+    or_panic(client.pause(&second), "patch.pause");
+    let since = Instant::now();
+    or_panic(
+        Command::new("kill")
+            .args(["-TERM", &daemon.child.id().to_string()])
+            .status(),
+        "kill",
+    );
+    or_panic(daemon.child.wait(), "the daemon ends");
+
+    assert!(
+        since.elapsed() < Duration::from_secs(15),
+        "{:?}",
+        since.elapsed()
+    );
+}
+
+#[test]
+fn qa_the_final_diff_outlives_a_close_and_a_restart_and_leaves_the_index_alone() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let command = "echo one > a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -qm a && echo staged > b.txt && git add b.txt && echo new > c.txt; exit 1";
+    let patch = client.start_shell(&fixture, command, "check");
+    client.ask_of(&patch);
+    let workdir = PathBuf::from(client.listed(&patch).workdir);
+    let status = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&workdir)
+            .args(["status", "--porcelain"])
+            .output();
+        String::from_utf8_lossy(&or_panic(out, "git status").stdout).into_owned()
+    };
+    let before = status();
+    let live = or_panic(client.final_diff(&patch, None), "live");
+    assert_eq!(changed(&live), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(status(), before);
+
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    assert_eq!(client.final_diff(&patch, None), Ok(live.clone()));
+
+    drop(daemon);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    assert_eq!(client.final_diff(&patch, None), Ok(live));
+}
+
+#[test]
+fn qa_a_final_diff_with_no_workdir_or_no_patch_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, "exit 1", "check");
+    client.ask_of(&patch);
+    let empty = or_panic(client.final_diff(&patch, None), "an unchanged patch");
+    assert!(empty.recorded && empty.files.is_empty(), "{empty:?}");
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Delete, true),
+        "patch.close",
+    );
+    let workdir = PathBuf::from(client.listed(&patch).workdir);
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+
+    let gone = client.final_diff(&patch, None).map_err(|e| e.code);
+    eventually("the closed patch is forgotten", || {
+        client.forget(&patch).ok()
+    });
+    let unknown = client.final_diff(&patch, None).map_err(|e| e.code);
+
+    assert_eq!(gone, Err(code::INVALID_PARAMS));
+    assert_eq!(unknown, Err(code::INVALID_PARAMS));
+}
