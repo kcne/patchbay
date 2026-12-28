@@ -57,11 +57,19 @@ impl TreeState {
 
     /// Puts `repo` where `onto` is: above it when it came from below, below it
     /// otherwise. `patches` are all of them: the repos a filter or a scope
-    /// hides keep their places.
+    /// hides keep their places. Pinned repos stay on top: dropped on one, an
+    /// unpinned repo goes right under them, and a pinned repo dropped among the
+    /// unpinned stays where it is.
     pub(crate) fn move_repo(&mut self, repo: &str, onto: &str, patches: &[PatchSummary]) {
         let mut order = self.full_order(patches);
+        let pinned = |name: &str| self.pinned_repos.iter().any(|held| held == name);
         let at = |name: &str| order.iter().position(|held| held == name);
-        let (Some(from), Some(to)) = (at(repo), at(onto)) else {
+        let to = match (pinned(repo), pinned(onto)) {
+            (true, false) => return,
+            (false, true) => order.iter().position(|held| !pinned(held)),
+            _ => at(onto),
+        };
+        let (Some(from), Some(to)) = (at(repo), to) else {
             return;
         };
         let moved = order.remove(from);
