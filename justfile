@@ -18,7 +18,7 @@ test:
 test-touched:
     @just _test-selected ""
 
-# Like test-touched, but only what changed since the last passing run in this worktree (the Stop hook)
+# Like test-touched, but only what changed since the last passing run in this worktree (what `gate` runs)
 test-since-green:
     @just _test-selected "--since-green"
 
