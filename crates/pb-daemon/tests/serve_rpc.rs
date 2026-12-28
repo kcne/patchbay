@@ -1493,12 +1493,12 @@ fn a_resume_sent_with_a_pause_waits_for_it_and_carries_on() {
     let fixture = Fixture::new();
     let interrupted = fixture.root.join("interrupted");
     // The first call marks the pause's interrupt, then takes a while to end.
+    // It traps before its init line: the pause may follow that line at once.
     fixture.fake(&format!(
-        "{}\nif [ $n = 1 ]; then\n\
-         trap 'touch {}; sleep 1; exit 130' INT\n\
-         {}\nfi\n{WRITE_HANDOFF}",
-        Fixture::init_line(),
+        "if [ $n = 1 ]; then trap 'touch {}; sleep 1; exit 130' INT; fi\n\
+         {}\nif [ $n = 1 ]; then\n{}\nfi\n{WRITE_HANDOFF}",
         interrupted.display(),
+        Fixture::init_line(),
         until_exists(&fixture.root.join("never"))
     ));
     let _daemon = fixture.serve();
