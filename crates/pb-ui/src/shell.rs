@@ -1202,7 +1202,7 @@ impl Shell {
         ]
         .map(|(label, how, then)| (label.to_string(), Choice::Close(how, then)))
         .to_vec();
-        let title = format!("Close {}", patch.name);
+        let title = format!("Close {}", crate::tree::name(&patch));
         let sheet = cx.new(|cx| Sheet::new(title, Some(patch.id), choices, cx));
         self.open_sheet(sheet, window, cx);
     }
@@ -1362,7 +1362,7 @@ impl Shell {
                 let name = patches
                     .iter()
                     .find(|patch| patch.id == close.patch)
-                    .map_or("The patch", |patch| &patch.name);
+                    .map_or_else(|| "The patch".to_string(), crate::tree::name);
                 let title = format!("{name} has unfinished work");
                 let patch = Some(close.patch);
                 let sheet = cx.new(|cx| {
