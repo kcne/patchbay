@@ -1,8 +1,9 @@
 //! Agent and route steps with `mode = "interactive"`: Claude Code in a
 //! terminal the daemon owns (D14). Its output is recorded byte for byte, its
 //! hooks answered as a headless run's are, and its end is told clean or crash
-//! by `SessionEnd`, or by a `Stop` that passed the handoff gate, which ends
-//! the terminal. Its turns and tokens come from the session's transcript
+//! by `SessionEnd`. The carry ends the terminal itself (`GatePassed`) once a
+//! `Stop` passed the handoff gate, a review's answer ended the run (D46), or
+//! a review's comments couldn't be typed. Its turns and tokens come from the session's transcript
 //! and its cost from the statusline: the `done` frame has no `result` line to
 //! read them from. Its version comes from `claude --version`, run once
 //! before the terminal starts. A client's interrupt is Esc typed into it;
@@ -412,8 +413,9 @@ impl TerminalClaude<'_> {
         }));
         let stopped = self.ending.ended();
         if !stopped && gate.passed() {
-            // Its Stop passed the handoff gate: the run is done, however the
-            // terminal it ended went.
+            // The carry ended the terminal: its Stop passed the handoff gate,
+            // a review's answer ended the run, or the review's comments
+            // couldn't be typed. However the program went, it's no crash.
             return ShellEnd::Exit(0);
         }
         ended(report, told.session_ended, stopped, on)
@@ -2628,6 +2630,9 @@ mod tests {
             }
             let changes = ReviewAnswer::Changes { fresh: false };
             assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            // An exit before that resumes the session, in a terminal this
+            // script doesn't play.
+            until("typed", || written(&run.scene.host).len() == 2);
             drop(hook);
             run.scene.exit(1);
         });

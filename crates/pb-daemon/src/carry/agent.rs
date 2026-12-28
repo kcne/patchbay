@@ -35,11 +35,12 @@ use super::{
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
 
-/// How many headless runs are going, across every patch the daemon carries.
-/// Each splits the machine's cores with the others (`jobs_for`).
+/// How many runs are going, across every patch the daemon carries; one that
+/// waits for review isn't. Each splits the machine's cores with the others
+/// (`jobs_for`).
 static RUNNING: AtomicU32 = AtomicU32::new(0);
 
-/// Counts a headless run as going until it is dropped.
+/// Counts a run as going until it is dropped.
 struct Running;
 
 impl Running {
@@ -91,7 +92,7 @@ impl CarriedPatch {
         // A session phase's run is a turn of the open Conductor: no launch.
         let brief = self.brief_text();
         let conductor = world.agents.turn_terminal().filter(|_| self.session);
-        let _running;
+        let mut running = None;
         let mut launch = None;
         let mut turn = None;
         if conductor.is_some() {
@@ -111,7 +112,7 @@ impl CarriedPatch {
                     return Ok(RunEnd::Ended);
                 }
             };
-            _running = Running::enter();
+            running = Some(Running::enter());
             launch = Some(self.launch_spec(
                 world,
                 (key, step),
@@ -258,6 +259,8 @@ impl CarriedPatch {
                         }
                         Ok(Gated::Refused(reply)) => Some(reply),
                         Ok(Gated::Reviewing) => {
+                            // It idles until its answer, maybe for days.
+                            running = None;
                             if let Some(live) = live.as_mut() {
                                 live.asks_changed(self.open_asks());
                             }
@@ -385,12 +388,15 @@ impl CarriedPatch {
                 return;
             }
             let cmd = match signal {
-                AgentSignal::Typed(Ok(())) => PatchCommand::TerminalStarted {
-                    key: key.clone(),
-                    terminal,
-                    restore_point: None,
-                    now,
-                },
+                AgentSignal::Typed(Ok(())) => {
+                    running = Some(Running::enter());
+                    PatchCommand::TerminalStarted {
+                        key: key.clone(),
+                        terminal,
+                        restore_point: None,
+                        now,
+                    }
+                }
                 AgentSignal::Spawned => {
                     spawned = true;
                     *run_recording = Some(RunRecording {

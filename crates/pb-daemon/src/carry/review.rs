@@ -34,14 +34,15 @@ impl CarriedPatch {
 
     /// A client's answer to the live run's open review ask. `harness_waits`
     /// while a permission or question of the run is unanswered: comments
-    /// typed then would answer it.
+    /// typed then would answer it. None where the terminal has nothing to do:
+    /// the person typed the comments into it.
     pub(super) fn answer_live_review(
         &mut self,
         log: &mut PatchLog,
         hook_world: HookWorld<'_>,
         harness_waits: bool,
         answer: LiveAnswer,
-    ) -> anyhow::Result<Result<(Vec<pb_proto::AskView>, Reviewed), Refused>> {
+    ) -> anyhow::Result<Result<Option<Reviewed>, Refused>> {
         if answer.acts {
             return Ok(Err(Refused::Because(
                 "a review takes approve or changes".to_string(),
@@ -73,7 +74,14 @@ impl CarriedPatch {
             )));
         }
         self.append_to(log, hook_world.events, &decided)?;
-        let then = typed.map_or(Reviewed::Ends, Reviewed::Types);
-        Ok(Ok((self.open_asks(), then)))
+        let ends = decided
+            .iter()
+            .any(|event| matches!(event, PatchEvent::RunDone { .. }));
+        let then = if ends {
+            Some(Reviewed::Ends)
+        } else {
+            typed.map(Reviewed::Types)
+        };
+        Ok(Ok(then))
     }
 }
