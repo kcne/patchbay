@@ -740,13 +740,26 @@ fn without_parent_steps(path: &Path) -> PathBuf {
 
 /// The URL of `repo`'s `origin` remote; `None` without one.
 pub fn remote_url(repo: &Path) -> Option<String> {
-    todo!("{repo:?}")
+    let run = git(repo, &["remote", "get-url", "origin"]).ok()?;
+    run.success.then(|| without_credentials(&run.stdout))
 }
 
 /// Whether `branch` is on `origin`, as `repo` last saw it: a push or a fetch
 /// leaves a remote-tracking ref.
 pub fn on_origin(repo: &Path, branch: &str) -> bool {
-    todo!("{repo:?} {branch}")
+    let tracking = format!("refs/remotes/origin/{branch}");
+    git(repo, &["show-ref", "--verify", "--quiet", &tracking]).is_ok_and(|run| run.success)
+}
+
+/// `url` without the user or token of an `http(s)` one, which a client has no
+/// use for and might show.
+fn without_credentials(url: &str) -> String {
+    let Some((scheme @ ("http" | "https"), rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    format!("{scheme}://{host}{path}")
 }
 
 /// What one `git` invocation printed.
@@ -1069,6 +1082,26 @@ fn used_by(stderr: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_urls_credentials_are_left_out() {
+        let urls = [
+            "https://me:token@github.com/me/app.git",
+            "https://github.com/me/app@v2",
+            "git@github.com:me/app.git",
+        ];
+
+        let kept = urls.map(super::without_credentials);
+
+        assert_eq!(
+            kept,
+            [
+                "https://github.com/me/app.git",
+                "https://github.com/me/app@v2",
+                "git@github.com:me/app.git",
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]
