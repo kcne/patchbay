@@ -1,8 +1,13 @@
 //! The gate: lint and the touched tests, run once per tree.
+//!
+//! A pass records the tree of the working directory with the merge base lint
+//! compared against, per worktree. The same pair needs no checks again.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+
+use crate::{green, lock};
 
 /// How a gate run ended.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,7 +24,41 @@ pub enum Outcome {
 }
 
 /// Runs `checks` unless the tree of `dir` already passed them.
+///
+/// Locks are checked first and every time: they live in `.work/`, which the
+/// tree leaves out.
 pub fn run(dir: &Path, checks: impl FnOnce() -> Result<bool>) -> Result<Outcome> {
-    let _ = (dir, checks);
-    todo!()
+    let broken = lock::broken(dir)?;
+    if !broken.is_empty() {
+        return Ok(Outcome::LocksBroken(broken));
+    }
+    let record = record_path(dir)?;
+    let before = state(dir)?;
+    // A record that can't be read means the checks run again.
+    if std::fs::read_to_string(&record).is_ok_and(|passed| passed == before) {
+        return Ok(Outcome::AlreadyPassed);
+    }
+    if !checks()? {
+        return Ok(Outcome::Failed);
+    }
+    // A file edited while the checks ran may not be what they checked.
+    if state(dir)? == before {
+        let temp = record.with_extension("tmp");
+        std::fs::write(&temp, before).context("writing the gate record")?;
+        std::fs::rename(&temp, &record).context("replacing the gate record")?;
+    }
+    Ok(Outcome::Passed)
+}
+
+/// What a pass is good for: the tree, and the merge base.
+fn state(dir: &Path) -> Result<String> {
+    Ok(format!(
+        "{} {}\n",
+        green::tree_id(dir)?,
+        green::merge_base(dir)?
+    ))
+}
+
+fn record_path(dir: &Path) -> Result<PathBuf> {
+    Ok(green::git_dir(dir)?.join("patchbay-gate"))
 }

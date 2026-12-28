@@ -4,9 +4,11 @@ use std::process::{Command, ExitCode, Stdio};
 
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
-use xtask::{deps, green, licence, schema, test_programs, tests_first, touched, workspace};
+use xtask::{
+    deps, gate, green, licence, lock, schema, test_programs, tests_first, touched, workspace,
+};
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | ship <issue> [--from build|qa|inspect|resolve]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ship <issue> [--from build|qa|inspect|resolve]>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -119,8 +121,53 @@ fn main() -> Result<ExitCode> {
             green::write_mark(&root, tree)?;
             Ok(ExitCode::SUCCESS)
         }
+        Some("gate") => run_gate(&root),
+        Some("lock") => {
+            if args.len() < 2 {
+                bail!(USAGE)
+            }
+            lock::lock(&root, &args[1..])?;
+            Ok(ExitCode::SUCCESS)
+        }
         _ => bail!(USAGE),
     }
+}
+
+/// `gate`: `just lint`, then the tests changed since the last pass.
+fn run_gate(root: &Path) -> Result<ExitCode> {
+    let outcome = gate::run(root, || {
+        Ok(just(root, "lint")? && just(root, "test-since-green")?)
+    })?;
+    match outcome {
+        gate::Outcome::Passed => Ok(ExitCode::SUCCESS),
+        gate::Outcome::AlreadyPassed => {
+            println!("gate: this tree already passed; nothing to run");
+            Ok(ExitCode::SUCCESS)
+        }
+        gate::Outcome::LocksBroken(lines) => {
+            eprintln!("gate: locked tests must stay as written (.work/locks.json):");
+            for line in lines {
+                eprintln!("  {line}");
+            }
+            Ok(ExitCode::FAILURE)
+        }
+        _ => Ok(ExitCode::FAILURE),
+    }
+}
+
+/// Runs a `just` recipe in `root`; true when it passed.
+fn just(root: &Path, recipe: &str) -> Result<bool> {
+    let mut just = Command::new("just");
+    just.current_dir(root).arg(recipe);
+    for (key, _) in std::env::vars_os() {
+        if set_by_cargo_run(&key.to_string_lossy()) {
+            just.env_remove(&key);
+        }
+    }
+    let status = just
+        .status()
+        .with_context(|| format!("running just {recipe}"))?;
+    Ok(status.success())
 }
 
 /// Files that differ from the last green run in this worktree; without a
@@ -347,6 +394,22 @@ impl StageRunner for ClaudeStage {
     }
 }
 
+/// Whether `cargo run` set this variable to describe xtask. A recipe must not
+/// inherit them: a build script that watches one rebuilds under the recipe and
+/// again outside it, and `cargo-machete` takes `CARGO` without `CARGO_PKG_NAME`
+/// to mean it runs as `cargo machete`.
+fn set_by_cargo_run(name: &str) -> bool {
+    name == "CARGO"
+        || [
+            "CARGO_PKG_",
+            "CARGO_MANIFEST_",
+            "CARGO_BIN_",
+            "CARGO_CRATE_",
+        ]
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+}
+
 /// `PATH` with cargo's own directory first, so stage agents find `cargo`,
 /// `just`'s cargo tools and nextest even when the caller's shell lacks them.
 fn path_with_cargo() -> std::ffi::OsString {
@@ -369,6 +432,16 @@ fn path_with_cargo() -> std::ffi::OsString {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_recipe_sees_the_users_cargo_settings_but_not_xtasks() {
+        for name in ["CARGO", "CARGO_PKG_NAME", "CARGO_MANIFEST_DIR"] {
+            assert!(set_by_cargo_run(name), "{name}");
+        }
+        for name in ["CARGO_HOME", "CARGO_TARGET_DIR", "CARGO_TERM_QUIET"] {
+            assert!(!set_by_cargo_run(name), "{name}");
+        }
+    }
 
     #[test]
     fn rounds_advice_names_the_resolve_resume() {

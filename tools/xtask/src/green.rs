@@ -89,28 +89,11 @@ pub fn changed_since(dir: &Path, green: &str) -> Result<Option<Vec<PathBuf>>> {
 /// Committed, uncommitted and untracked files that differ from where this
 /// branch left `origin/main` (or `main` when there is no remote).
 pub fn changed_since_main(dir: &Path) -> Result<Vec<PathBuf>> {
-    let base = if git(
-        dir,
-        &[],
-        &["rev-parse", "--verify", "--quiet", "origin/main"],
-    )
-    .is_ok()
-    {
-        "origin/main"
-    } else {
-        "main"
-    };
-    let merge_base = git(dir, &[], &["merge-base", "HEAD", base])?;
+    let merge_base = merge_base(dir)?;
     let status = git(
         dir,
         &[],
-        &[
-            "diff",
-            "--no-renames",
-            "--name-status",
-            "-z",
-            merge_base.trim(),
-        ],
+        &["diff", "--no-renames", "--name-status", "-z", &merge_base],
     )?;
     let untracked = git(
         dir,
@@ -121,6 +104,38 @@ pub fn changed_since_main(dir: &Path) -> Result<Vec<PathBuf>> {
     Ok(changed_paths(&status)
         .into_iter()
         .chain(untracked.map(PathBuf::from))
+        .collect())
+}
+
+/// Where this branch left `origin/main`, or `main` when there is no remote.
+pub(crate) fn merge_base(dir: &Path) -> Result<String> {
+    let remote = ["rev-parse", "--verify", "--quiet", "origin/main"];
+    let base = if git(dir, &[], &remote).is_ok() {
+        "origin/main"
+    } else {
+        "main"
+    };
+    Ok(git(dir, &[], &["merge-base", "HEAD", base])?
+        .trim()
+        .to_string())
+}
+
+/// The Rust files of the working directory, ignored ones left out.
+pub(crate) fn rust_files(dir: &Path) -> Result<Vec<PathBuf>> {
+    let args = [
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+        "--",
+        "*.rs",
+    ];
+    Ok(git(dir, &[], &args)?
+        .split_terminator('\0')
+        .map(PathBuf::from)
+        // A deleted file stays in the index until it is staged.
+        .filter(|path| dir.join(path).is_file())
         .collect())
 }
 
@@ -146,7 +161,7 @@ fn changed_paths(name_status: &str) -> Vec<PathBuf> {
     paths
 }
 
-fn git_dir(dir: &Path) -> Result<PathBuf> {
+pub(crate) fn git_dir(dir: &Path) -> Result<PathBuf> {
     let out = git(dir, &[], &["rev-parse", "--absolute-git-dir"])?;
     Ok(PathBuf::from(out.trim()))
 }

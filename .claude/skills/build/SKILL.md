@@ -17,7 +17,7 @@ disable-model-invocation: true
 2. **Green.** Work through the plan's tasks in order with the least code that passes. Commit each one: `feat(<crate>): <what>`.
 3. Never edit, skip or weaken a test to make it pass. If a test looks wrong, stop and explain why.
 4. **Refactor** with the tests green: names from the domain, small functions, narrow `pub`.
-5. `just lint` and `just test-touched` must pass. Fix every warning.
+5. `just gate` (lint, then the tests changed since the last pass) must pass. Fix every warning.
 6. Write the handoff (below).
 
 UI work in `pb-ui`, `pb-term`, `pb-theme` or `design/` first reads `.claude/skills/gpui/SKILL.md` and follows it.

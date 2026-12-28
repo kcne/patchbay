@@ -41,6 +41,10 @@ _test-selected mode:
     {{nextest}} $packages
     cargo xtask green "$tree"
 
+# lint, then test-since-green, once per tree; locked tests must be as written
+gate:
+    @cargo xtask gate
+
 # fmt, clippy, dependency rule, licences, cargo-deny, cargo-machete
 lint:
     cargo fmt --all --check
