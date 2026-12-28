@@ -41,8 +41,11 @@ mod conductor;
 #[cfg(test)]
 #[path = "../tests/common/program.rs"]
 mod program;
+mod typed;
 
 pub(crate) use conductor::{Conductor, ConductorTools, Escapes, close_conductor};
+pub(crate) use typed::Typed;
+use typed::Watched;
 
 /// Runs agent and route steps in terminals, in exactly the login shell's
 /// environment, with the step env and token on top.
@@ -57,6 +60,8 @@ pub(crate) struct TerminalClaude<'a> {
     home: Option<PathBuf>,
     /// How long a resumed session gets to take a turn.
     taken_within: Duration,
+    /// Where clients' typing is noted.
+    typed: Typed,
 }
 
 impl<'a> TerminalClaude<'a> {
@@ -75,12 +80,19 @@ impl<'a> TerminalClaude<'a> {
             hooks,
             home: None,
             taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", conductor::TAKEN_WITHIN),
+            typed: Typed::default(),
         }
     }
 
     /// Where Claude Code's transcripts are looked for: `<home>/.claude/projects`.
     pub(crate) fn with_home(mut self, home: Option<PathBuf>) -> Self {
         self.home = home;
+        self
+    }
+
+    /// Where `terminal.input` notes what a client types.
+    pub(crate) fn with_typed(mut self, typed: Typed) -> Self {
+        self.typed = typed;
         self
     }
 
@@ -168,6 +180,8 @@ const IDLE_DRAWS: usize = 250;
 /// says so; where that tells nothing (a dialog sets none, and a person can turn
 /// titles off), what it drew in the last window decides. Not the other way
 /// round: a status line with a clock draws as much as reduced motion at work.
+/// A session a person typed into is not judged again: they are in it, and
+/// ending it would lose what they wrote.
 struct Untaken {
     /// How long the terminal is watched at a time.
     window: Duration,
@@ -489,6 +503,8 @@ impl TerminalClaude<'_> {
             exact_env: true,
             size: START_SIZE,
         };
+        // Before the terminal is there to type into; until the run ends.
+        let watched = judged.then(|| self.typed.watch(terminal));
         self.ending.spawning();
         let mut subscription = match self.host.spawn(terminal, terminal_spec) {
             Ok(subscription) => subscription,
@@ -533,6 +549,10 @@ impl TerminalClaude<'_> {
             if interrupt.take() {
                 let sent = self.host.write(&terminal, &[ESC]);
                 on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
+            }
+            if watched.as_ref().is_some_and(Watched::typed) {
+                // For good: a person who stops to think keeps their draft.
+                untaken = None;
             }
             if untaken
                 .as_mut()
@@ -917,6 +937,7 @@ mod tests {
         ending: Ending,
         terminal: TerminalId,
         session: SessionId,
+        typed: Typed,
     }
 
     impl Rig {
@@ -933,6 +954,7 @@ mod tests {
                 ending: Ending::new(),
                 terminal: TerminalId::from_uuid(Uuid::new_v4()),
                 session: SessionId::new(Uuid::new_v4().to_string()).expect("session"),
+                typed: Typed::default(),
             }
         }
 
@@ -2101,6 +2123,7 @@ mod tests {
                 hooks,
             )
             .with_home(Some(rig.home.path().to_path_buf()))
+            .with_typed(rig.typed.clone())
             .with_taken_within(QA_WITHIN);
             thread::scope(|scope| {
                 scope.spawn(|| {
@@ -2387,7 +2410,6 @@ mod tests {
     // Seen with Claude Code 2.1.358: while a person types at its prompt the
     // title stays `✳`, and each key redraws, about 1000 bytes in 10 s.
     #[test]
-    #[ignore = "qa: a person who is typing into an untaken session has it ended under them"]
     fn qa_a_session_a_person_is_typing_into_is_not_ended() {
         let rig = Rig::new();
         let mut ended = None;
@@ -2397,7 +2419,7 @@ mod tests {
             scene.print("\x1b]0;✳ Claude Code\x07");
             let until = Instant::now() + 2 * QA_WITHIN;
             while !was_killed(&scene.host) && Instant::now() < until {
-                let _ = scene.host.write(&scene.terminal, b"a");
+                rig.typed.sent(scene.terminal, b"a");
                 scene.print(&"a".repeat(40));
                 thread::sleep(Duration::from_millis(20));
             }
@@ -2408,6 +2430,31 @@ mod tests {
         });
 
         assert_eq!(ended, Some(false), "ended while a person was typing");
+    }
+
+    /// Whether a session at its prompt is ended when a client sends it `input`
+    /// once and then nothing more.
+    fn ended_after_input(input: &str) -> bool {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, _| {
+            scene.print("\x1b]0;✳ Claude Code\x07");
+            rig.typed.sent(scene.terminal, input.as_bytes());
+            ended = Some(qa_ended(scene));
+        });
+
+        ended.expect("the script ran")
+    }
+
+    #[test]
+    fn a_session_a_person_typed_into_once_is_not_ended_while_they_think() {
+        assert!(!ended_after_input("a"));
+    }
+
+    #[test]
+    fn a_session_that_only_got_a_focus_report_is_ended() {
+        assert!(ended_after_input("\x1b[I"));
     }
 
     // The titles Claude Code 2.1.358 sets as it starts behind a hook, between

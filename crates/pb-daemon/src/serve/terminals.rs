@@ -6,7 +6,7 @@ use pb_core::TerminalId;
 use pb_proto::{ErrorData, RpcError, code};
 use pb_pty::{Error, TerminalHost, TerminalSize};
 
-use crate::terminal_claude::Escapes;
+use crate::terminal_claude::{Escapes, Typed};
 
 /// Which run of a patch has a terminal, as its patch's view says. The host
 /// knows only live interactive runs' terminals, so this tells what a terminal
@@ -21,9 +21,10 @@ pub(super) enum RunOf {
     Ended,
 }
 
-/// Types `bytes_b64` (base64) into `terminal`, and notes an Esc in `escapes`.
+/// Types `bytes_b64` (base64) into `terminal`, and notes an Esc in `escapes`
+/// and a person's typing in `typed`.
 pub(super) fn input(
-    (host, escapes): (&dyn TerminalHost, &Escapes),
+    (host, escapes, typed): (&dyn TerminalHost, &Escapes, &Typed),
     run: RunOf,
     terminal: TerminalId,
     bytes_b64: &str,
@@ -35,6 +36,8 @@ pub(super) fn input(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(bytes_b64)
         .map_err(|error| invalid(format!("`bytes` is not base64: {error}")))?;
+    // Before the write, which can block while the terminal is judged idle.
+    typed.sent(terminal, &bytes);
     host.write(&terminal, &bytes)
         .map_err(|error| refusal(error, run, terminal))?;
     escapes.sent(terminal, &bytes);
@@ -142,7 +145,7 @@ mod tests {
         running(&host, id(1));
 
         input(
-            (&host, &Escapes::default()),
+            (&host, &Escapes::default(), &Typed::default()),
             RunOf::Live,
             id(1),
             &typed("ls\r"),
@@ -156,13 +159,35 @@ mod tests {
     }
 
     #[test]
+    fn input_notes_that_a_person_typed() {
+        let host = FakeHost::new();
+        running(&host, id(1));
+        let noted = Typed::default();
+        let watched = noted.watch(id(1));
+        let send = |text| {
+            input(
+                (&host, &Escapes::default(), &noted),
+                RunOf::Live,
+                id(1),
+                &typed(text),
+            )
+            .expect("sent");
+            watched.typed()
+        };
+
+        assert!(!send(""), "a probe");
+        assert!(!send("\x1b[I"), "a focus report");
+        assert!(send("l"), "a key");
+    }
+
+    #[test]
     fn input_to_an_ended_terminal_is_refused() {
         let host = FakeHost::new();
         running(&host, id(1));
         host.exit(&id(1), ExitReport::Code(0));
 
         let error = input(
-            (&host, &Escapes::default()),
+            (&host, &Escapes::default(), &Typed::default()),
             RunOf::Live,
             id(1),
             &typed("ls\r"),
@@ -181,7 +206,7 @@ mod tests {
         let host = FakeHost::new();
 
         let error = input(
-            (&host, &Escapes::default()),
+            (&host, &Escapes::default(), &Typed::default()),
             RunOf::Live,
             id(2),
             &typed("ls\r"),
@@ -200,7 +225,7 @@ mod tests {
         let host = FakeHost::new();
 
         let error = input(
-            (&host, &Escapes::default()),
+            (&host, &Escapes::default(), &Typed::default()),
             RunOf::None,
             id(3),
             &typed("ls\r"),
@@ -216,7 +241,7 @@ mod tests {
         running(&host, id(1));
 
         let error = input(
-            (&host, &Escapes::default()),
+            (&host, &Escapes::default(), &Typed::default()),
             RunOf::Live,
             id(1),
             "not base64!",
@@ -270,7 +295,7 @@ mod tests {
         let host = FakeHost::new();
 
         let error = input(
-            (&host, &Escapes::default()),
+            (&host, &Escapes::default(), &Typed::default()),
             RunOf::Ended,
             id(4),
             &typed("ls\r"),
