@@ -35,6 +35,6 @@ pub use subscribe::{
 };
 pub use version::{PROTOCOL_VERSION, ProtocolVersion, VersionError, build, check_version};
 pub use view::{
-    AskView, EdgeView, GraphView, PatchSummary, PatchTerminalView, PatchView, RunState, RunView,
-    StepView, Stuck, TakenEdge,
+    AskView, EdgeView, GraphView, PatchSummary, PatchTerminalView, PatchView, PrState, PullRequest,
+    RunState, RunView, StepView, Stuck, TakenEdge,
 };

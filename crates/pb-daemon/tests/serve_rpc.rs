@@ -20,7 +20,7 @@ use pb_core::{AskId, HarnessId, PatchId, PatchStatus, RunKey, TerminalId, Termin
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, DiffView, ErrorData, Event, EventBody,
     Handoff, InitializeParams, Line, Method, PROTOCOL_VERSION, PatchDiff, PatchInterrupt,
-    PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, RecordingLine, Request,
+    PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, PrState, RecordingLine, Request,
     RequestId, Resolution, RpcError, RunHookParams, RunHookResult, RunState, Subscribe,
     TerminalClose, TerminalInput, TerminalOpen, TerminalOpenedResult, TerminalResize, Topic,
     Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, code,
@@ -859,6 +859,17 @@ impl Client {
     fn diff(&mut self, patch: &str, run: Option<&str>) -> Result<DiffView, RpcError> {
         let run = run.map(|run| or_panic(run.parse::<RunKey>(), "a run key"));
         match self.call(Method::PatchDiff(PatchDiff::new(patch_id(patch), run))) {
+            Line::Response(response) => Ok(or_panic(response.result_as::<DiffView>(), "DiffView")),
+            Line::Error(error) => Err(error.error),
+            other => panic!("patch.diff: {other:?}"),
+        }
+    }
+
+    /// `patch.diff` with `base`, and `run` when a test wants it refused.
+    fn final_diff(&mut self, patch: &str, run: Option<&str>) -> Result<DiffView, RpcError> {
+        let mut params = PatchDiff::final_diff(patch_id(patch));
+        params.run = run.map(|run| or_panic(run.parse::<RunKey>(), "a run key"));
+        match self.call(Method::PatchDiff(params)) {
             Line::Response(response) => Ok(or_panic(response.result_as::<DiffView>(), "DiffView")),
             Line::Error(error) => Err(error.error),
             other => panic!("patch.diff: {other:?}"),
@@ -14090,4 +14101,215 @@ fn qa_a_phase_finished_again_by_a_continue_is_told_again() {
             .any(|note| note.contains("phase 1 finished"))
             .then_some(())
     });
+}
+
+// #432: a patch's remote, pull request and final diff.
+
+/// Commits a file, pushes the branch, then fails so the patch stays open.
+const PUSH: &str = "git -c user.name=t -c user.email=t@t commit -q --allow-empty -m work && git push -q origin HEAD; exit 1";
+
+impl Fixture {
+    /// Gives the repo a bare `origin` beside it.
+    fn with_bare_origin(self) -> Self {
+        self.with_origin(&self.root.join("origin.git"));
+        self
+    }
+
+    /// A fake `gh` that answers `pr view` from `pr.json`, and records each
+    /// call's arguments in `calls/gh`.
+    fn fake_gh(&self) -> PathBuf {
+        let gh = self.root.join("gh");
+        let text = format!(
+            "#!/bin/sh\necho \"$*\" >> {root}/calls/gh\nif [ -e {root}/pr.json ]; then cat {root}/pr.json; exit 0; fi\necho 'no pull requests found for branch' >&2\nexit 1\n",
+            root = self.root.display()
+        );
+        or_panic(program::write(&gh, text), "fake gh");
+        gh
+    }
+
+    fn pr(&self, state: &str, draft: bool) {
+        let json = serde_json::json!({
+            "number": 7,
+            "url": "https://example.com/pull/7",
+            "state": state,
+            "isDraft": draft,
+        });
+        // Renamed into place, so the fake never reads half a file.
+        let new = self.root.join("pr.new");
+        or_panic(fs::write(&new, json.to_string()), "pr.new");
+        or_panic(fs::rename(&new, self.root.join("pr.json")), "pr.json");
+    }
+
+    fn gh_calls(&self) -> String {
+        fs::read_to_string(self.root.join("calls").join("gh")).unwrap_or_default()
+    }
+
+    /// `patchbayd serve` that looks remotes up fast, through `gh`.
+    fn serve_looking_up(&self, gh: &Path) -> Daemon {
+        self.serve_with(&[
+            ("PATCHBAY_GH", gh),
+            ("PATCHBAY_REMOTE_CHECK_MS", Path::new("100")),
+            ("PATCHBAY_PR_CHECK_MS", Path::new("100")),
+        ])
+    }
+}
+
+impl Client {
+    /// Starts a shell patch of `command` named `name`.
+    fn start_shell(&mut self, fixture: &Fixture, command: &str, name: &str) -> String {
+        or_panic(
+            self.start(fixture.start_params(&shell_flow(command), name)),
+            "patch.start",
+        )
+    }
+
+    fn summary_where(
+        &mut self,
+        patch: &str,
+        what: &str,
+        wanted: impl Fn(&PatchSummary) -> bool,
+    ) -> PatchSummary {
+        eventually(what, || Some(self.listed(patch)).filter(&wanted))
+    }
+}
+
+#[test]
+fn the_summary_carries_the_origin_url() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+
+    let patch = client.start_shell(&fixture, "exit 1", "one");
+
+    let summary = client.summary_where(&patch, "the remote URL", |s| s.remote_url.is_some());
+    assert_eq!(
+        summary.remote_url,
+        Some(fixture.root.join("origin.git").display().to_string())
+    );
+}
+
+#[test]
+fn a_pushed_branch_with_a_pr_shows_it() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", true);
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+
+    let patch = client.start_shell(&fixture, PUSH, "one");
+
+    let summary = client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
+    let pr = summary.pr.unwrap_or_else(|| panic!("no pr"));
+    assert_eq!(
+        (pr.number, pr.url.as_str(), pr.state),
+        (7, "https://example.com/pull/7", PrState::Draft)
+    );
+    assert!(
+        fixture.gh_calls().contains("pr view pb/one"),
+        "{}",
+        fixture.gh_calls()
+    );
+}
+
+#[test]
+fn a_pr_that_merges_is_reported_again() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, PUSH, "one");
+    let state = |patches: &[PatchSummary]| {
+        patches
+            .iter()
+            .find(|s| s.id.to_string() == patch)
+            .and_then(|s| s.pr.as_ref())
+            .map(|pr| pr.state)
+    };
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
+    watcher.patches_until(|patches| state(patches) == Some(PrState::Open));
+
+    fixture.pr("MERGED", false);
+
+    watcher.patches_until(|patches| state(patches) == Some(PrState::Merged));
+}
+
+#[test]
+fn without_gh_the_summary_has_no_pr() {
+    let fixture = Fixture::new().with_bare_origin();
+    let _daemon = fixture.serve_looking_up(&fixture.root.join("no-gh"));
+    let mut client = fixture.connect();
+    let failures = || {
+        fs::read_to_string(fixture.root.join("serve.err"))
+            .unwrap_or_default()
+            .matches("couldn't look up the pull request")
+            .count()
+    };
+    let first = client.start_shell(&fixture, PUSH, "one");
+    eventually("the failure is logged", || (failures() > 0).then_some(()));
+
+    // A second patch of the repo, looked up after the first failed again.
+    let second = client.start_shell(&fixture, PUSH, "two");
+    client.ask_of(&second);
+    client.summary_where(&second, "the remote URL", |s| s.remote_url.is_some());
+
+    assert_eq!(client.listed(&first).pr, None);
+    assert_eq!(client.listed(&second).pr, None);
+    assert_eq!(failures(), 1);
+}
+
+#[test]
+fn an_unpushed_branch_is_not_looked_up() {
+    let fixture = Fixture::new().with_bare_origin();
+    let gh = fixture.fake_gh();
+    fixture.pr("OPEN", false);
+    let _daemon = fixture.serve_looking_up(&gh);
+    let mut client = fixture.connect();
+    let unpushed = client.start_shell(&fixture, "exit 1", "one");
+    client.ask_of(&unpushed);
+
+    let pushed = client.start_shell(&fixture, PUSH, "two");
+    client.summary_where(&pushed, "the pull request", |s| s.pr.is_some());
+
+    assert_eq!(client.listed(&unpushed).pr, None);
+    assert!(
+        !fixture.gh_calls().contains("pb/one"),
+        "{}",
+        fixture.gh_calls()
+    );
+}
+
+#[test]
+fn the_final_diff_reads_base_to_workdir_with_untracked_files() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let command = "echo one > a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -qm a && echo two > b.txt; exit 1";
+    let patch = client.start_shell(&fixture, command, "check");
+    client.ask_of(&patch);
+
+    let diff = or_panic(client.final_diff(&patch, None), "patch.diff");
+
+    assert!(diff.recorded);
+    assert_eq!(changed(&diff), ["a.txt", "b.txt"]);
+    assert!(diff.unified.contains("+one"), "{}", diff.unified);
+    assert!(diff.unified.contains("+two"), "{}", diff.unified);
+}
+
+#[test]
+fn base_with_a_run_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, "exit 1", "check");
+    client.ask_of(&patch);
+
+    let error = client
+        .final_diff(&patch, Some("p1/work#1"))
+        .err()
+        .unwrap_or_else(|| panic!("not refused"));
+
+    assert_eq!(error.code, code::INVALID_PARAMS);
 }

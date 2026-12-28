@@ -716,6 +716,10 @@ expression: protocol_schema()
               "type": "null"
             }
           ]
+        },
+        "base": {
+          "description": "The patch's final diff: everything it changes against the commit its\nbranch started from, uncommitted and untracked files included. Not\nwith `run`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1383,6 +1387,24 @@ expression: protocol_schema()
               "type": "null"
             }
           ]
+        },
+        "remote_url": {
+          "description": "The URL of the repo's `origin` remote, without any credentials in it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "pr": {
+          "description": "The pull request of the patch's branch, as `gh` last reported it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PullRequest"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1467,6 +1489,50 @@ expression: protocol_schema()
       },
       "required": [
         "error"
+      ]
+    },
+    "PullRequest": {
+      "description": "A patch's pull request.",
+      "type": "object",
+      "properties": {
+        "number": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "url": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/PrState"
+        }
+      },
+      "required": [
+        "number",
+        "url",
+        "state"
+      ]
+    },
+    "PrState": {
+      "description": "Where a pull request is in its life.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "open",
+            "merged"
+          ]
+        },
+        {
+          "description": "Open, and marked as a draft.",
+          "type": "string",
+          "const": "draft"
+        },
+        {
+          "description": "Closed without a merge.",
+          "type": "string",
+          "const": "closed"
+        }
       ]
     },
     "AskView": {

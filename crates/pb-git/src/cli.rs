@@ -738,6 +738,17 @@ fn without_parent_steps(path: &Path) -> PathBuf {
     resolved
 }
 
+/// The URL of `repo`'s `origin` remote; `None` without one.
+pub fn remote_url(repo: &Path) -> Option<String> {
+    todo!("{repo:?}")
+}
+
+/// Whether `branch` is on `origin`, as `repo` last saw it: a push or a fetch
+/// leaves a remote-tracking ref.
+pub fn on_origin(repo: &Path, branch: &str) -> bool {
+    todo!("{repo:?} {branch}")
+}
+
 /// What one `git` invocation printed.
 struct GitRun {
     success: bool,

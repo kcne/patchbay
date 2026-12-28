@@ -349,11 +349,25 @@ pub struct PatchDiff {
     /// else to the next run's, else to the workdir. Else the phase's whole diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunKey>,
+    /// The patch's final diff: everything it changes against the commit its
+    /// branch started from, uncommitted and untracked files included. Not
+    /// with `run`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base: bool,
 }
 
 impl PatchDiff {
     pub fn new(patch: PatchId, run: Option<RunKey>) -> Self {
-        Self { patch, run }
+        Self {
+            patch,
+            run,
+            base: false,
+        }
+    }
+
+    /// The patch's final diff.
+    pub fn final_diff(patch: PatchId) -> Self {
+        todo!("{patch}")
     }
 }
 

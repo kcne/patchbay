@@ -52,6 +52,33 @@ pub struct PatchSummary {
     /// Set while the daemon can't carry the patch on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<Stuck>,
+    /// The URL of the repo's `origin` remote, without any credentials in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
+    /// The pull request of the patch's branch, as `gh` last reported it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pr: Option<PullRequest>,
+}
+
+/// A patch's pull request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PullRequest {
+    pub number: u64,
+    pub url: String,
+    pub state: PrState,
+}
+
+/// Where a pull request is in its life.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PrState {
+    Open,
+    /// Open, and marked as a draft.
+    Draft,
+    Merged,
+    /// Closed without a merge.
+    Closed,
 }
 
 /// Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.

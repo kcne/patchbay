@@ -1,0 +1,73 @@
+//! `remote_url` and `on_origin` against real temp repos (#432).
+
+use std::path::Path;
+use std::process::Command;
+
+use pb_git::{on_origin, remote_url};
+use tempfile::TempDir;
+
+type Setup<T> = Result<T, Box<dyn std::error::Error>>;
+
+fn git(dir: &Path, args: &[&str]) -> Setup<()> {
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args([
+            "-c",
+            "user.name=Patchbay Test",
+            "-c",
+            "user.email=test@patchbay.invalid",
+        ])
+        .args(args)
+        .output()?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("git {args:?}: {stderr}").into());
+    }
+    Ok(())
+}
+
+/// A repo on `main` with one commit, in its own temp dir.
+fn repo() -> Setup<TempDir> {
+    let tmp = TempDir::new()?;
+    git(tmp.path(), &["init", "-q", "-b", "main"])?;
+    git(
+        tmp.path(),
+        &["commit", "-q", "--allow-empty", "-m", "first"],
+    )?;
+    Ok(tmp)
+}
+
+#[test]
+fn the_url_is_origins_and_none_without_it() -> Setup<()> {
+    let repo = repo()?;
+    let before = remote_url(repo.path());
+
+    git(
+        repo.path(),
+        &["remote", "add", "origin", "git@github.com:me/app.git"],
+    )?;
+
+    assert_eq!(before, None);
+    assert_eq!(
+        remote_url(repo.path()),
+        Some("git@github.com:me/app.git".to_string())
+    );
+    Ok(())
+}
+
+#[test]
+fn a_branch_is_on_origin_once_pushed() -> Setup<()> {
+    let repo = repo()?;
+    let origin = TempDir::new()?;
+    git(origin.path(), &["init", "-q", "--bare"])?;
+    let url = origin.path().display().to_string();
+    git(repo.path(), &["remote", "add", "origin", &url])?;
+    let before = on_origin(repo.path(), "main");
+
+    git(repo.path(), &["push", "-q", "origin", "main"])?;
+
+    assert!(!before);
+    assert!(on_origin(repo.path(), "main"));
+    Ok(())
+}

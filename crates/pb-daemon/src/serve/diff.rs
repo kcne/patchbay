@@ -59,6 +59,16 @@ impl Span {
         })
     }
 
+    /// Everything from the patch's base commit to the workdir; unrecorded
+    /// without a base.
+    pub(super) fn final_diff(
+        base: Option<CommitSha>,
+        workdir: PathBuf,
+        private_git_dir: PathBuf,
+    ) -> Self {
+        todo!("{base:?} {workdir:?} {private_git_dir:?}")
+    }
+
     /// Reads the diff; blocks on git.
     pub(super) fn read(self) -> Result<DiffView, RpcError> {
         let Some(from) = self.from else {
@@ -123,6 +133,17 @@ mod tests {
     fn span(points: &[RunPoints], run: Option<u32>) -> Span {
         let key: Option<RunKey> = run.map(|n| format!("p1/work#{n}").parse().unwrap());
         Span::new(points, key.as_ref(), "/w".into(), "/g".into()).unwrap()
+    }
+
+    #[test]
+    fn the_final_diff_of_a_dir_workdir_is_not_recorded() {
+        // A `dir` workdir records no base commit; no workdir here is one yet,
+        // so this is the span the daemon makes for it.
+        let span = Span::final_diff(None, "/w".into(), "/g".into());
+
+        let diff = span.read().unwrap();
+
+        assert_eq!(diff, DiffView::unrecorded());
     }
 
     #[test]

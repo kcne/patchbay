@@ -1972,6 +1972,8 @@ mod tests {
                     status: PatchStatus::NeedsYou,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
+                    pr: None,
                 },
             );
             registry.publish();
@@ -2182,6 +2184,8 @@ mod tests {
                     status: PatchStatus::Paused,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
+                    pr: None,
                 },
             );
             registry.answering.insert(ask, Answering::default());
@@ -2225,6 +2229,8 @@ mod tests {
                     status: PatchStatus::Paused,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
+                    pr: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2270,6 +2276,8 @@ mod tests {
                     status: PatchStatus::Paused,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
+                    pr: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2338,6 +2346,8 @@ mod tests {
                     status: PatchStatus::Paused,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
+                    pr: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2389,6 +2399,8 @@ mod tests {
                     status: PatchStatus::NeedsYou,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
+                    pr: None,
                 },
             );
             registry.workdirs.insert(patch, data.path().join("gone"));
@@ -2505,6 +2517,8 @@ mod tests {
                     status: PatchStatus::Running,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
+                    pr: None,
                 },
             );
             let (reply, mut paused) = oneshot::channel();
