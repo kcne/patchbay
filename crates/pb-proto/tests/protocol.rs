@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use pb_core::{
     AskId, AskKind, Autonomy, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, StepId, StepKind,
-    TerminalId, TerminalKind,
+    TerminalId,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, EdgeView, Empty, ErrorData, ErrorResponse,
@@ -14,9 +14,9 @@ use pb_proto::{
     PatchInterrupt, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion,
     Request, RequestId, Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary,
     RunHookParams, RunHookResult, RunState, RunView, StepView, Stuck, Subscribe, TakenEdge,
-    TerminalClose, TerminalInput, TerminalOpen, TerminalOpenedResult, TerminalResize, Topic,
-    Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, check_version, code, error_codes,
-    from_line, protocol_schema, to_line,
+    TerminalClose, TerminalInput, TerminalKind, TerminalOpen, TerminalOpenedResult, TerminalResize,
+    Topic, Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, check_version, code,
+    error_codes, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;

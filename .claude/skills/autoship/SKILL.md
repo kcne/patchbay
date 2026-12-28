@@ -11,13 +11,13 @@ Take issue #$issue from plan to PR like `/ship`, but decide the plan yourself. T
 
 ## Steps
 
-1. Fast-forward main (`git fetch && git merge --ff-only origin/main`), then look for the issue's worktree: `ls -d .worktrees/$issue-*`.
-2. **A `plan.md` exists:** start at the stage after the newest handoff in `.work/` (none → `build`, `build.md` → `qa`, `qa.md` → `inspect`, `inspect.md` or `resolve.md` → `resolve`) without asking, and go to step 6. If its stage log ended without a result (the run was cut off), rerun that stage.
+1. Fast-forward main (`git fetch && git merge --ff-only origin/main`), then run `cargo xtask ready $issue`. Write what's missing into the issue, as step 1 of `.claude/skills/plan/SKILL.md` says, without asking; step 2 or 5 records it. An open blocker, a blocker cycle or a size over M: **stop and say so**, before any patch starts. Then look for the issue's worktree: `ls -d .worktrees/$issue-*`.
+2. **A `plan.md` exists:** add step 1's issue edits, if any, to **Issue edits** in the worktree's `.work/autoship.md` (create it when it's missing, with only that section). Then start at the stage after the newest handoff in `.work/` (none → `build`, `build.md` → `qa`, `qa.md` → `inspect`, `inspect.md` or `resolve.md` → `resolve`) without asking, and go to step 6. If its stage log ended without a result (the run was cut off), rerun that stage.
 3. **No plan:** follow `.claude/skills/plan/SKILL.md` for issue $issue, with these changes to its steps:
-   - Step 2: if the issue doesn't fit, **stop and ask** (a split is the owner's call), as `/ship` would.
-   - Step 4: don't interview. For each domain edge case and open decision, work out what `/plan` would put in front of the owner: what it means for a person using Patchbay, the later issues it constrains, whether it is stored, the options and their trade-offs. Then take the option you would recommend. Ask the owner only when step 4 below says so.
-   - Step 5: no approval round. Print the goal and a one-line-per-decision list of what you chose, then carry on.
-   - Step 6: if a choice changed the spec, edit the issue (`gh issue edit`) without asking, and say so in the decisions file. If a choice changes an `ARCHITECTURE.md` row, add that edit as a task in `plan.md`, as `/plan` would.
+   - Step 3: if the issue doesn't fit, **stop and ask** (a split is the owner's call), as `/ship` would.
+   - Step 5: don't interview. For each domain edge case and open decision, work out what `/plan` would put in front of the owner: what it means for a person using Patchbay, the later issues it constrains, whether it is stored, the options and their trade-offs. Then take the option you would recommend. Ask the owner only when step 4 below says so.
+   - Step 6: no approval round. Print the goal and a one-line-per-decision list of what you chose, then carry on.
+   - Step 7: if a choice changed the spec, edit the issue (`gh issue edit`) without asking, and say so in the decisions file. If a choice changes an `ARCHITECTURE.md` row, add that edit as a task in `plan.md`, as `/plan` would.
 4. **Ask the owner first** (AskUserQuestion, as `/plan` does, recommended option first) only for a decision that:
    - changes a stored event's shape or a file format (D25), or adds a protocol version bump;
    - contradicts or rewrites a decision row (D-numbers) in `ARCHITECTURE.md`, or the owner's earlier answers recorded in memory;
@@ -58,4 +58,4 @@ Taken without asking; each says how to undo it.
 
 - Start stages before every "ask the owner first" decision is answered.
 - Run a stage yourself in this session, or fix its findings here.
-- Post anything on GitHub other than the issue edits in step 3 and the one PR comment in step 7.
+- Post anything on GitHub other than the issue edits in steps 1 and 3 and the one PR comment in step 7.

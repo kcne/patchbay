@@ -22,6 +22,10 @@
       "minimum": 1,
       "description": "How many phases of this workflow a patch may have before only a person follows up into it; 1 when absent."
     },
+    "conductor": {
+      "description": "How the patch's Conductor is set up and which milestone notes it gets.",
+      "$ref": "#/$defs/ConductorSpec"
+    },
     "step": {
       "type": "array",
       "items": {
@@ -52,6 +56,95 @@
     "StepId": {
       "type": "string",
       "pattern": "^[a-z0-9_-]+$"
+    },
+    "ConductorSpec": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "harness": {
+          "description": "The agent CLI the Conductor is; Claude Code when absent.",
+          "$ref": "#/$defs/HarnessId"
+        },
+        "model": {
+          "type": "string",
+          "description": "The model it uses; the person's default when absent."
+        },
+        "effort": {
+          "description": "How hard the model thinks.",
+          "$ref": "#/$defs/Effort"
+        },
+        "milestones": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Milestone"
+          },
+          "description": "The milestone notes it gets; all four when absent, none when empty."
+        },
+        "skill": {
+          "description": "The skill it starts with; a `prompt` alongside it is the skill's arguments.",
+          "$ref": "#/$defs/SkillRef"
+        },
+        "prompt": {
+          "type": "string",
+          "description": "The prompt it starts with."
+        }
+      },
+      "description": "`[conductor]`: every key is optional."
+    },
+    "HarnessId": {
+      "description": "`claude-code`, `codex` or `acp:<name>`.",
+      "type": "string",
+      "pattern": "^(claude-code|codex|acp:.+)$"
+    },
+    "Effort": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "low",
+          "description": "`low`"
+        },
+        {
+          "type": "string",
+          "const": "medium",
+          "description": "`medium`"
+        },
+        {
+          "type": "string",
+          "const": "high",
+          "description": "`high`"
+        }
+      ],
+      "description": "How hard the model thinks."
+    },
+    "Milestone": {
+      "oneOf": [
+        {
+          "type": "string",
+          "const": "step-started",
+          "description": "A step's run started."
+        },
+        {
+          "type": "string",
+          "const": "step-finished",
+          "description": "A step's run is done."
+        },
+        {
+          "type": "string",
+          "const": "ask-opened",
+          "description": "An ask went to the ask queue."
+        },
+        {
+          "type": "string",
+          "const": "phase-ended",
+          "description": "The phase ended."
+        }
+      ],
+      "description": "A moment of a workflow phase the Conductor is told of."
+    },
+    "SkillRef": {
+      "type": "string",
+      "pattern": "^(project|library):[a-z0-9]+(-[a-z0-9]+)*$",
+      "maxLength": 72
     },
     "Step": {
       "oneOf": [
@@ -291,36 +384,6 @@
         }
       ],
       "description": "One step, per kind (`kind = \"agent\"` …), with that kind's settings."
-    },
-    "HarnessId": {
-      "description": "`claude-code`, `codex` or `acp:<name>`.",
-      "type": "string",
-      "pattern": "^(claude-code|codex|acp:.+)$"
-    },
-    "Effort": {
-      "oneOf": [
-        {
-          "type": "string",
-          "const": "low",
-          "description": "`low`"
-        },
-        {
-          "type": "string",
-          "const": "medium",
-          "description": "`medium`"
-        },
-        {
-          "type": "string",
-          "const": "high",
-          "description": "`high`"
-        }
-      ],
-      "description": "How hard the model thinks."
-    },
-    "SkillRef": {
-      "type": "string",
-      "pattern": "^(project|library):[a-z0-9]+(-[a-z0-9]+)*$",
-      "maxLength": 72
     },
     "HandoffSpec": {
       "type": "object",

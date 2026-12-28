@@ -17,10 +17,10 @@ use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
     Action, ActionTaken, AskId, AskKind, Autonomy, Branch, Brief, By, CommitSha, Continuation,
-    Decider, Driver, HandoffRef, HandoffSha, Origin, Outcome, ParseError, Patch, PatchCommand,
-    PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, RunKey, SessionId,
-    SessionOf, ShellStep, SpawnedBy, Step, StepMode, TerminalId, ValidWorkflow, Via, WantKind, Why,
-    WorkdirSpec, handoff_path,
+    Decider, Driver, Effort, HandoffRef, HandoffSha, Origin, Outcome, ParseError, Patch,
+    PatchCommand, PatchError, PatchEvent, PatchId, PatchState, PatchStatus, PatchWant, PhaseNumber,
+    RunKey, SessionId, SessionOf, ShellStep, SkillRef, SpawnedBy, Step, StepMode, TerminalId,
+    ValidWorkflow, Via, WantKind, Why, WorkdirSpec, handoff_path,
 };
 use pb_git::{
     Git, GitError, Removed, RestorePointName, RestorePoints, RunBoundary, UnfinishedWork,
@@ -42,6 +42,9 @@ pub(crate) mod agent;
 mod carried_tests;
 mod harness_ask;
 mod interrupt;
+mod notes;
+
+pub(crate) use notes::{Kept, Queue};
 
 pub(crate) use interrupt::run_not_live;
 
@@ -566,6 +569,42 @@ enum NewTurn {
     Rerun { from_start: bool },
 }
 
+/// How the patch's Conductor is launched: what its first phase's driver said
+/// (D53). Its session goes on, so no later phase changes it.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Opening {
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<Effort>,
+    /// A `[conductor]` table's skill and prompt, which open its first message.
+    pub(crate) skill: Option<SkillRef>,
+    pub(crate) prompt: Option<String>,
+}
+
+impl Opening {
+    fn of(driver: &Driver) -> Self {
+        match driver {
+            Driver::Session { model, effort, .. } => Self {
+                model: model.clone(),
+                effort: *effort,
+                ..Self::default()
+            },
+            Driver::Workflow(workflow) => workflow
+                .workflow()
+                .conductor
+                .as_ref()
+                .map(|table| Self {
+                    model: table.model.clone(),
+                    effort: table.effort,
+                    skill: table.skill.clone(),
+                    prompt: table.prompt.clone(),
+                })
+                .unwrap_or_default(),
+            // `Driver` is non-exhaustive.
+            _ => Self::default(),
+        }
+    }
+}
+
 /// A patch folded from its log, with what the daemon needs beyond the decider's state.
 #[derive(Default)]
 pub(crate) struct CarriedPatch {
@@ -575,10 +614,17 @@ pub(crate) struct CarriedPatch {
     workflow: Option<ValidWorkflow>,
     /// The current phase's driver, as its `PhaseStarted` pinned it.
     driver: Option<Driver>,
+    /// The first phase's, once it started.
+    opening: Option<Opening>,
+    /// The current phase's number.
+    phase: Option<PhaseNumber>,
     /// The current phase is a session: its runs' handoff is their last reply.
     session: bool,
     /// How many times the patch became finished.
     finishes: usize,
+    /// The current phase finished, and nothing ran in it since: resuming or
+    /// reopening the patch makes it finished again, which is not news (D53).
+    phase_done: bool,
     /// The current phase's Follow up text.
     input: Option<String>,
     /// What the current phase starts from.
@@ -629,6 +675,11 @@ impl CarriedPatch {
     /// The driver of the current phase.
     pub(crate) fn driver(&self) -> Option<&Driver> {
         self.driver.as_ref()
+    }
+
+    /// How the Conductor is launched.
+    pub(crate) fn opening(&self) -> Opening {
+        self.opening.clone().unwrap_or_default()
     }
 
     /// Folds the log.
@@ -722,9 +773,17 @@ impl CarriedPatch {
         events: &[PatchEvent],
     ) -> anyhow::Result<()> {
         log.append(events)?;
+        let mut made = Vec::new();
         for event in events {
+            let before = self.before(event);
             self.apply(event);
             sink.event(event);
+            made.extend(self.notes_of(event, &before, &mut |text| sink.warning(text)));
+        }
+        // At once: the Conductor may not look for a while.
+        if !made.is_empty() {
+            notes::Queue::in_folder(&log.path().with_file_name("conductor"))
+                .update(|kept| kept.pending.extend(made));
         }
         Ok(())
     }
@@ -1374,6 +1433,15 @@ impl CarriedPatch {
         self.state = Patch::evolve(std::mem::take(&mut self.state), event);
         if self.is_finished() && !finished {
             self.finishes += 1;
+            self.phase_done = true;
+        }
+        if matches!(
+            event,
+            PatchEvent::PhaseStarted { .. }
+                | PatchEvent::RunSpawned { .. }
+                | PatchEvent::TerminalStarted { .. }
+        ) {
+            self.phase_done = false;
         }
         if let PatchEvent::ReviewRequested { key, scope, .. } = event {
             let stops = self.reviews.get(key).map_or(0, |(_, stops)| *stops);
@@ -1405,11 +1473,16 @@ impl CarriedPatch {
                 };
             }
             PatchEvent::PhaseStarted {
+                phase,
                 driver,
                 input,
                 origin,
                 ..
             } => {
+                self.phase = Some(*phase);
+                if self.opening.is_none() {
+                    self.opening = Some(Opening::of(driver));
+                }
                 self.input = input.clone();
                 self.origin = Some(origin.clone());
                 self.workflow = Some(driver.graph());

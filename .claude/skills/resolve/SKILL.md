@@ -29,7 +29,7 @@ disable-model-invocation: true
 7. **Recheck rule.** If you changed production code to fix a qa failure, or your production-code changes total more than about 30 lines, nobody has reviewed that code yet. Push nothing, write the handoff, and report `recheck` with a scope:
    - `inspect` (only inspect reruns) when the production change is up to about 30 lines and what it changes is covered by qa's own failing tests, now passing.
    - `full` (qa and inspect rerun) when it is larger, or changes behaviour no qa test covers.
-8. **At most five open PRs.** `gh pr list --state open`. If five or more are open, push the branch, write the handoff, and report `blocked`: the PRs to wait for.
+8. **At most ten open PRs.** `gh pr list --state open`. If ten or more are open, push the branch, write the handoff, and report `blocked`: the PRs to wait for.
 9. `git push -u origin HEAD`, then `gh pr create`:
    - Title `<crate>: <behaviour>`, as in the issue.
    - Body: `Closes #<n>`, and no other issue number after close, fix or resolve in any form (`Fix: #232`, `fixes #232`): GitHub closes those too. Name other issues as `see #232` or `#232's`.

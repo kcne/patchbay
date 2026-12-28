@@ -8,8 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::file::{StepTable, join_path, read_step};
-use super::{Edge, Layout, Step, Workflow, WorkflowError};
+use super::file::{StepTable, join_path, read_step, table};
+use super::{ConductorSpec, Edge, Layout, Step, Workflow, WorkflowError};
 use crate::{StepId, WorkflowId};
 
 /// What `Workflow::to_json` writes.
@@ -22,6 +22,8 @@ struct WorkflowJson<'a> {
     max_runs: Option<NonZeroU32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max_phases: Option<NonZeroU32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    conductor: Option<&'a ConductorSpec>,
     steps: &'a [Step],
     edges: &'a [Edge],
     layout: &'a Layout,
@@ -39,6 +41,8 @@ struct RawWorkflowJson {
     max_runs: Option<NonZeroU32>,
     #[serde(default)]
     max_phases: Option<NonZeroU32>,
+    #[serde(default, deserialize_with = "table")]
+    conductor: Option<ConductorSpec>,
     steps: Vec<Map<String, Value>>,
     edges: Vec<Edge>,
     layout: Layout,
@@ -76,6 +80,7 @@ impl Workflow {
             start: &self.start,
             max_runs: self.max_runs,
             max_phases: self.max_phases,
+            conductor: self.conductor.as_ref(),
             steps: &self.steps,
             edges: &self.edges,
             layout: &self.layout,
@@ -108,6 +113,7 @@ impl Workflow {
             start: raw.start,
             max_runs: raw.max_runs,
             max_phases: raw.max_phases,
+            conductor: raw.conductor,
             steps,
             edges: raw.edges,
             layout: raw.layout,

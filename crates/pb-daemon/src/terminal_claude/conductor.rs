@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, bail};
 use jiff::Timestamp;
 use pb_core::{
-    Action, AskKind, By, Decider, Driver, HarnessId, Patch, PatchCommand, PatchId, PatchWant,
-    SessionId, StepMode, TerminalId, TerminalKind, Via,
+    Action, AskKind, By, Decider, HarnessId, Patch, PatchCommand, PatchId, PatchWant, SessionId,
+    StepMode, TerminalId, TerminalKind, Via,
 };
 use pb_harness::claude_code::{
-    ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings,
+    ConductorRun, RunSettings, TranscriptInterrupt, conductor, conductor_settings, opening_message,
     transcript_interrupts, transcript_refusal, transcript_turns, transcript_usage,
 };
 use pb_proto::{RunHookParams, RunHookResult};
@@ -31,15 +31,26 @@ pub(crate) use self::talk::Escapes;
 use self::talk::{Drawn, Heard, Moment, Talk};
 use super::{START_SIZE, Tail, claude_version, has_transcript, signal_number, transcript_path};
 use crate::carry::agent::{patchbay_binary, run_jobs};
-use crate::carry::{Clock, Ledger};
+use crate::carry::{Clock, Ledger, Opening, Queue};
 use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
 use crate::recording::{Recording, Recordings};
+use crate::skills::{skill_folder, write_run_plugin};
 use crate::stop::{Ending, delay};
 use crate::world::SystemClock;
 
+mod notes;
 mod talk;
 mod turn;
+
+/// The patch's folder for its Conductor's files.
+fn conductor_folder(tools: &ConductorTools<'_>) -> PathBuf {
+    tools
+        .data
+        .join("patches")
+        .join(tools.patch.to_string())
+        .join("conductor")
+}
 
 /// A Conductor that ends this soon after it opened ended quickly; twice in a
 /// row leaves the patch stuck.
@@ -88,6 +99,8 @@ pub(crate) struct Conductor<'a> {
     heard: HashSet<String>,
     /// What each session cost when its Conductor ended.
     costs: HashMap<String, f64>,
+    /// Milestone notes not yet taken.
+    notes: notes::Notes,
 }
 
 /// An open Conductor.
@@ -136,6 +149,10 @@ struct Open {
     since: Timestamp,
     /// What its run uses.
     used: Used,
+    /// The newest `wake` hook that waits for notes.
+    waiter: Option<notes::Waiter>,
+    /// How long it has to have waited.
+    wake_age: Duration,
 }
 
 /// What a run has used so far, over the sessions it moved through.
@@ -181,9 +198,16 @@ enum UnderWay {
 impl Open {
     /// What arrived, waiting up to `wait` for it.
     fn next_event(&mut self, wait: Duration) -> Option<Event> {
-        self.kept
-            .take()
-            .or_else(|| self.events.recv_timeout(wait).ok())
+        if let Some(event) = self.kept.take() {
+            return Some(event);
+        }
+        loop {
+            match self.events.recv_timeout(wait).ok()? {
+                // It only waits: it tells nothing of a turn.
+                Event::Hook(call) if call.params.event == "wake" => self.waits(call),
+                event => return Some(event),
+            }
+        }
     }
 
     /// Whether it is in a turn, or still has the time to begin its launch's.
@@ -270,6 +294,7 @@ impl Open {
 
 impl<'a> Conductor<'a> {
     pub(crate) fn new(tools: ConductorTools<'a>) -> Self {
+        let notes = notes::Notes::new(Queue::in_folder(&conductor_folder(&tools)));
         Self {
             tools,
             open: None,
@@ -277,12 +302,15 @@ impl<'a> Conductor<'a> {
             failure: None,
             heard: HashSet::new(),
             costs: HashMap::new(),
+            notes,
         }
     }
 
     /// Whether it is in a turn, a run's or not.
     pub(crate) fn busy(&mut self) -> bool {
-        self.open.as_mut().is_some_and(Open::busy)
+        self.open
+            .as_mut()
+            .is_some_and(|open| open.busy() || self.notes.waking(open.taken_within))
     }
 
     /// Whether a run's message is still to be typed: its turn isn't the
@@ -305,7 +333,9 @@ impl<'a> Conductor<'a> {
             return Err(failure);
         }
         let changed = self.serve(ledger)?;
-        Ok(self.open_if_wanted(ledger)? || changed)
+        let opened = self.open_if_wanted(ledger)?;
+        self.deliver(ledger);
+        Ok(opened || changed)
     }
 
     /// Hears the open Conductor beside what the patch does. One that can't be
@@ -316,10 +346,12 @@ impl<'a> Conductor<'a> {
         if self.failure.is_some() {
             return false;
         }
-        self.serve(ledger).unwrap_or_else(|error| {
+        let changed = self.serve(ledger).unwrap_or_else(|error| {
             self.failure = Some(error);
             true
-        })
+        });
+        self.deliver(ledger);
+        changed
     }
 
     /// Hears what arrived from the open Conductor; one that ended is recorded
@@ -372,6 +404,8 @@ impl<'a> Conductor<'a> {
     /// Lets the open one go: its token and, if it still runs, its program.
     fn forget(&mut self) {
         if let Some(open) = self.open.take() {
+            // Handed over and never taken: the next one gets them.
+            self.notes.requeue();
             if open.heard {
                 self.heard.insert(open.session.as_str().to_string());
             }
@@ -464,7 +498,10 @@ impl<'a> Conductor<'a> {
                     .turn_message(&key, message, &mut |text| events.warning(text));
                 told(resume, &brief, &message)
             }
-            None if !resume && !restores && ledger.carried.in_workflow() => brief,
+            None if !resume && !restores && ledger.carried.in_workflow() => {
+                let opening = ledger.carried.opening();
+                opening_message(opening.skill.as_ref(), opening.prompt.as_deref(), &brief)
+            }
             None => String::new(),
         };
         self.open(ledger, (session, resume), &message, launched)?;
@@ -481,9 +518,19 @@ impl<'a> Conductor<'a> {
     ) -> anyhow::Result<()> {
         let workdir = ledger.workdir().context("the patch has no workdir")?;
         let settings = self.write_settings()?;
-        let (model, effort) = match ledger.carried.driver() {
-            Some(Driver::Session { model, effort, .. }) => (model.clone(), *effort),
-            _ => (None, None),
+        let opening = ledger.carried.opening();
+        // Only the opening message calls the skill, and no run is launched with
+        // it. Any other launch goes on without one that is gone by now.
+        let calls_skill = !launched && !message.is_empty();
+        let plugin = match self.write_plugin(ledger, &opening) {
+            Ok(plugin) => plugin,
+            Err(error) if !calls_skill => {
+                ledger.events.warning(&format!(
+                    "opening the Conductor without its skill: {error:#}"
+                ));
+                None
+            }
+            Err(error) => return Err(error),
         };
         let autonomy = ledger
             .carried
@@ -495,8 +542,9 @@ impl<'a> Conductor<'a> {
             message,
             workdir: &workdir,
             autonomy,
-            model: model.as_deref(),
-            effort,
+            model: opening.model.as_deref(),
+            effort: opening.effort,
+            plugin_dir: plugin.as_deref(),
             jobs: run_jobs(),
             claude: &self.tools.claude,
             settings: &settings,
@@ -597,6 +645,8 @@ impl<'a> Conductor<'a> {
             refusal: None,
             since,
             used: Used::default(),
+            waiter: None,
+            wake_age: delay("PATCHBAY_WAKE_AGE_MS", notes::WAKE_AGE),
         });
         match spawned {
             Ok(output) => {
@@ -614,14 +664,32 @@ impl<'a> Conductor<'a> {
         }
     }
 
+    /// The `patchbay` plugin that carries a `[conductor]` table's skill,
+    /// written fresh for each launch.
+    fn write_plugin(
+        &self,
+        ledger: &Ledger<'_>,
+        opening: &Opening,
+    ) -> anyhow::Result<Option<PathBuf>> {
+        let Some(skill) = &opening.skill else {
+            return Ok(None);
+        };
+        let workdir = ledger.workdir();
+        let folder = skill_folder(
+            skill,
+            workdir.as_deref(),
+            &ledger.carried.repo()?,
+            self.tools.home.as_deref(),
+        )?;
+        let plugin = conductor_folder(&self.tools).join("plugin");
+        write_run_plugin(&plugin, skill, &folder)
+            .with_context(|| format!("couldn't write the plugin at {}", plugin.display()))?;
+        Ok(Some(plugin))
+    }
+
     /// The Conductor's `settings.json`, written fresh for each launch.
     fn write_settings(&self) -> anyhow::Result<PathBuf> {
-        let folder = self
-            .tools
-            .data
-            .join("patches")
-            .join(self.tools.patch.to_string())
-            .join("conductor");
+        let folder = conductor_folder(&self.tools);
         let patchbay = patchbay_binary();
         let file = conductor_settings(&RunSettings {
             mode: StepMode::Interactive,
@@ -698,6 +766,7 @@ impl<'a> Conductor<'a> {
         // notification is nobody's: only what the person typed is theirs. On a
         // session phase with no run live, it is what `patch.continue` would
         // record.
+        self.notes.heard(&call.params);
         if note(open, &call.params) != Heard::Message
             || !ledger.carried.in_session()
             || run_wanted(ledger)

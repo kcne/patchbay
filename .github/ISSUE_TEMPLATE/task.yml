@@ -1,5 +1,5 @@
 name: Task
-description: One behaviour in one crate (two at most), about 200–500 lines including tests.
+description: One behaviour in one crate (two at most), about 400–1000 lines including tests.
 title: "<crate>: <behaviour>"
 body:
   - type: markdown
@@ -36,6 +36,41 @@ body:
         Write these first, red, in the first commit.
 
         - `test_name`
+    validations:
+      required: true
+  - type: dropdown
+    id: size
+    attributes:
+      label: Size
+      description: "S: up to 400 added lines. M: up to 1,000. Larger: split the issue."
+      options:
+        - S
+        - M
+    validations:
+      required: true
+  - type: textarea
+    id: files
+    attributes:
+      label: Files
+      description: Paths or crates the change touches.
+    validations:
+      required: true
+  - type: input
+    id: blocked-by
+    attributes:
+      label: Blocked by
+      description: "Issue numbers (#12, #13) or nothing."
+      placeholder: nothing
+    validations:
+      required: true
+  - type: dropdown
+    id: risk
+    attributes:
+      label: Risk
+      options:
+        - low
+        - normal
+        - high
     validations:
       required: true
   - type: textarea

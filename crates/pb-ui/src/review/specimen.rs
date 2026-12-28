@@ -100,7 +100,7 @@ fn build_run() -> Option<pb_proto::RunKey> {
 fn session(run: &Option<pb_proto::RunKey>, cx: &mut App) -> Option<Entity<SessionPane>> {
     use base64::Engine as _;
     let picked = Picked {
-        run: run.clone()?,
+        run: run.clone(),
         terminal: serde_json::from_value(json!("00000000-0000-0000-0001-000000000001")).ok()?,
         state: RunState::Live,
         ended: None,

@@ -1232,7 +1232,8 @@ fn schema_names_the_skill_ref_pattern_for_both_steps() {
     let text = schema.to_string();
     assert_eq!(
         text.matches("\"$ref\":\"#/$defs/SkillRef\"").count(),
-        2,
+        // The agent and route steps', and `[conductor]`'s.
+        3,
         "{text}"
     );
     assert!(!text.contains("#/$defs/SkillName"), "{text}");

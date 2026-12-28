@@ -161,12 +161,16 @@ A long-lived agent that can answer asks in a person's place, from the ask, the h
 Code: `by = "orchestrator"`. _Avoid:_ supervisor, manager, root agent.
 
 **Conductor**
-The harness session every patch has for its whole life, across phases: the patch page's first tab, the chat the person talks to (D53). On a session phase it does the work, and each turn sent to it is a run on its session; on a workflow phase it directs and step runs do the editing. It acts like the person only when asked, on its own patch only: it reads through Patchbay's MCP tools and can answer asks, Continue, Rerun, Go to step, Interrupt and start a phase. Unlike the orchestrator it has no autonomy of its own. Configured by a workflow's `[conductor]` table.
+The harness session every patch has for its whole life, across phases: the patch page's first tab, the chat the person talks to (D53). On a session phase it does the work, and each turn sent to it is a run on its session; on a workflow phase it directs and step runs do the editing. It acts like the person only when the person or its first message asks, on its own patch only: it reads through Patchbay's MCP tools and can answer asks, Continue, Rerun, Go to step, Interrupt and start a phase. Unlike the orchestrator it has no autonomy of its own. Configured by a workflow's `[conductor]` table.
 Code: `TerminalKind::Conductor`, `by = "conductor"` (`By::Conductor`), `[conductor]`. _Avoid:_ assistant, copilot, chat agent, main agent, orchestrator (that one answers on its own).
 
+**Main Conductor**
+The one harness session per daemon that belongs to no patch (D56): the chat for starting patches, seeing open asks and acting on any patch, only when the person asks. It edits nothing; the work happens in patches, each with its own Conductor. "Conductor" alone means a patch's.
+Code: `by = "main-conductor"` (`By::MainConductor`), `conductor.open`, `conductor.close`. _Avoid:_ global conductor, root conductor, dispatcher, orchestrator (that one answers on its own).
+
 **Milestone note**
-A short line the daemon types into the Conductor's session when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. Notes wait while the person is typing or the Conductor is mid-turn, then arrive together. A workflow's `[conductor]` table picks which it gets.
-Code: `milestones` in `[conductor]`. _Avoid:_ notification (that is the macOS one), event (that is the log's), ping.
+A short line the daemon tells the Conductor when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. A hook of the Conductor's `claude` waits for them and wakes it: nothing is typed, and those that came together arrive together. A workflow's `[conductor]` table picks which it gets.
+Code: `milestones` in `[conductor]`, `patchbay hook wake`. _Avoid:_ notification (that is the macOS one), event (that is the log's), ping.
 
 **Patch title**
 The patch's display title, 3–6 words, set by the Conductor through a tool or by the person; until there is one, the brief's first line stands in. A title the person set is never overwritten. The patch name stays the handle for the branch and the CLI.
@@ -227,6 +231,10 @@ Code: `TerminalOpened{terminal, kind, session?}`, `TerminalClosed{terminal}`. _A
 **Shell tab**
 A plain `$SHELL` in the patch's workdir, on its branch, that the person opens with `+` or ⌘T beside the Conductor. The daemon spawns it over RPC, never the app; it lives until its tab or the patch closes, and outlives an app quit. There are no agent tabs.
 Code: `terminal.open {patch, kind: shell}`, `terminal.close`, `TerminalKind::Shell`. _Avoid:_ console, scratch terminal, agent tab.
+
+**Preview tab**
+The one tab, in italics at the end of the patch page's tab bar, that shows a run that is over, opened from the graph or the Runs list. The next one opened replaces it; its × or ⌘W closes it, unless it is the only tab. A live run has a run tab instead, which takes the preview's place if the run goes live again.
+Code: `TabKind::Preview`. _Avoid:_ temporary tab, peek, ended tab.
 
 **Session**
 A harness's own conversation, which Continue resumes; a fork only for fan-out. As a driver, a phase that is one conversation and no graph. Bound to a run with its harness, version and directory.

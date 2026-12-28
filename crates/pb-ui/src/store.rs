@@ -51,6 +51,11 @@ pub enum Heard {
         run: RunKey,
         result: Result<String, String>,
     },
+    /// The daemon opened the shell tab this app asked for.
+    ShellOpened {
+        patch: PatchId,
+        terminal: pb_proto::TerminalId,
+    },
     Lost(String),
     Back,
     /// The daemon refused a Patch menu call.
@@ -146,6 +151,7 @@ impl Store {
             // The shell feeds these to the session pane and the review page
             // before the store hears.
             Heard::Terminal { .. }
+            | Heard::ShellOpened { .. }
             | Heard::Refused { .. }
             | Heard::Diff { .. }
             | Heard::Handoff { .. }

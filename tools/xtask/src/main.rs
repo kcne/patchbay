@@ -5,16 +5,23 @@ use std::process::{Command, ExitCode, Stdio};
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
 use xtask::{
-    deps, gate, green, licence, lock, schema, test_programs, tests_first, touched, workspace,
+    deps, gate, green, ledger, licence, lock, ready, schema, test_programs, tests_first, touched,
+    workspace,
 };
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ship <issue> [--from build|qa|inspect|resolve]>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let root = workspace::root().canonicalize()?;
     if args.first().map(String::as_str) == Some("ship") {
         return run_ship(&root, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("ready") {
+        return run_ready(&root, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("ledger") {
+        return run_ledger(&root);
     }
     let members = workspace::load(&root)?;
 
@@ -186,6 +193,82 @@ fn just(root: &Path, recipe: &str) -> Result<bool> {
     Ok(status.success())
 }
 
+/// `ready <issue>`: prints the issue's contract, or what it lacks.
+fn run_ready(root: &Path, args: &[String]) -> Result<ExitCode> {
+    let [issue] = args else { bail!(USAGE) };
+    let number: u32 = issue
+        .trim_start_matches('#')
+        .parse()
+        .with_context(|| format!("issue must be a number: {issue}"))?;
+    let mut title = String::new();
+    let checked = ready::check(number, |wanted| {
+        let issue = gh_issue(root, wanted)?;
+        if wanted == number {
+            title.clone_from(&issue.title);
+        }
+        Ok(issue)
+    })?;
+    match checked {
+        Ok(contract) => {
+            print!("#{number} {title} is ready\n{contract}");
+            Ok(ExitCode::SUCCESS)
+        }
+        Err(problems) => {
+            eprintln!("#{number} {title} is not ready:");
+            for problem in problems {
+                eprintln!("{problem}");
+            }
+            Ok(ExitCode::FAILURE)
+        }
+    }
+}
+
+/// Reads an issue of this repo with `gh`.
+fn gh_issue(root: &Path, number: u32) -> Result<ready::Issue> {
+    let output = Command::new("gh")
+        .current_dir(root)
+        .args(["issue", "view", &number.to_string()])
+        .args(["--json", "title,body,state"])
+        .output()
+        .context("running gh; is the GitHub CLI installed and on PATH?")?;
+    if !output.status.success() {
+        bail!(
+            "gh issue view {number} failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    ready::Issue::from_gh(&output.stdout).with_context(|| format!("gh issue view {number}"))
+}
+
+/// The main checkout, also when run from a worktree.
+fn main_checkout(root: &Path) -> Result<PathBuf> {
+    let common_dir = git(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    )?;
+    let common_dir = Path::new(common_dir.trim());
+    Ok(common_dir.parent().unwrap_or(root).to_path_buf())
+}
+
+/// `ledger`: updates `.ledger/runs.jsonl` and prints a line per issue.
+/// `PATCHBAY_HOME` and `CLAUDE_CONFIG_DIR` point the sources elsewhere.
+fn run_ledger(root: &Path) -> Result<ExitCode> {
+    let folder = |variable: &str, default: &str| -> Result<PathBuf> {
+        if let Some(dir) = std::env::var_os(variable) {
+            return Ok(dir.into());
+        }
+        let home = std::env::var_os("HOME").context("HOME is not set")?;
+        Ok(PathBuf::from(home).join(default))
+    };
+    let sources = ledger::Sources {
+        patches: folder("PATCHBAY_HOME", "Library/Application Support/Patchbay")?.join("patches"),
+        transcripts: folder("CLAUDE_CONFIG_DIR", ".claude")?.join("projects"),
+        repo: main_checkout(root)?,
+    };
+    print!("{}", ledger::summary(&ledger::update(&sources)?));
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Files that differ from the last green run in this worktree; without a
 /// usable mark, the same files as `green::changed_since_main`.
 fn changed_since_green(root: &Path) -> Result<Vec<PathBuf>> {
@@ -226,12 +309,7 @@ fn run_ship(root: &Path, args: &[String]) -> Result<ExitCode> {
         .with_context(|| format!("issue must be a number: {issue}"))?;
     let from = Stage::parse(from).with_context(|| format!("unknown stage {from}\n{USAGE}"))?;
     // Worktrees live under the main checkout, also when `ship` runs from a worktree.
-    let common_dir = git(
-        root,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-    )?;
-    let repo = Path::new(common_dir.trim()).parent().unwrap_or(root);
-    let worktree = ship::planned_worktree(repo, issue)?;
+    let worktree = ship::planned_worktree(&main_checkout(root)?, issue)?;
     if from == Stage::Build {
         fast_forward_fresh_branch(&worktree)?;
     }
@@ -374,6 +452,8 @@ impl StageRunner for ClaudeStage {
             // A stage started from inside a Claude Code session is still a fresh session.
             .env_remove("CLAUDECODE")
             .env("PATH", path_with_cargo())
+            // `.claude/hooks/merge-guard.py` refuses it a merge.
+            .envs([ship::stage_env(stage)])
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn()

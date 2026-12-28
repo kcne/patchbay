@@ -35,7 +35,21 @@ actions!(
         ThemeSystem,
         MinimizeWindow,
         ZoomWindow,
-        ReportIssue
+        ReportIssue,
+        NewShell,
+        OpenInGhostty,
+        CloseTab,
+        PreviousTab,
+        NextTab,
+        Tab1,
+        Tab2,
+        Tab3,
+        Tab4,
+        Tab5,
+        Tab6,
+        Tab7,
+        Tab8,
+        Tab9
     ]
 );
 
@@ -52,6 +66,14 @@ pub(crate) struct MenuState {
     pub(crate) rerun: bool,
     pub(crate) go_to_step: bool,
     pub(crate) close: bool,
+    /// The open patch still has a workdir for Ghostty.
+    pub(crate) ghostty: bool,
+    /// A shell tab can be opened on the open patch.
+    pub(crate) new_shell: bool,
+    /// The selected tab is one that closes.
+    pub(crate) close_tab: bool,
+    /// How many tabs the patch page has.
+    pub(crate) tabs: usize,
     /// The kinds with an instance showing.
     pub(crate) shown: Vec<Kind>,
     /// The theme picked; `None` follows macOS.
@@ -75,6 +97,7 @@ pub(crate) fn menu_state(store: &Store) -> MenuState {
     let paused = status == PatchStatus::Paused;
     MenuState {
         open: true,
+        ghostty: !closed,
         proceed: !paused && !closed && (status == PatchStatus::Finished || next.is_some()),
         pause: !paused && !closed,
         resume: paused || patch.stuck.is_some(),
@@ -152,10 +175,42 @@ pub(crate) fn menus(state: &MenuState) -> Vec<Menu> {
             when(state.open, MenuItem::action("Copy branch", CopyBranch)),
             when(state.open, MenuItem::action("Copy path", CopyPath)),
         ]),
+        Menu::new("Terminal").items(terminal_items(state)),
         Menu::new("Window").items([
             MenuItem::action("Minimize", MinimizeWindow),
             MenuItem::action("Zoom", ZoomWindow),
         ]),
         Menu::new("Help").items([MenuItem::action("Report an issue", ReportIssue)]),
+    ]
+}
+
+/// The tab bar's actions.
+fn terminal_items(state: &MenuState) -> Vec<MenuItem> {
+    let when = |applies: bool, item: MenuItem| item.disabled(!applies);
+    let tab = |at: usize, item: MenuItem| item.disabled(state.tabs < at);
+    vec![
+        when(state.new_shell, MenuItem::action("New shell", NewShell)),
+        when(
+            state.ghostty,
+            MenuItem::action("Open in Ghostty", OpenInGhostty),
+        ),
+        when(state.close_tab, MenuItem::action("Close tab", CloseTab)),
+        MenuItem::separator(),
+        when(
+            state.tabs > 1,
+            MenuItem::action("Previous tab", PreviousTab),
+        ),
+        when(state.tabs > 1, MenuItem::action("Next tab", NextTab)),
+        MenuItem::submenu(Menu::new("Go to tab").items([
+            tab(1, MenuItem::action("Tab 1", Tab1)),
+            tab(2, MenuItem::action("Tab 2", Tab2)),
+            tab(3, MenuItem::action("Tab 3", Tab3)),
+            tab(4, MenuItem::action("Tab 4", Tab4)),
+            tab(5, MenuItem::action("Tab 5", Tab5)),
+            tab(6, MenuItem::action("Tab 6", Tab6)),
+            tab(7, MenuItem::action("Tab 7", Tab7)),
+            tab(8, MenuItem::action("Tab 8", Tab8)),
+            tab(9, MenuItem::action("Tab 9", Tab9)),
+        ])),
     ]
 }

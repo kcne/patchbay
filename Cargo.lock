@@ -9746,6 +9746,7 @@ dependencies = [
  "anyhow",
  "cargo_metadata",
  "insta",
+ "jiff",
  "pb-core",
  "pb-proto",
  "proc-macro2",

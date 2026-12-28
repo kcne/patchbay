@@ -38,18 +38,19 @@ Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/t
 | `just test-since-green` | the same, but only for what changed since the last passing run in this worktree (what `just gate` runs) |
 | `just gate` | `lint`, then `test-since-green`, once per tree; fails on a changed locked test (`cargo xtask lock`) |
 | `just lint` | fmt, clippy `-D warnings`, dependency rule, licences, cargo-deny, cargo-machete |
+| `just ledger` | A row per run of this repo's patches (time, outcome, tokens, meta-harness version) in the main checkout's `.ledger/runs.jsonl` |
 | `just gen` | Regenerate `pb-theme` and `schema/` |
 | `just ui` / `just gallery` | Run the app / the component gallery |
 | `just e2e` | Real Claude Code against `mock-anthropic` |
 | `cargo check -p <crate>` | Fast feedback on one crate |
 
-Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`; stopping runs `just gate` and blocks on failures.
+Hooks in `.claude/settings.json`: a workflow step or `ship` stage cannot merge a PR or push to `main`; every `.rs` edit runs `cargo check -p <crate>`; stopping runs `just gate` and blocks on failures.
 
 CI is where the full suite runs. A daemon test makes a program with `script()` or `program::write`, never with its own execute bit: macOS scans each new one, one at a time.
 
 ## How to work an issue
 
-One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most five open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
+One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most ten open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
 
 `/ship <n>` takes an issue to a PR. It plans with you, then `just ship-stages <n>` (`cargo xtask ship`) runs each later stage as a fresh headless `claude -p` in the issue's worktree:
 
