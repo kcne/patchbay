@@ -185,3 +185,63 @@ gh() {{
     );
     Ok(())
 }
+
+#[test]
+fn the_pull_request_takes_only_the_verifiers_tests() -> Result<()> {
+    let workflow = owner()?;
+    let pr = shell(&workflow, "pr")?;
+    let dir = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join(".work"))?;
+    fs::write(dir.path().join(".work/pr.md"), "xtask: a thing\n\nWhat.\n")?;
+    let stubs = |status: &str| {
+        format!(
+            r#"git() {{ case "$1" in
+  branch) echo pb/7-thing ;;
+  status) printf '%s\n' "{status}" ;;
+  *) echo "git $1" >> calls ;;
+esac; }}
+cargo() {{ echo packet; }}
+gh() {{ case "$1 $2" in "pr view") echo OPEN ;; esac; }}"#
+        )
+    };
+
+    let fix = "?? tools/xtask/tests/edge.rs\n M crates/pb-git/src/lib.rs";
+    let (passed, output) = run(&pr.command, dir.path(), &stubs(fix))?;
+    assert!(!passed, "a change to source went in: {output}");
+    assert!(!dir.path().join("calls").exists(), "git ran past it");
+
+    let test = "?? tools/xtask/tests/edge.rs";
+    let (passed, output) = run(&pr.command, dir.path(), &stubs(test))?;
+    assert!(passed, "the verifier's test stopped the step: {output}");
+    let calls = fs::read_to_string(dir.path().join("calls"))?;
+    assert_eq!(calls, "git add\ngit commit\ngit push\n");
+    Ok(())
+}
+
+#[test]
+fn no_eleventh_pull_request_is_opened() -> Result<()> {
+    let workflow = owner()?;
+    let pr = shell(&workflow, "pr")?;
+    let dir = tempfile::tempdir()?;
+    fs::create_dir(dir.path().join(".work"))?;
+    fs::write(dir.path().join(".work/pr.md"), "xtask: a thing\n\nWhat.\n")?;
+    let stubs = |open: u8| {
+        format!(
+            r#"git() {{ case "$1" in branch) echo pb/7-thing ;; esac; }}
+cargo() {{ echo packet; }}
+gh() {{ case "$1 $2" in
+  "pr list") echo {open} ;;
+  "pr create") : > created ;;
+esac; }}"#
+        )
+    };
+
+    let (passed, output) = run(&pr.command, dir.path(), &stubs(10))?;
+    assert!(!passed, "an eleventh pull request: {output}");
+    assert!(!dir.path().join("created").exists(), "{output}");
+
+    let (passed, output) = run(&pr.command, dir.path(), &stubs(9))?;
+    assert!(passed, "{output}");
+    assert!(dir.path().join("created").exists(), "{output}");
+    Ok(())
+}
