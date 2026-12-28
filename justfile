@@ -121,6 +121,10 @@ rollback:
     done
     "$bin/patchbay" daemon restart
 
+# A row per run of this repo's patches in .ledger/runs.jsonl, and a line per issue
+ledger:
+    cargo xtask ledger
+
 # Run Patchbay.app
 ui:
     cargo run --package pb-ui --bin patchbay-app
