@@ -13,6 +13,7 @@ pub(crate) mod layout;
 pub mod link;
 pub(crate) mod menus;
 pub mod page;
+pub(crate) mod patches;
 pub mod rail;
 pub(crate) mod review;
 pub(crate) mod session;

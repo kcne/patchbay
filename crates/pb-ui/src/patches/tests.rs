@@ -1,0 +1,308 @@
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
+
+use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use pb_proto::{PatchSummary, PatchView};
+
+use crate::menus::menu_state;
+use crate::shell::Shell;
+use crate::store::Heard;
+use crate::store::tests::{ask_with, patch};
+
+type Cx<'a> = &'a mut VisualTestContext;
+
+fn open<'a>(
+    cx: &'a mut TestAppContext,
+    path: Option<&Path>,
+    patches: Vec<PatchSummary>,
+) -> (Entity<Shell>, mpsc::Sender<Heard>, Cx<'a>) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::skin::set(cx, pb_theme::Appearance::Dark);
+        crate::shell::bind_keys(cx);
+    });
+    let (tell, heard) = mpsc::channel();
+    let _ = tell.send(Heard::Patches(patches));
+    let path = path.map(Path::to_path_buf);
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, path));
+    cx.update(|window, cx| {
+        let focus = shell.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.run_until_parked();
+    (shell, tell, cx)
+}
+
+fn say(tell: &mpsc::Sender<Heard>, item: Heard, cx: Cx<'_>) {
+    let _ = tell.send(item);
+    cx.executor().advance_clock(Duration::from_millis(200));
+    cx.run_until_parked();
+}
+
+fn bounds(cx: Cx<'_>, id: &'static str) -> Option<Bounds<Pixels>> {
+    cx.run_until_parked();
+    cx.debug_bounds(id)
+}
+
+fn top(cx: Cx<'_>, id: &'static str) -> Pixels {
+    bounds(cx, id)
+        .unwrap_or_else(|| panic!("{id} is drawn"))
+        .top()
+}
+
+/// The ids are drawn one under another, in this order.
+fn assert_column(cx: Cx<'_>, ids: &[&'static str]) {
+    let tops: Vec<Pixels> = ids.iter().map(|id| top(cx, id)).collect();
+    assert!(tops.is_sorted_by(|a, b| a < b), "{ids:?} {tops:?}");
+}
+
+fn click(cx: Cx<'_>, id: &'static str) {
+    let at = bounds(cx, id).unwrap_or_else(|| panic!("{id} is drawn"));
+    cx.simulate_click(at.center(), Modifiers::none());
+    cx.run_until_parked();
+}
+
+fn picked(shell: &Entity<Shell>, cx: Cx<'_>) -> Option<String> {
+    cx.update(|_, cx| {
+        let store = shell.read(cx).store.read(cx);
+        store
+            .pick
+            .and_then(|id| store.patches.iter().find(|p| p.id == id))
+            .map(|p| p.name.clone())
+    })
+}
+
+/// Patch `n` of `repo`, whose status changed at `minute` past ten.
+fn row(n: u8, status: &str, repo: &str, minute: u8) -> PatchSummary {
+    let mut patch = patch(n, status);
+    patch.repo = format!("/work/{repo}");
+    patch.status_since = format!("2026-11-02T10:{minute:02}:00Z")
+        .parse()
+        .expect("a time");
+    patch
+}
+
+/// A view of `patch` whose step `build` has its second run live.
+fn building(patch: &PatchSummary) -> PatchView {
+    serde_json::from_value(serde_json::json!({
+        "summary": patch,
+        "steps": [{
+            "id": "build", "kind": "agent", "max_runs": 3,
+            "runs": [{
+                "key": "p1/build#2", "state": "live", "outcome": null,
+                "runs_used": 2, "terminal": null, "handoff": false
+            }]
+        }],
+        "edges_taken": [],
+        "graph": {"edges": []},
+        "asks": []
+    }))
+    .expect("a patch view")
+}
+
+#[gpui::test]
+fn patches_group_under_their_repo_a_to_z_newest_first(cx: &mut TestAppContext) {
+    let patches = vec![
+        row(1, "running", "zeta", 1),
+        row(2, "running", "alpha", 2),
+        row(3, "finished", "alpha", 3),
+    ];
+
+    let (_shell, tell, cx) = open(cx, None, patches.clone());
+
+    assert_column(
+        cx,
+        &[
+            "repo-alpha",
+            "patch-row-patch-3",
+            "patch-row-patch-2",
+            "repo-zeta",
+            "patch-row-patch-1",
+        ],
+    );
+
+    let mut later = patches;
+    later.push(row(4, "running", "alpha", 0));
+    say(&tell, Heard::Patches(later), cx);
+
+    assert_column(
+        cx,
+        &["repo-alpha", "patch-row-patch-4", "patch-row-patch-3"],
+    );
+}
+
+#[gpui::test]
+fn a_row_shows_the_running_run_or_the_open_ask(cx: &mut TestAppContext) {
+    let running = row(1, "running", "alpha", 1);
+    let asking = row(2, "needs-you", "alpha", 2);
+    let idle = row(3, "finished", "alpha", 3);
+    let (_shell, tell, cx) = open(cx, None, vec![running.clone(), asking, idle]);
+
+    say(&tell, Heard::Patch(Box::new(building(&running))), cx);
+    let ask = ask_with(
+        1,
+        2,
+        "permission",
+        serde_json::json!({"run": "p1/qa#1", "text": "allow Bash?"}),
+    );
+    say(&tell, Heard::Asks(vec![ask]), cx);
+
+    assert!(bounds(cx, "now-patch-1-build#2").is_some());
+    assert!(bounds(cx, "now-patch-2-qa#1 · allow Bash?").is_some());
+    assert_eq!(bounds(cx, "now-patch-3"), None);
+    assert!(bounds(cx, "place-patch-1-pb/1").is_some());
+}
+
+#[gpui::test]
+fn a_collapsed_repo_keeps_its_state_counts(cx: &mut TestAppContext) {
+    let (_shell, _tell, cx) = open(
+        cx,
+        None,
+        vec![
+            row(1, "running", "alpha", 1),
+            row(2, "running", "alpha", 2),
+            row(3, "needs-you", "alpha", 3),
+        ],
+    );
+    assert!(bounds(cx, "count-alpha-running-2").is_some());
+
+    click(cx, "repo-alpha");
+
+    assert_eq!(bounds(cx, "patch-row-patch-1"), None);
+    assert!(bounds(cx, "count-alpha-running-2").is_some());
+    assert!(bounds(cx, "count-alpha-needs-you-1").is_some());
+}
+
+#[gpui::test]
+fn nothing_expands_or_re_sorts_on_its_own(cx: &mut TestAppContext) {
+    let patches = vec![
+        row(1, "running", "alpha", 1),
+        row(2, "running", "alpha", 2),
+        row(3, "running", "beta", 3),
+    ];
+    let (_shell, tell, cx) = open(cx, None, patches.clone());
+    click(cx, "repo-beta");
+
+    let mut changed = patches;
+    changed[0] = row(1, "needs-you", "alpha", 30);
+    changed[2] = row(3, "needs-you", "beta", 31);
+    say(&tell, Heard::Patches(changed), cx);
+
+    assert_column(cx, &["patch-row-patch-2", "patch-row-patch-1", "repo-beta"]);
+    assert_eq!(bounds(cx, "patch-row-patch-3"), None, "beta stays collapsed");
+}
+
+#[gpui::test]
+fn a_filter_hides_patches_and_repos_left_empty(cx: &mut TestAppContext) {
+    let mut failed = row(3, "running", "gamma", 3);
+    failed.stuck = Some(serde_json::from_value(serde_json::json!({"error": "x"})).expect("stuck"));
+    let (_shell, _tell, cx) = open(
+        cx,
+        None,
+        vec![
+            row(1, "running", "alpha", 1),
+            row(2, "needs-you", "beta", 2),
+            failed,
+        ],
+    );
+
+    click(cx, "filter-needs-you");
+
+    assert!(bounds(cx, "patch-row-patch-2").is_some());
+    assert_eq!(bounds(cx, "repo-alpha"), None);
+    assert_eq!(bounds(cx, "repo-gamma"), None);
+
+    click(cx, "filter-running");
+
+    assert!(bounds(cx, "patch-row-patch-1").is_some());
+    assert_eq!(bounds(cx, "repo-beta"), None);
+    assert_eq!(bounds(cx, "repo-gamma"), None, "stuck is failed, not running");
+
+    click(cx, "filter-failed");
+
+    assert!(bounds(cx, "patch-row-patch-3").is_some());
+    assert_eq!(bounds(cx, "repo-alpha"), None);
+}
+
+#[gpui::test]
+fn history_lists_closed_patches_read_only(cx: &mut TestAppContext) {
+    let (shell, _tell, cx) = open(
+        cx,
+        None,
+        vec![
+            row(1, "running", "alpha", 1),
+            row(2, "closed", "alpha", 2),
+            row(3, "closed", "alpha", 3),
+        ],
+    );
+    assert_eq!(bounds(cx, "patch-row-patch-2"), None);
+
+    click(cx, "filter-history");
+
+    assert_column(
+        cx,
+        &["repo-alpha", "patch-row-patch-3", "patch-row-patch-2"],
+    );
+    assert_eq!(bounds(cx, "patch-row-patch-1"), None);
+
+    click(cx, "patch-row-patch-2");
+
+    assert_eq!(picked(&shell, cx).as_deref(), Some("patch-2"));
+    let state = cx.update(|_, cx| menu_state(shell.read(cx).store.read(cx)));
+    assert!(state.open);
+    assert!(!state.proceed && !state.pause && !state.close && !state.ghostty);
+}
+
+#[gpui::test]
+fn cmd_p_finds_a_patch_by_title_branch_or_issue_number(cx: &mut TestAppContext) {
+    let mut titled = row(1, "running", "alpha", 1);
+    titled.title = Some("Fix the flaky test".to_string());
+    let mut branched = row(2, "running", "alpha", 2);
+    branched.branch = "pb/serve-rpc".to_string();
+    let mut issued = row(3, "closed", "alpha", 3);
+    issued.branch = "pb/434-patch-tree".to_string();
+    let (shell, _tell, cx) = open(cx, None, vec![titled, branched, issued]);
+
+    for (typed, found) in [
+        ("flaky", "patch-1"),
+        ("serve-rpc", "patch-2"),
+        ("#434", "patch-3"),
+    ] {
+        cx.simulate_keystrokes("cmd-p");
+        assert!(bounds(cx, "patch-search").is_some());
+
+        cx.simulate_input(typed);
+        cx.simulate_keystrokes("enter");
+
+        assert_eq!(picked(&shell, cx).as_deref(), Some(found), "{typed}");
+        assert_eq!(bounds(cx, "patch-search"), None);
+    }
+}
+
+fn folder() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("layout.json");
+    (dir, path)
+}
+
+#[gpui::test]
+fn a_pinned_repo_stays_on_top_after_a_restart(cx: &mut TestAppContext) {
+    let (_dir, path) = folder();
+    let patches = vec![row(1, "running", "alpha", 1), row(2, "running", "zeta", 2)];
+    {
+        let (_shell, _tell, cx) = open(cx, Some(&path), patches.clone());
+        click(cx, "pin-repo-zeta");
+        assert_column(cx, &["repo-zeta", "repo-alpha"]);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, _| window.remove_window());
+    }
+
+    let (tell, heard) = mpsc::channel();
+    let _ = tell.send(Heard::Patches(patches));
+    let (_shell, cx) =
+        cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, Some(path.clone())));
+
+    assert_column(cx, &["repo-zeta", "repo-alpha"]);
+}
