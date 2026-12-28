@@ -294,12 +294,16 @@ impl Shell {
                         if let (Heard::Back, Some(page)) = (&item, &shell.review) {
                             page.update(cx, |page, cx| page.refetch(cx));
                         }
-                        let moved = shell.store.update(cx, |store, cx| {
-                            let before = store.pick;
+                        let (moved, placed) = shell.store.update(cx, |store, cx| {
+                            let (pick, tree) = (store.pick, store.tree.clone());
                             store.hear(item);
                             cx.notify();
-                            store.pick != before
+                            (store.pick != pick, store.tree != tree)
                         });
+                        // A patch's place is kept from the first time it is seen.
+                        if placed {
+                            shell.changed(cx);
+                        }
                         // The list moves the pick when the picked patch leaves it.
                         if moved {
                             shell.pick_moved(cx);

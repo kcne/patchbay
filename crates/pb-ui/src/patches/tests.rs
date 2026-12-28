@@ -377,3 +377,24 @@ fn a_long_workdir_keeps_its_own_name() {
     );
     assert_eq!(super::short_path("/home/dotfiles"), "/home/dotfiles");
 }
+
+#[gpui::test]
+fn the_order_of_the_rows_survives_a_restart(cx: &mut TestAppContext) {
+    let (_dir, path) = folder();
+    let patches = vec![row(1, "running", "alpha", 1), row(2, "running", "alpha", 2)];
+    {
+        let (_shell, _tell, cx) = open(cx, Some(&path), patches.clone());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        cx.update(|window, _| window.remove_window());
+    }
+    let mut moved = patches;
+    moved[0] = row(1, "finished", "alpha", 30);
+
+    let (tell, heard) = mpsc::channel();
+    let _ = tell.send(Heard::Patches(moved));
+    let (_shell, cx) =
+        cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, Some(path.clone())));
+
+    assert_column(cx, &["patch-row-patch-2", "patch-row-patch-1"]);
+}
