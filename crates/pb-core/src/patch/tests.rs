@@ -8566,7 +8566,6 @@ proptest! {
 }
 
 #[test]
-#[ignore = "qa: RunContinued into a new terminal leaves the old one's permission ask open"]
 fn qa_changes_on_a_run_whose_permission_is_open_leave_no_ask_behind() {
     // The daemon refuses this while a hook waits; after a crash none does,
     // and the answer can come before the dead terminal is noticed.
