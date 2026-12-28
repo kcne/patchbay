@@ -4,6 +4,8 @@ use std::collections::HashMap;
 
 use pb_proto::{AskId, AskView, DiffView, PatchId, PatchStatus, PatchSummary, PatchView, RunKey};
 
+use crate::tree::{Filter, TreeState, tree, visible};
+
 /// Why the daemon refused an answer.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Refusal {
@@ -79,23 +81,6 @@ pub enum Link {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[non_exhaustive]
-pub enum GroupKind {
-    NeedsYou,
-    Stuck,
-    Running,
-    Waiting,
-    Paused,
-    Finished,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Group {
-    pub kind: GroupKind,
-    pub patches: Vec<PatchSummary>,
-}
-
 /// Which way an arrow key moves the pick.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -115,6 +100,9 @@ pub struct Store {
     pub patches: Vec<PatchSummary>,
     pub link: Link,
     pub pick: Option<PatchId>,
+    /// What the person did to the patch tree.
+    pub(crate) tree: TreeState,
+    pub(crate) filter: Filter,
     /// The latest view of every patch the page asked for.
     views: HashMap<PatchId, PatchView>,
     /// The open asks of every patch, oldest first.
@@ -129,7 +117,8 @@ impl Store {
     pub fn hear(&mut self, heard: Heard) {
         match heard {
             Heard::Patches(patches) => {
-                let before = self.display_order();
+                let before = self.open_order();
+                self.tree.note(&patches);
                 self.patches = patches;
                 self.keep_pick(&before);
             }
@@ -193,34 +182,9 @@ impl Store {
         self.views.get(&self.pick?)
     }
 
-    /// Open patches grouped as the list shows them; empty groups are left out.
-    pub fn groups(&self) -> Vec<Group> {
-        const ORDER: [GroupKind; 6] = [
-            GroupKind::NeedsYou,
-            GroupKind::Stuck,
-            GroupKind::Running,
-            GroupKind::Waiting,
-            GroupKind::Paused,
-            GroupKind::Finished,
-        ];
-        ORDER
-            .into_iter()
-            .map(|kind| Group {
-                kind,
-                patches: self
-                    .patches
-                    .iter()
-                    .filter(|patch| group_of(patch) == Some(kind))
-                    .cloned()
-                    .collect(),
-            })
-            .filter(|group| !group.patches.is_empty())
-            .collect()
-    }
-
     /// Moves the pick one row in display order; it stops at the ends.
     pub fn move_pick(&mut self, step: Step) {
-        let order = self.display_order();
+        let order = visible(&tree(&self.patches, &self.asks, &self.tree, self.filter));
         if order.is_empty() {
             self.pick = None;
             return;
@@ -237,42 +201,27 @@ impl Store {
         self.pick = Some(order[to]);
     }
 
-    /// Patch ids in the order the list shows them.
-    fn display_order(&self) -> Vec<PatchId> {
-        self.groups()
+    /// The open patches in the tree's order, collapsed repos and all.
+    fn open_order(&self) -> Vec<PatchId> {
+        tree(&self.patches, &self.asks, &self.tree, Filter::All)
             .iter()
-            .flat_map(|group| group.patches.iter().map(|patch| patch.id))
+            .flat_map(|repo| repo.patches.iter().map(|node| node.patch.id))
             .collect()
     }
 
-    /// The pick follows its patch across groups; when the patch is gone it
-    /// moves to the row now at its place, or the last row.
+    /// When the picked patch closes or goes, the pick moves to the row now at
+    /// its place, or the last row. A closed patch picked from History stays.
     fn keep_pick(&mut self, before: &[PatchId]) {
         let Some(pick) = self.pick else { return };
-        let now = self.display_order();
-        if now.contains(&pick) {
+        let now = self.open_order();
+        let listed = self.patches.iter().find(|patch| patch.id == pick);
+        let closed = listed.is_some_and(|patch| patch.status == PatchStatus::Closed);
+        let place = before.iter().position(|id| *id == pick);
+        if now.contains(&pick) || (closed && place.is_none()) {
             return;
         }
-        let place = before.iter().position(|id| *id == pick).unwrap_or(0);
+        let place = place.unwrap_or(0);
         self.pick = now.get(place).or(now.last()).copied();
-    }
-}
-
-/// The group a patch is listed in; a closed patch is in none.
-pub(crate) fn group_of(patch: &PatchSummary) -> Option<GroupKind> {
-    if patch.status == PatchStatus::Closed {
-        None
-    } else if patch.stuck.is_some() {
-        Some(GroupKind::Stuck)
-    } else {
-        match patch.status {
-            PatchStatus::NeedsYou => Some(GroupKind::NeedsYou),
-            PatchStatus::Running => Some(GroupKind::Running),
-            PatchStatus::Waiting => Some(GroupKind::Waiting),
-            PatchStatus::Paused => Some(GroupKind::Paused),
-            PatchStatus::Finished => Some(GroupKind::Finished),
-            _ => None,
-        }
     }
 }
 
@@ -379,18 +328,6 @@ pub(crate) mod tests {
         assert!(store.take_refusals().is_empty());
     }
 
-    fn stuck(n: u8, status: &str) -> PatchSummary {
-        let mut patch = patch(n, status);
-        patch.stuck = Some(pb_proto::Stuck {
-            error: "carry loop ended".into(),
-        });
-        patch
-    }
-
-    fn names(group: &Group) -> Vec<&str> {
-        group.patches.iter().map(|p| p.name.as_str()).collect()
-    }
-
     fn stored(patches: Vec<PatchSummary>) -> Store {
         let mut store = Store::default();
         store.hear(Heard::Patches(patches));
@@ -416,55 +353,6 @@ pub(crate) mod tests {
 
         let ids: Vec<_> = store.patches.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(ids, ["patch-2", "patch-3"]);
-    }
-
-    #[test]
-    fn the_patch_list_groups_by_status_in_order() {
-        let store = stored(vec![
-            patch(1, "finished"),
-            patch(2, "paused"),
-            patch(3, "waiting"),
-            patch(4, "running"),
-            stuck(5, "running"),
-            patch(6, "needs-you"),
-            patch(7, "closed"),
-        ]);
-
-        let groups = store.groups();
-
-        let kinds: Vec<_> = groups.iter().map(|g| g.kind).collect();
-        assert_eq!(
-            kinds,
-            [
-                GroupKind::NeedsYou,
-                GroupKind::Stuck,
-                GroupKind::Running,
-                GroupKind::Waiting,
-                GroupKind::Paused,
-                GroupKind::Finished
-            ]
-        );
-        assert!(groups.iter().all(|g| !names(g).contains(&"patch-7")));
-    }
-
-    #[test]
-    fn empty_groups_are_absent() {
-        let store = stored(vec![patch(1, "running")]);
-
-        let kinds: Vec<_> = store.groups().iter().map(|g| g.kind).collect();
-
-        assert_eq!(kinds, [GroupKind::Running]);
-    }
-
-    #[test]
-    fn a_stuck_patch_shows_only_in_stuck() {
-        let store = stored(vec![stuck(1, "running"), patch(2, "running")]);
-
-        let groups = store.groups();
-
-        assert_eq!(names(&groups[0]), ["patch-1"]);
-        assert_eq!(groups[0].kind, GroupKind::Stuck);
-        assert_eq!(names(&groups[1]), ["patch-2"]);
     }
 
     #[test]
@@ -544,24 +432,6 @@ pub(crate) mod tests {
 
         store.hear(Heard::Patches(vec![]));
         assert_eq!(store.pick, None);
-    }
-
-    #[test]
-    fn the_grouped_list_snapshot() {
-        let store = stored(vec![
-            patch(1, "running"),
-            patch(2, "needs-you"),
-            stuck(3, "running"),
-            patch(4, "finished"),
-        ]);
-
-        let rows: Vec<_> = store
-            .groups()
-            .iter()
-            .map(|g| (format!("{:?}", g.kind), names(g).join(",")))
-            .collect();
-
-        insta::assert_debug_snapshot!(rows);
     }
 
     #[test]

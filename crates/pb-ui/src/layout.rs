@@ -12,6 +12,8 @@ use gpui_component::dock::{DockAreaState, PanelInfo, PanelState};
 use pb_proto::PatchId;
 use serde::{Deserialize, Serialize};
 
+use crate::tree::TreeState;
+
 /// The shape of `layout.json` this build writes and reads.
 const VERSION: u64 = 1;
 
@@ -148,6 +150,8 @@ pub(crate) fn free_id(widgets: &[Widget], kind: Kind) -> String {
 pub(crate) struct Layout {
     pub(crate) widgets: Vec<Widget>,
     pub(crate) dock: DockAreaState,
+    /// What the person pinned, ordered and collapsed in the patch tree.
+    pub(crate) tree: TreeState,
 }
 
 /// What reading `layout.json` gave.
@@ -187,7 +191,11 @@ pub(crate) fn default_layout() -> Layout {
         center: row,
         ..DockAreaState::default()
     };
-    Layout { widgets, dock }
+    Layout {
+        widgets,
+        dock,
+        tree: TreeState::default(),
+    }
 }
 
 /// The file's shape.
@@ -199,6 +207,9 @@ struct File {
     kinds: Vec<String>,
     widgets: Vec<serde_json::Value>,
     dock: DockAreaState,
+    /// Absent in a file written before the patch tree.
+    #[serde(default)]
+    tree: TreeState,
 }
 
 /// The layout saved at `path`, else the default. A file that can't be read is
@@ -284,7 +295,11 @@ fn parse(text: &[u8]) -> Result<Layout, String> {
     dock.left_dock = None;
     dock.right_dock = None;
     dock.bottom_dock = None;
-    Ok(Layout { widgets, dock })
+    Ok(Layout {
+        widgets,
+        dock,
+        tree: file.tree,
+    })
 }
 
 /// `state` without the leaves that are no instance of `widgets`, or a second
@@ -340,6 +355,7 @@ pub(crate) fn write(path: &Path, layout: &Layout) -> std::io::Result<()> {
         kinds: Kind::ALL.map(|kind| kind.name().to_string()).to_vec(),
         widgets,
         dock: layout.dock.clone(),
+        tree: layout.tree.clone(),
     };
     let text = serde_json::to_vec_pretty(&file)?;
     if let Some(folder) = path.parent() {
