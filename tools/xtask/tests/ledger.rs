@@ -15,6 +15,7 @@ use xtask::ledger::{self, Row, Sources, Usage};
 const PATCH: &str = "1db072c2-c2bf-49cf-90dd-b433b59ffdbb";
 const OTHER_PATCH: &str = "2db072c2-c2bf-49cf-90dd-b433b59ffdbb";
 const SESSION: &str = "4affbb8f-33e4-4da2-9924-205b351c7fca";
+const OTHER_SESSION: &str = "5affbb8f-33e4-4da2-9924-205b351c7fca";
 
 /// A main checkout with a meta-harness and one crate, and empty source folders.
 struct Fixture {
@@ -49,12 +50,16 @@ impl Fixture {
 
     /// Writes `patch`'s log: opened in `repo` from commit `base`, then `events`.
     fn log_in(&self, patch: &str, repo: &Path, base: &str, events: &[Value]) {
+        self.log_on("pb/477-ledger", patch, repo, base, events);
+    }
+
+    fn log_on(&self, branch: &str, patch: &str, repo: &Path, base: &str, events: &[Value]) {
         let mut all = vec![
             json!({"type": "PatchOpened", "v": 1, "patch": patch, "name": "477-ledger",
-                "brief": "477 ledger", "branch": "pb/477-ledger", "autonomy": "auto",
+                "brief": "477 ledger", "branch": branch, "autonomy": "auto",
                 "workdir": {"kind": "worktree", "repo": repo, "path": "/wt"},
                 "at": "2026-12-28T11:00:00Z"}),
-            json!({"type": "WorkdirReady", "v": 1, "path": "/wt", "branch": "pb/477-ledger",
+            json!({"type": "WorkdirReady", "v": 1, "path": "/wt", "branch": branch,
                 "base": base, "at": "2026-12-28T11:00:01Z"}),
         ];
         all.extend_from_slice(events);
@@ -78,10 +83,20 @@ impl Fixture {
     }
 
     fn transcript(&self) -> PathBuf {
+        self.transcript_of(SESSION)
+    }
+
+    fn transcript_of(&self, session: &str) -> PathBuf {
         self.sources()
             .transcripts
             .join("-wt")
-            .join(format!("{SESSION}.jsonl"))
+            .join(format!("{session}.jsonl"))
+    }
+
+    fn subagent(&self) -> PathBuf {
+        self.transcript()
+            .with_extension("")
+            .join("subagents/agent-1.jsonl")
     }
 
     fn update(&self) -> Vec<Row> {
@@ -121,7 +136,11 @@ fn spawned(key: &str, seq: u32, at: &str) -> Value {
 }
 
 fn bound(key: &str, at: &str) -> Value {
-    json!({"type": "SessionBound", "v": 1, "key": key, "session": SESSION,
+    bound_to(SESSION, key, at)
+}
+
+fn bound_to(session: &str, key: &str, at: &str) -> Value {
+    json!({"type": "SessionBound", "v": 1, "key": key, "session": session,
         "harness": "claude-code", "version": "2.1.0", "cwd": "/wt", "at": at})
 }
 
@@ -137,6 +156,14 @@ fn build_run() -> Vec<Value> {
         bound("p1/build#1", "2026-12-28T11:00:11Z"),
         done("p1/build#1", "success", "2026-12-28T11:05:10Z"),
     ]
+}
+
+/// The same run, moved to a second session on the way.
+fn two_session_run() -> Vec<Value> {
+    let mut events = build_run();
+    let second = bound_to(OTHER_SESSION, "p1/build#1", "2026-12-28T11:02:00Z");
+    events.insert(2, second);
+    events
 }
 
 /// One content block of API message `id`; Claude Code repeats the usage on each.
@@ -184,16 +211,30 @@ fn tokens_come_from_the_runs_session_transcript() {
     let at = "2026-12-28T11:01:00.000Z";
     let main = [message("m1", at), message("m1", at), message("m2", at)].concat();
     write(&fixture.transcript(), &main);
-    let subagent = fixture.transcript().with_extension("");
-    write(
-        &subagent.join("subagents/agent-1.jsonl"),
-        &message("m3", at),
-    );
+    write(&fixture.subagent(), &message("m3", at));
 
     let rows = fixture.update();
 
-    // A subagent's tokens are the run's; its turns are not.
-    assert_eq!(rows[0].usage, Some(usage(2, 3)));
+    assert_eq!(rows[0].usage, Some(usage(3, 3)));
+}
+
+/// `inspect` and `qa` have `context: fork`: Claude Code writes the whole run
+/// to a subagent's transcript.
+#[test]
+fn a_run_all_in_a_subagent_has_its_turns() {
+    let fixture = Fixture::new();
+    fixture.log(&build_run());
+    write(&fixture.transcript(), "{\"type\": \"user\"}\n");
+    let at = "2026-12-28T11:01:00Z";
+    let lines = [message("m1", at), message("m2", at)]
+        .concat()
+        .replace("{\"message\"", "{\"isSidechain\":true,\"message\"");
+    assert!(lines.contains("isSidechain"));
+    write(&fixture.subagent(), &lines);
+
+    let rows = fixture.update();
+
+    assert_eq!(rows[0].usage, Some(usage(2, 2)));
 }
 
 #[test]
@@ -210,6 +251,45 @@ fn a_shell_run_has_no_tokens() {
     let json = serde_json::to_value(&rows[0]).expect("json");
     assert!(json.get("input_tokens").is_none(), "{json}");
     assert!(json.get("turns").is_none(), "{json}");
+    assert!(json.get("sessions").is_none(), "{json}");
+}
+
+#[test]
+fn a_row_tells_a_lost_transcript_from_a_shell_run() {
+    let fixture = Fixture::new();
+    fixture.log(&build_run());
+
+    let rows = fixture.update();
+
+    assert_eq!(rows[0].usage, None);
+    assert_eq!(rows[0].sessions, [SESSION]);
+}
+
+#[test]
+fn a_run_with_no_outcome_is_only_finished() {
+    let fixture = Fixture::new();
+    let mut events = build_run();
+    events[2]["outcome"] = Value::Null;
+    fixture.log(&events);
+
+    let rows = fixture.update();
+
+    assert_eq!(rows[0].outcome, None);
+    assert_eq!(rows[0].finished.as_deref(), Some("2026-12-28T11:05:10Z"));
+}
+
+#[test]
+fn only_a_whole_number_in_the_branch_is_the_issue() {
+    let fixture = Fixture::new();
+    let issue = |branch: &str| {
+        fixture.log_on(branch, PATCH, &fixture.repo(), &fixture.base, &build_run());
+        fixture.update()[0].issue
+    };
+
+    assert_eq!(issue("pb/477-ledger"), Some(477));
+    assert_eq!(issue("pb/477"), Some(477));
+    assert_eq!(issue("pb/2fa-login"), None);
+    assert_eq!(issue("pb/login"), None);
 }
 
 #[test]
@@ -227,6 +307,52 @@ fn a_row_survives_its_deleted_transcript() {
 
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].usage, Some(usage(1, 1)));
+}
+
+#[test]
+fn a_run_keeps_its_tokens_when_one_of_its_transcripts_is_gone() {
+    let fixture = Fixture::new();
+    fixture.log(&two_session_run());
+    let other = fixture.transcript_of(OTHER_SESSION);
+    write(
+        &fixture.transcript(),
+        &message("m1", "2026-12-28T11:01:00Z"),
+    );
+    write(&other, &message("m2", "2026-12-28T11:03:00Z"));
+    fixture.update();
+    fs::remove_file(other).expect("remove");
+
+    let rows = fixture.update();
+
+    assert_eq!(rows[0].usage, Some(usage(2, 2)));
+}
+
+#[test]
+fn part_of_a_runs_tokens_is_not_taken_for_all_of_them() {
+    let fixture = Fixture::new();
+    fixture.log(&two_session_run());
+    write(
+        &fixture.transcript(),
+        &message("m1", "2026-12-28T11:01:00Z"),
+    );
+
+    let rows = fixture.update();
+
+    assert_eq!(rows[0].usage, None);
+    assert_eq!(rows[0].sessions, [SESSION, OTHER_SESSION]);
+}
+
+#[test]
+fn a_row_keeps_its_version_when_its_commit_is_gone() {
+    let fixture = Fixture::new();
+    fixture.log(&build_run());
+    let before = fixture.update();
+    fs::remove_dir_all(fixture.repo().join(".git")).expect("remove");
+
+    let rows = fixture.update();
+
+    assert!(before[0].version.is_some());
+    assert_eq!(rows, before);
 }
 
 #[test]
@@ -333,9 +459,9 @@ fn another_repos_patches_are_left_out() {
     assert_eq!(rows[0].patch, PATCH);
 }
 
-#[test]
-fn the_summary_is_one_line_per_issue() {
-    let row = |issue, run: &str, step: &str| Row {
+/// A five-minute run with one message.
+fn row(issue: Option<u32>, run: &str, step: &str) -> Row {
+    Row {
         patch: PATCH.into(),
         issue,
         run: run.into(),
@@ -343,9 +469,14 @@ fn the_summary_is_one_line_per_issue() {
         started: "2026-12-28T11:00:00Z".into(),
         finished: Some("2026-12-28T11:05:00Z".into()),
         outcome: None,
+        sessions: vec![SESSION.into()],
         usage: Some(usage(1, 1)),
         version: None,
-    };
+    }
+}
+
+#[test]
+fn the_summary_is_one_line_per_issue() {
     let rows = [
         row(Some(477), "p1/build#1", "build"),
         row(Some(477), "p1/build#2", "build"),
@@ -369,4 +500,29 @@ fn an_issue_with_no_token_data_does_not_read_as_zero() {
     let text = ledger::summary(&fixture.update());
 
     assert_eq!(text, "#477: 1 run, 0 extra rounds, 5 min, no token data\n");
+}
+
+#[test]
+fn a_token_total_says_how_many_runs_it_leaves_out() {
+    let unknown = |run: &str| Row {
+        usage: None,
+        ..row(Some(477), run, "build")
+    };
+    let shell = Row {
+        sessions: Vec::new(),
+        ..unknown("p1/prep#1")
+    };
+    let counted = row(Some(477), "p1/build#1", "build");
+    let mut rows = vec![shell, counted, unknown("p1/qa#1")];
+
+    assert_eq!(
+        ledger::summary(&rows),
+        "#477: 3 runs, 0 extra rounds, 15 min, 1111 tokens, 1 run unknown\n"
+    );
+
+    rows.push(unknown("p1/inspect#1"));
+    assert_eq!(
+        ledger::summary(&rows),
+        "#477: 4 runs, 0 extra rounds, 20 min, 1111 tokens, 2 runs unknown\n"
+    );
 }
