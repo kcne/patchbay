@@ -19,7 +19,7 @@ use pb_pty::{ExitReport, TerminalHost};
 
 use super::super::{ESC, HOOK_POLL, not_sent, signal_number, usage};
 use super::talk::Heard;
-use super::{Conductor, Event, Open, UnderWay, Used, note, told};
+use super::{Conductor, Event, Open, UnderWay, Used, note, tell_stuck, told};
 use crate::carry::{AgentDone, AgentSignal, NotSent, ResultLine, ShellEnd, Turn};
 
 /// What Claude Code takes between a paste and the Enter that sends it.
@@ -131,6 +131,8 @@ impl Conductor<'_> {
                 }
             }
             let event = open.next_event(HOOK_POLL);
+            // Nothing else looks until the turn is over.
+            tell_stuck(&self.tools, &mut self.reported, open.unreached());
             // What comes after the turn's end isn't the run's, though the
             // transcript told of that end only since the last look.
             if ended.is_some() && event.as_ref().is_some_and(Event::may_follow_the_end) {
@@ -195,7 +197,7 @@ impl Conductor<'_> {
                     break end;
                 }
                 None => match message {
-                    Message::Launched | Message::Waits if open.overdue() => {
+                    Message::Launched | Message::Waits if open.overdue() || open.unreached() => {
                         // An Enter could answer a login or trust screen.
                         break ShellEnd::NotStarted(
                             "the Conductor hasn't begun its first turn: look at its terminal, \
@@ -233,7 +235,10 @@ impl Conductor<'_> {
                                 .to_string(),
                         );
                     }
-                    Message::Typed { at, entered } if entered.elapsed() >= ENTER_AGAIN => {
+                    // Never one that could answer a login or trust screen.
+                    Message::Typed { at, entered }
+                        if entered.elapsed() >= ENTER_AGAIN && !open.unreached() =>
+                    {
                         // One that ended is heard of next.
                         let _ = host.write(&open.terminal, b"\r");
                         message = Message::Typed {

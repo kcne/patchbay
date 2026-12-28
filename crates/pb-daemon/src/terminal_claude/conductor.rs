@@ -43,6 +43,15 @@ mod notes;
 mod talk;
 mod turn;
 
+/// Tells `tools.stuck` when `unreached` isn't what it was last told, which
+/// `reported` keeps.
+fn tell_stuck(tools: &ConductorTools<'_>, reported: &mut bool, unreached: bool) {
+    if unreached != *reported {
+        *reported = unreached;
+        (tools.stuck)(unreached.then(|| UNREACHED.to_string()));
+    }
+}
+
 /// The patch's folder for its Conductor's files.
 fn conductor_folder(tools: &ConductorTools<'_>) -> PathBuf {
     tools
@@ -243,6 +252,12 @@ impl Open {
         self.talk.launching() && self.opened.elapsed() >= self.taken_within
     }
 
+    /// Whether it should have run a hook by now and ran none: a login or trust
+    /// screen may be waiting for the person, and an Enter would answer it.
+    fn unreached(&self) -> bool {
+        !self.reached && self.opened.elapsed() >= self.taken_within
+    }
+
     /// Its session's transcript: the file a hook named, else where Claude Code
     /// keeps it.
     fn transcript_path(&self) -> Option<PathBuf> {
@@ -326,12 +341,9 @@ impl<'a> Conductor<'a> {
     fn report(&mut self) {
         let unreached = self.open.as_ref().is_some_and(|open| {
             // A turn under way hears its own events.
-            !open.reached && open.under_way.is_none() && open.opened.elapsed() >= open.taken_within
+            open.under_way.is_none() && open.unreached()
         });
-        if unreached != self.reported {
-            self.reported = unreached;
-            (self.tools.stuck)(unreached.then(|| UNREACHED.to_string()));
-        }
+        tell_stuck(&self.tools, &mut self.reported, unreached);
     }
 
     /// Whether it is in a turn, a run's or not.
