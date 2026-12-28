@@ -8442,23 +8442,57 @@ fn permission_answer_other_than_allow_or_deny_is_rejected() {
 }
 
 #[test]
-fn turn_end_stop_block_and_review_close_an_open_permission_ask() {
-    let ends = [
-        left_done("impl", 1),
+fn a_run_that_is_done_closes_its_open_permission_ask() {
+    let mut log = permission_open();
+    log.push(left_done("impl", 1));
+    let wants = fold(&log).wants();
+
+    assert!(
+        !wants.contains(&PatchWant::Ask { ask: ask_id() }),
+        "{wants:?}"
+    );
+}
+
+#[test]
+fn a_permission_ask_stays_open_and_answerable_across_a_stop_block_and_a_review() {
+    // Neither ends the run: its harness still holds the ask's hook.
+    let stops = [
         blocked("impl", 1, "fill the handoff"),
         review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
     ];
 
-    for end in ends {
+    for stop in stops {
         let mut log = permission_open();
-        log.push(end);
-        let wants = fold(&log).wants();
+        log.push(stop);
+        let state = fold(&log);
 
         assert!(
-            !wants.contains(&PatchWant::Ask { ask: ask_id() }),
-            "{wants:?}"
+            state.wants().contains(&PatchWant::Ask { ask: ask_id() }),
+            "closed by a stop"
         );
+        given::<Patch>(log)
+            .when(permission_answer(Some("allow"), None))
+            .then([permission_answered("allow", None)]);
     }
+}
+
+#[test]
+fn a_reviewed_run_whose_process_is_gone_closes_its_open_permission_ask() {
+    // `claude -p` exited with a background subagent's request open: no hook
+    // is left to answer.
+    let mut log = start_live(REVIEWED, "impl");
+    log.push(permission_asked());
+    let review = AskId::from_uuid(Uuid::from_u128(77));
+    let mut exit = turn_ended("impl", 1, check("impl", 1, FILLED), false);
+    if let PatchCommand::TurnEnded { ask, .. } = &mut exit {
+        *ask = review;
+    }
+
+    act(&mut log, exit);
+
+    let mut asks = fold(&log).wants();
+    asks.retain(|want| matches!(want, PatchWant::Ask { .. }));
+    assert_eq!(asks, [PatchWant::Ask { ask: review }]);
 }
 
 #[test]
