@@ -14274,24 +14274,138 @@ fn a_prompt_the_conductor_scheduled_doesnt_lift_the_hold() {
     let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
     let ask = client.ask_of(&patch).id;
     let mut conductor = fixture.as_conductor(&patch);
-    let mut tells = |event: &str, payload: Value| {
-        let hook = RunHookParams::new(HarnessId::ClaudeCode, event, payload);
-        let line = conductor.call(Method::RunHook(hook));
-        assert!(matches!(line, Line::Response(_)), "{line:?}");
-    };
 
     let crons = serde_json::json!([{"id": "f3665bd8", "prompt": "rerun it"}]);
     tells(
+        &mut conductor,
         "stop",
         serde_json::json!({"last_assistant_message": "noted", "session_crons": crons}),
     );
     tells(
+        &mut conductor,
         "user-prompt-submit",
         serde_json::json!({"prompt": "rerun it"}),
     );
     assert!(held(&mut conductor, ask).is_some());
 
     type_into_conductor(&fixture, &mut client, &patch, "yes, rerun it");
+    eventually("the person's turn may act", || {
+        held(&mut conductor, ask).is_none().then_some(())
+    });
+}
+
+/// Sends a hook of the Conductor's, as its `claude` would.
+fn tells(conductor: &mut Client, event: &str, payload: Value) {
+    let hook = RunHookParams::new(HarnessId::ClaudeCode, event, payload);
+    let line = conductor.call(Method::RunHook(hook));
+    assert!(matches!(line, Line::Response(_)), "{line:?}");
+}
+
+/// A note handed over just as the person sends a message: 2.1.358 takes it into
+/// the turn under way and submits its prompt under that turn's `prompt_id`.
+#[test]
+fn a_note_taken_into_the_persons_turn_doesnt_hold_it() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("mute", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflow = conducted("milestones = [\"ask-opened\"]\n", "false");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let note = fixture.notes_with("ask opened");
+    let mut conductor = fixture.as_conductor(&patch);
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": "rerun it", "prompt_id": "be48bea1"}),
+    );
+    let first = note.lines().next().unwrap_or_default();
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({
+            "prompt": format!("<task-notification> {first}"), "prompt_id": "be48bea1",
+        }),
+    );
+
+    let refused = held(&mut conductor, ask);
+
+    assert!(refused.is_none(), "{refused:?}");
+}
+
+/// A turn that ends with no `Stop`, by Esc or an API error, never listed the
+/// cron job it made: only the transcript tells of it.
+#[test]
+fn a_prompt_scheduled_in_an_interrupted_turn_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let transcript = fixture.root.join("interrupted.jsonl");
+    let call = serde_json::json!({"type": "assistant", "timestamp": "2026-12-28T19:53:02Z",
+        "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "CronCreate",
+            "input": {"cron": "* * * * *", "prompt": "rerun it", "recurring": true}}]}});
+    or_panic(fs::write(&transcript, format!("{call}\n")), "a transcript");
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": "rerun it", "transcript_path": transcript}),
+    );
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// A bare `/loop` schedules a name like `<<autonomous-loop>>`, and what comes
+/// back is another text, under these headings in 2.1.358.
+#[test]
+fn a_loops_own_tick_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    for prompt in [
+        "# Autonomous loop check\n\nYou're being invoked on a timer",
+        "# Autonomous loop tick (dynamic pacing)\n\nKeep going",
+        "# /loop tick \u{2014} loop.md tasks\n\nWork the tasks",
+    ] {
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": prompt}),
+        );
+
+        assert!(held(&mut conductor, ask).is_some(), "{prompt}");
+    }
+}
+
+/// `--resume` brings its cron jobs back, so a turn may start with nobody
+/// there: what the person typed before the restart is over.
+#[test]
+fn a_reopened_conductor_cannot_act_until_the_person_types() {
+    let (fixture, daemon, mut client, patch) = woken_at_an_ask("");
+    type_into_conductor(&fixture, &mut client, &patch, "what failed?");
+    let typed = fixture.root.join("calls/typed");
+    eventually("the person's turn", || typed.exists().then_some(()));
+    settle();
+    drop(client);
+    or_panic(
+        fs::remove_file(fixture.root.join("calls").join(format!("token-{patch}"))),
+        "forget the token",
+    );
+    let _daemon = restarted(&fixture, daemon);
+    let mut client = fixture.connect();
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    assert!(held(&mut conductor, ask).is_some());
+
+    type_into_conductor(&fixture, &mut client, &patch, "rerun it");
+
     eventually("the person's turn may act", || {
         held(&mut conductor, ask).is_none().then_some(())
     });
