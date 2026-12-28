@@ -34,7 +34,7 @@ You did not write this code. Judge it only from the plan, the diff and the docs.
    - **Round-trips and contracts:** serde/TOML/JSON, and what the next crate in the chain will assume.
    - **Properties:** where an input space is large, a proptest beats a list of examples.
    Then the usual: each acceptance test and new `pub` item, error paths, ordering in actors.
-3. Sort what you find by **What blocks**. Write tests for the blocking ones that can be automated, in the style of the existing tests. Run `cargo nextest run -p <crate>`.
+3. Sort what you find by **What blocks**. Write tests for the blocking ones that can be automated, in the style of the existing tests. Run the ones you wrote with `cargo nextest run -p <crate> -E 'test(/^qa_/)'`; CI runs the whole suite.
 4. A test that fails is a finding. Keep it, and mark it `#[ignore = "qa: <one line>"]` so hooks and `just test-touched` stay green. `resolve` fixes the code and removes the attribute.
 5. The rest become manual scenarios: given / steps / expected.
 6. Write `.work/qa.md` (overwrite). When `$PATCHBAY_HANDOFF` is set, the run is a Patchbay patch: write the same text to that file too, before you report. Patchbay reads only that file, and a run without it stops on a `no handoff` ask. The report:

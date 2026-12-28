@@ -24,19 +24,20 @@ disable-model-invocation: true
    - **A finding that is wrong** stays unfixed, with why in **Notes**.
    - Size alone never defers a fix: a large one goes through the recheck rule (step 7).
 4. Never edit, skip or weaken a test to make it pass.
-5. `just lint` and `just test` must pass, and `grep -rn 'ignore = "qa:' crates tools` must find nothing.
+5. `just lint` and `just test-touched` must pass (CI runs the full suite on the PR), and `grep -rn 'ignore = "qa:' crates tools` must find nothing.
 6. Move the reports aside so the next round starts clean: `qa.md` → `qa-<n>.md`, `inspect.md` → `inspect-<n>.md` (next free `n`).
 7. **Recheck rule.** If you changed production code to fix a qa failure, or your production-code changes total more than about 30 lines, nobody has reviewed that code yet. Push nothing, write the handoff, and report `recheck` with a scope:
    - `inspect` (only inspect reruns) when the production change is up to about 30 lines and what it changes is covered by qa's own failing tests, now passing.
    - `full` (qa and inspect rerun) when it is larger, or changes behaviour no qa test covers.
-8. **At most three open PRs.** `gh pr list --state open`. If three or more are open, push the branch, write the handoff, and report `blocked`: the PRs to wait for.
+8. **At most five open PRs.** `gh pr list --state open`. If five or more are open, push the branch, write the handoff, and report `blocked`: the PRs to wait for.
 9. `git push -u origin HEAD`, then `gh pr create`:
    - Title `<crate>: <behaviour>`, as in the issue.
    - Body: `Closes #<n>`, and no other issue number after close, fix or resolve in any form (`Fix: #232`, `fixes #232`): GitHub closes those too. Name other issues as `see #232` or `#232's`.
    - A UI PR (it changes `pb-ui`, `pb-term` or `pb-theme` views) runs `just shots <entry>...` for each gallery entry it touches and names the PNG files under `target/shots/` in the body, dark and light; it never leaves screenshots to the owner.
    - Then **What** in one to three lines; **Acceptance tests** and how each passes; **How to verify**; **Findings**: the ledger, one line each (fixed, with its commit; or unfixed, with its reason and issue); **Notes**: wrong findings and why; then a collapsed `<details><summary>Plan and review</summary>` block with `plan.md`'s Design notes and the qa and inspect findings, so they outlive the worktree. End with `🤖 Generated with [Claude Code](https://claude.com/claude-code)`.
-10. Run by Patchbay (`PATCHBAY_RUN` is set) with a `.work/autoship.md`: post it on the PR, `gh pr comment <pr> -F .work/autoship.md`.
-11. Write the handoff and report the PR URL.
+10. `gh pr checks <pr> --watch` must be green: it is the only run of the full suite. A red check is a finding: fix it test first and go through steps 5 to 7 again before you push.
+11. Run by Patchbay (`PATCHBAY_RUN` is set) with a `.work/autoship.md`: post it on the PR, `gh pr comment <pr> -F .work/autoship.md`.
+12. Write the handoff and report the PR URL.
 
 ## Handoff
 
