@@ -153,6 +153,9 @@ const TRANSCRIPT_POLL: Duration = Duration::from_millis(250);
 /// The key a person presses to interrupt Claude Code's turn.
 const ESC: u8 = 0x1b;
 
+/// Ends a terminal's title.
+const BEL: u8 = 0x07;
+
 /// The most an idle Claude Code draws in 10 s, a third of
 /// [`conductor::TAKEN_WITHIN`]. Behind a `SessionStart` hook 2.1.358 draws about
 /// 3000 bytes in that time, 530 with `prefersReducedMotion`; at its prompt 63.
@@ -160,8 +163,11 @@ const IDLE_DRAWS: usize = 250;
 
 /// Watches a resumed session that has shown no turn. A person's slow
 /// `SessionStart` hooks and `/compact` hold its first line back for as long as
-/// they take, but Claude Code draws all the while: so it is idle only once its
-/// time is over and its terminal is still too.
+/// they take, but Claude Code shows that it works all the while: so it is idle
+/// only once its time is over and its terminal looks idle too. Its last title
+/// says so; where that tells nothing (a dialog sets none, and a person can turn
+/// titles off), what it drew in the last window decides. Not the other way
+/// round: a status line with a clock draws as much as reduced motion at work.
 struct Untaken {
     /// How long the terminal is watched at a time.
     window: Duration,
@@ -170,6 +176,7 @@ struct Untaken {
     left: u32,
     /// Bytes drawn in this window.
     drawn: usize,
+    title: Title,
 }
 
 impl Untaken {
@@ -183,25 +190,107 @@ impl Untaken {
             ends: now + window,
             left: Self::WINDOWS,
             drawn: 0,
+            title: Title::default(),
         }
     }
 
     /// Takes what its terminal shows.
     fn shown(&mut self, bytes: &[u8]) {
         self.drawn += bytes.len();
+        self.title.read(bytes);
     }
 
-    /// Whether, at `now`, its time is over and it drew no more than an idle one
-    /// in the window that ended.
+    /// Whether, at `now`, its time is over and it looks idle: by its title, else
+    /// by having drawn no more than an idle one in the window that ended.
     fn idle(&mut self, now: Instant) -> bool {
         if now < self.ends {
             return false;
         }
-        let still = self.drawn <= IDLE_DRAWS;
+        let still = match self.title.says {
+            Some(Activity::Idle) => true,
+            Some(Activity::Working) => false,
+            None => self.drawn <= IDLE_DRAWS,
+        };
         self.drawn = 0;
         self.ends = now + self.window;
         self.left = self.left.saturating_sub(1);
         self.left == 0 && still
+    }
+}
+
+/// What Claude Code says of itself in its terminal's title.
+#[derive(Clone, Copy)]
+enum Activity {
+    Idle,
+    Working,
+}
+
+impl Activity {
+    /// By the title's first character, as 2.1.358 writes it; none for any other.
+    fn of(title: &str) -> Option<Self> {
+        match title.chars().next()? {
+            '✳' => Some(Self::Idle),
+            '◐' | '◑' => Some(Self::Working),
+            _ => None,
+        }
+    }
+}
+
+/// Reads the titles a terminal is given: `ESC ] 0 ; <title>` or `ESC ] 2 ; …`,
+/// up to a BEL or the next ESC. A write can end anywhere in one.
+#[derive(Default)]
+struct Title {
+    at: Escape,
+    /// What the last whole title says. Kept, since with `prefersReducedMotion`
+    /// it is written once.
+    says: Option<Activity>,
+}
+
+/// Where in an escape sequence the last write ended.
+#[derive(Default)]
+enum Escape {
+    #[default]
+    Outside,
+    /// After an ESC.
+    Begun,
+    /// After `ESC ]`, with the start of what followed.
+    Command(Vec<u8>),
+}
+
+impl Title {
+    /// As much of a command as is kept: `0;`, and the title's first character.
+    const KEPT: usize = 8;
+
+    fn read(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.at = match (std::mem::take(&mut self.at), byte) {
+                (Escape::Begun, b']') => Escape::Command(Vec::new()),
+                (Escape::Command(command), BEL | ESC) => {
+                    self.set(&command);
+                    if byte == ESC {
+                        Escape::Begun
+                    } else {
+                        Escape::Outside
+                    }
+                }
+                (Escape::Command(mut command), _) => {
+                    if command.len() < Self::KEPT {
+                        command.push(byte);
+                    }
+                    Escape::Command(command)
+                }
+                (_, ESC) => Escape::Begun,
+                _ => Escape::Outside,
+            };
+        }
+    }
+
+    /// Takes a whole command; any but a title says nothing of one.
+    fn set(&mut self, command: &[u8]) {
+        if let [b'0' | b'2', b';', title @ ..] = command {
+            // Lossy: the cut can split a later character.
+            self.says = Activity::of(&String::from_utf8_lossy(title));
+        }
     }
 }
 
