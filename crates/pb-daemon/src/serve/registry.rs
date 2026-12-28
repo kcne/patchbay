@@ -408,7 +408,7 @@ struct Registry {
     /// The workdir each patch's log recorded, from its actor's reports and
     /// the startup fold: a planned one that was never made has nothing to lose.
     workdirs: HashMap<PatchId, PathBuf>,
-    /// The commit each patch's branch started from, where its workdir has one.
+    /// The commit each patch's branch was at when it opened, where its workdir has one.
     bases: HashMap<PatchId, CommitSha>,
     /// Closed patches whose logs don't load, with the error: not listed, and
     /// not reopened.

@@ -718,7 +718,7 @@ expression: protocol_schema()
           ]
         },
         "base": {
-          "description": "The patch's final diff: everything it changes against the commit its\nbranch started from, uncommitted and untracked files included. Not\nwith `run`.",
+          "description": "The patch's final diff: everything it changes against the commit its\nbranch was at when the patch opened, uncommitted and untracked files\nincluded. On a branch taken over with `reuse_branch`, the commits\nalready there are left out. Not with `run`.",
           "type": "boolean"
         }
       },

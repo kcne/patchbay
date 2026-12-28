@@ -392,7 +392,7 @@ A git worktree: the `worktree` workdir provider, and each lane's workdir in a re
 Code: `Git` (the port that creates them), `GitCli`, `FakeGit`. _Avoid:_ worktree for any workdir.
 
 **Base**
-The commit a worktree's branch started from: the repo's HEAD when the worktree was created.
+The commit a worktree's branch was at when the worktree was created: the repo's HEAD for a new branch, the branch's own tip for one taken over (`reuse_branch`).
 Code: `Worktree::base`, a `CommitSha`. _Avoid:_ parent, origin.
 
 **Branch**
@@ -454,7 +454,7 @@ A machine running `patchbayd`: the Mac itself, or a cloud or office machine reac
 Code: `patchbay proxy`. _Avoid:_ server, remote, box, node, machine (for a host).
 
 **Final diff**
-Everything a patch changes against the commit its branch started from, uncommitted and untracked files included.
+Everything a patch changes against its base, uncommitted and untracked files included. On a branch it took over, the commits already there are not its own and are left out.
 Code: `patch.diff {base: true}`. _Avoid:_ total diff, patch diff, PR diff.
 
 **Pull request**

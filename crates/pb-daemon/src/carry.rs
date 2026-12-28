@@ -711,7 +711,7 @@ impl CarriedPatch {
         self.workdir.clone()
     }
 
-    /// The commit the patch's branch started from, when the workdir has one.
+    /// The commit the patch's branch was at when it opened, when the workdir has one.
     pub(crate) fn base(&self) -> Option<CommitSha> {
         self.base.clone()
     }

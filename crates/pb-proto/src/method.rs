@@ -350,8 +350,9 @@ pub struct PatchDiff {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunKey>,
     /// The patch's final diff: everything it changes against the commit its
-    /// branch started from, uncommitted and untracked files included. Not
-    /// with `run`.
+    /// branch was at when the patch opened, uncommitted and untracked files
+    /// included. On a branch taken over with `reuse_branch`, the commits
+    /// already there are left out. Not with `run`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub base: bool,
 }

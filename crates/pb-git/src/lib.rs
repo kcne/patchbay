@@ -177,6 +177,6 @@ pub struct Worktree {
     pub path: PathBuf,
     /// The branch it was created on.
     pub branch: Branch,
-    /// The commit the branch started from: the repo's HEAD at the time.
+    /// The commit the branch was at then: the repo's HEAD for a new one, else its tip.
     pub base: CommitSha,
 }
