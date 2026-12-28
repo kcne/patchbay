@@ -295,6 +295,11 @@ pub fn stage_args(stage: Stage, setting: impl Fn(&str) -> Option<String>) -> Vec
     .to_vec()
 }
 
+/// The variable that marks `stage`'s process as working on its own.
+pub fn stage_env(stage: Stage) -> (&'static str, &'static str) {
+    ("SHIP_STAGE", stage.name())
+}
+
 /// A stage's model when `SHIP_<STAGE>_MODEL` is unset, except build's.
 pub const DEFAULT_MODEL: &str = "opus";
 /// Build's model when `SHIP_BUILD_MODEL` is unset: it follows a plan the owner

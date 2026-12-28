@@ -313,6 +313,40 @@ fn a_connection_closed_mid_wait_prints_nothing() {
     assert_eq!(hooks, 1, "no resend");
 }
 
+#[test]
+fn hook_wake_exits_2_with_the_note_on_stderr() {
+    let note = "[patchbay] phase 1 finished";
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({"reply": note})));
+
+    let out = hook("wake", "{}", Some(&daemon.socket), Some(TOKEN));
+
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+    assert_eq!(text(&out.stderr).trim_end(), note);
+    assert!(out.stdout.is_empty(), "{}", text(&out.stdout));
+    let requests = or_panic(daemon.seen.join().map_err(|_| "panicked"), "the daemon");
+    assert_eq!(requests[1]["params"]["event"], "wake", "{requests:?}");
+}
+
+#[test]
+fn hook_wake_that_is_let_go_says_nothing() {
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({})));
+
+    let out = hook("wake", "{}", Some(&daemon.socket), Some(TOKEN));
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+}
+
+/// Exit 2 wakes the Conductor: a daemon that goes away is no reason to.
+#[test]
+fn hook_wake_whose_daemon_goes_away_never_wakes() {
+    let daemon = daemon(OnHello::Accept, OnHook::Hang);
+
+    let out = hook("wake", "{}", Some(&daemon.socket), Some(TOKEN));
+
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
+}
+
 /// Runs `patchbay statusline --then-user` in a project whose own statusline
 /// prints `mine`, with `stdin`; the run's env as given.
 fn statusline(stdin: &str, socket: Option<&PathBuf>, token: Option<&str>) -> Output {

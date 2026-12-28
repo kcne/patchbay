@@ -42,13 +42,13 @@ Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/t
 | `just e2e` | Real Claude Code against `mock-anthropic` |
 | `cargo check -p <crate>` | Fast feedback on one crate |
 
-Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`; stopping runs `just test-since-green` and blocks on failures.
+Hooks in `.claude/settings.json`: a workflow step or `ship` stage cannot merge a PR or push to `main`; every `.rs` edit runs `cargo check -p <crate>`; stopping runs `just test-since-green` and blocks on failures.
 
 CI is where the full suite runs. A daemon test makes a program with `script()` or `program::write`, never with its own execute bit: macOS scans each new one, one at a time.
 
 ## How to work an issue
 
-One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most five open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
+One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most ten open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
 
 `/ship <n>` takes an issue to a PR. It plans with you, then `just ship-stages <n>` (`cargo xtask ship`) runs each later stage as a fresh headless `claude -p` in the issue's worktree:
 

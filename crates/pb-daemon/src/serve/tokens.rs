@@ -2,8 +2,6 @@
 //! the registry's task: a restarted daemon ends the terminals of the one
 //! before it, so a token never needs to outlive its daemon.
 
-use std::time::Instant;
-
 use std::collections::HashMap;
 use std::sync::mpsc::Sender;
 
@@ -71,11 +69,7 @@ impl Tokens {
             let _ = reply.send(Err(unknown_run()));
             return;
         };
-        let call = HookCall {
-            params,
-            at: Instant::now(),
-            reply,
-        };
+        let call = HookCall { params, reply };
         let undelivered = match calls {
             Some(calls) => calls.send(call).err().map(|sent| sent.0),
             None => Some(call),
