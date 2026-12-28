@@ -149,7 +149,7 @@ pub struct Shell {
     /// Each page's tabs for each patch it has shown.
     tabs: HashMap<(PageKey, PatchId), PageTabs>,
     /// The shell tabs asked for and not opened yet, and for which page.
-    asked_shell: HashMap<PatchId, PageKey>,
+    pub(crate) asked_shell: HashMap<PatchId, PageKey>,
     /// Why the daemon opened no shell tab, and for which patch.
     shell_refused: Option<(PatchId, String)>,
     /// The terminal the next frame gives the keys.

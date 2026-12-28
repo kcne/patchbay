@@ -66,6 +66,8 @@ pub(crate) struct MenuState {
     pub(crate) rerun: bool,
     pub(crate) go_to_step: bool,
     pub(crate) close: bool,
+    /// The open patch still has a workdir for Ghostty.
+    pub(crate) ghostty: bool,
     /// A shell tab can be opened on the open patch.
     pub(crate) new_shell: bool,
     /// The selected tab is one that closes.
@@ -95,6 +97,7 @@ pub(crate) fn menu_state(store: &Store) -> MenuState {
     let paused = status == PatchStatus::Paused;
     MenuState {
         open: true,
+        ghostty: true,
         proceed: !paused && !closed && (status == PatchStatus::Finished || next.is_some()),
         pause: !paused && !closed,
         resume: paused || patch.stuck.is_some(),

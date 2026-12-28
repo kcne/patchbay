@@ -588,6 +588,11 @@ impl crate::shell::Shell {
     pub(crate) fn tab_list(&self, cx: &App) -> (Vec<Tab>, Option<usize>) {
         self.page_tabs(&None, cx)
     }
+
+    /// The shells asked for and not yet there.
+    pub(crate) fn shells_owed(&self) -> usize {
+        self.asked_shell.len()
+    }
 }
 
 #[cfg(test)]

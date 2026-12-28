@@ -583,3 +583,129 @@ fn a_missing_ghostty_is_said(cx: &mut TestAppContext) {
     assert_eq!(notice.as_deref(), Some("Ghostty isn't installed."));
     assert_eq!(labels(&rig, cx), ["Conductor", "impl#1"]);
 }
+
+/// A shell tab beside the Conductor and the runs.
+fn with_shell() -> PatchView {
+    view(
+        "running",
+        &[run("p1/impl#1", "live", 1, 10)],
+        &[conductor(10), shell_tab(20, 11)],
+    )
+}
+
+#[gpui::test]
+fn a_hidden_patch_page_takes_no_tab_keys(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, with_shell());
+    click(&rig, "shell", cx);
+
+    cx.dispatch_action(crate::menus::TogglePatchPage);
+    settle(cx);
+    keys(&rig, "cmd-w", cx);
+    keys(&rig, "cmd-t", cx);
+
+    assert_eq!(sent(&rig), []);
+}
+
+#[gpui::test]
+fn a_previewed_run_that_goes_live_moves_to_its_run_tab(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, ended());
+    rig.shell.update_in(cx, |shell, _, cx| {
+        shell.pick_run("p1/impl#1".parse().expect("a run key"), cx);
+    });
+    settle(cx);
+
+    now(&rig, busy(), cx);
+
+    assert_eq!(labels(&rig, cx), ["Conductor", "impl#1"]);
+    assert_eq!(
+        tabs(&rig, cx)[1].kind,
+        TabKind::Run {
+            ended: false,
+            asking: false
+        }
+    );
+    assert_eq!(selected(&rig, cx).as_deref(), Some("impl#1"));
+    assert!(!read_only(&rig, cx));
+}
+
+#[gpui::test]
+fn the_last_of_two_new_shells_is_selected(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, busy());
+
+    keys(&rig, "cmd-t", cx);
+    keys(&rig, "cmd-t", cx);
+    for terminal in [term(20), term(21)] {
+        tell(
+            &rig,
+            Heard::ShellOpened {
+                patch: id(),
+                terminal,
+            },
+            cx,
+        );
+    }
+
+    let at = cx.read_entity(&rig.shell, |shell, cx| {
+        let (tabs, at) = shell.tab_list(cx);
+        at.map(|at| tabs[at].terminal)
+    });
+    assert_eq!(at, Some(term(21)));
+}
+
+#[gpui::test]
+fn a_lost_daemon_forgets_the_shell_it_owed(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, busy());
+    keys(&rig, "cmd-t", cx);
+
+    tell(&rig, Heard::Lost("gone".to_string()), cx);
+
+    let owed = cx.read_entity(&rig.shell, |shell, _| shell.shells_asked());
+    assert_eq!(owed, 0);
+}
+
+#[gpui::test]
+fn a_closed_patch_opens_no_ghostty(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, view("closed", &[], &[conductor(10)]));
+
+    cx.dispatch_action(crate::menus::OpenInGhostty);
+    settle(cx);
+
+    assert_eq!(*rig.ghostty.lock().expect("the list"), Vec::<String>::new());
+    let offered = cx.read_entity(&rig.shell, |shell, cx| {
+        crate::menus::menu_state(shell.store.read(cx)).ghostty
+    });
+    assert!(!offered);
+}
+
+#[gpui::test]
+fn a_long_shell_title_is_cut_off(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, with_shell());
+    let title = format!("\x1b]0;{}\x07", "person@host:/a/long/path ".repeat(12));
+    let bytes_b64 = base64::engine::general_purpose::STANDARD.encode(title);
+    let frame =
+        serde_json::from_value(json!({"seq": 1, "t": 1, "bytes_b64": bytes_b64})).expect("a frame");
+
+    tell(
+        &rig,
+        Heard::Terminal {
+            terminal: term(20),
+            frame,
+        },
+        cx,
+    );
+
+    let tab = cx.debug_bounds("tab-2").expect("the shell tab");
+    assert!(
+        tab.size.width <= px(pb_theme::SIZE_STEP_W + 2.0 * pb_theme::SPACE_3 + 1.0),
+        "{:?}",
+        tab.size.width
+    );
+}
+
+#[gpui::test]
+fn the_only_tab_offers_no_close(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, view("running", &[run("p1/impl#1", "done", 1, 10)], &[]));
+
+    assert_eq!(labels(&rig, cx), ["impl#1"]);
+    assert!(cx.debug_bounds("tab-close").is_none());
+}
