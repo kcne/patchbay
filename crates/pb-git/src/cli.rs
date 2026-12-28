@@ -745,10 +745,23 @@ pub fn remote_url(repo: &Path) -> Option<String> {
 }
 
 /// Whether `branch` is on `origin`, as `repo` last saw it: a push or a fetch
-/// leaves a remote-tracking ref.
+/// leaves a remote-tracking ref. A single-branch or shallow clone has one for
+/// its own branch only; there `push -u` still records what the branch tracks.
 pub fn on_origin(repo: &Path, branch: &str) -> bool {
     let tracking = format!("refs/remotes/origin/{branch}");
     git(repo, &["show-ref", "--verify", "--quiet", &tracking]).is_ok_and(|run| run.success)
+        || config_is(repo, &format!("branch.{branch}.remote"), "origin")
+            // Its own name: a branch made from `origin/main` tracks `main`.
+            && config_is(
+                repo,
+                &format!("branch.{branch}.merge"),
+                &format!("refs/heads/{branch}"),
+            )
+}
+
+/// Whether `repo`'s config has `value` for `key`.
+fn config_is(repo: &Path, key: &str, value: &str) -> bool {
+    git(repo, &["config", "--get", key]).is_ok_and(|run| run.success && run.stdout == value)
 }
 
 /// `url` without the user or token of an `http(s)` one, which a client has no
