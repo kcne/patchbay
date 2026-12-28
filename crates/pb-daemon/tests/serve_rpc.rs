@@ -185,6 +185,7 @@ impl Fixture {
             )],
         );
         let ran = r#"writes '"type":"system","subtype":"stop_hook_summary","hookCount":1,"hookErrors":[],"hookAdditionalContext":[],"preventedContinuation":false'"#;
+        let arms = self.write_wakes();
         // `claude` writes a session's transcript once it got a message, and
         // only then can `--resume` find it.
         let begins = "[ \"$sid\" ] || return 0; mkdir -p \"$HOME/.claude/projects/fake\"; : >> \"$HOME/.claude/projects/fake/$sid.jsonl\"";
@@ -192,8 +193,44 @@ impl Fixture {
             "begins() {{ {begins}; }}\nsubmits() {{ begins; {submits}; }}\n\
              {}\nstopping() {{ begins; {stopping}; }}\n\
              hooks_ran() {{ [ \"$sid\" ] || return 0; {ran}; }}\n\
-             stops() {{ stopping \"$1\"; hooks_ran; }}",
+             stops() {{ stopping \"$1\"; hooks_ran; }}\n\
+             {arms}",
             writes_lines()
+        )
+    }
+
+    /// Writes [`WAKES`] and its request lines, and returns the shell function
+    /// `arms`, which starts a wake hook beside the script.
+    fn write_wakes(&self) -> String {
+        let wakes = self.root.join("wakes.pl");
+        or_panic(fs::write(&wakes, WAKES), "the wake hook");
+        let initialize = Method::Initialize(InitializeParams {
+            client: "patchbay-hook".to_string(),
+            protocol_version: PROTOCOL_VERSION,
+            token: Some("@TOKEN@".to_string()),
+        });
+        let hook = Method::RunHook(RunHookParams::new(
+            HarnessId::ClaudeCode,
+            "@EVENT@",
+            serde_json::json!("@PAYLOAD@"),
+        ));
+        let lines: String = [initialize, hook]
+            .into_iter()
+            .zip(1..)
+            .map(|(method, id)| {
+                let id = RequestId::Number(id);
+                let request = Line::Request(Request { id, method });
+                or_panic(pb_proto::to_line(&request), "request line") + "\n"
+            })
+            .collect();
+        let requests = self.root.join("wake-requests");
+        or_panic(fs::write(&requests, lines), "the wake requests");
+        let calls = self.root.join("calls");
+        format!(
+            "arms() {{ perl {} {} {calls} \"$HOME/.claude/projects/fake/$sid.jsonl\" \"$sid\" </dev/null >>{calls}/wake.log 2>&1 & }}",
+            wakes.display(),
+            requests.display(),
+            calls = calls.display(),
         )
     }
 
@@ -283,7 +320,8 @@ impl Fixture {
             .env("PATCHBAY_CLAUDE", &self.claude)
             .env("SHELL", "/bin/sh")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
-            .env("PATCHBAY_KILL_AFTER_MS", "300");
+            .env("PATCHBAY_KILL_AFTER_MS", "300")
+            .env("PATCHBAY_WAKE_AGE_MS", "300");
         command
     }
 
@@ -13267,63 +13305,72 @@ fn until(file: &Path) -> String {
     format!("while [ ! -f {} ]; do sleep 0.05; done", file.display())
 }
 
-/// An input box on the terminal: keys and bracketed pastes go into it, each
-/// paste is saved as `note-<n>` in the folder of its first argument, and Enter
-/// sends what is in it, printing the prompt to submit: one that starts
-/// `[patchbay] ` when it holds a note. A `/` command submits nothing, as one that opens a picker. The
-/// second argument names what is lost the first time, the `paste` or the
-/// `enter`, noted in `lost`.
-const PASTES: &str = r#"$| = 1; my $buf = ""; my $box = ""; my $k = 0; my $lose = $ARGV[1] // "";
-sub lost { open my $f, ">", "$ARGV[0]/lost" or die; close $f; $lose = ""; }
-while (sysread(STDIN, my $chunk, 4096)) {
-  $buf .= $chunk;
-  while (length $buf) {
-    if ($buf =~ s/^\e\[200~(.*?)\e\[201~//s) {
-      my $text = $1;
-      if ($lose eq "paste") { lost(); next; }
-      $box .= $text; $k++;
-      open my $f, ">", "$ARGV[0]/note.tmp" or die; print $f $text; close $f;
-      rename "$ARGV[0]/note.tmp", "$ARGV[0]/note-$k" or die;
-    } elsif ($buf =~ /^\e\[200~/) {
-      last;
-    } elsif ($buf =~ s/^\e\[[?<>=]?[0-9;]*\$?[a-zA-Z]// or $buf =~ s/^\e\].*?(?:\a|\e\\)//s or $buf =~ s/^\e(?!\[)//) {
-    } elsif ($buf =~ s/^\r//) {
-      if ($lose eq "enter") { lost(); next; }
-      print index($box, "[patchbay] ") >= 0 ? "[patchbay] note\n" : "person\n" if $box ne "" && $box !~ m{^/};
-      $box = "";
-    } else {
-      $buf =~ s/^(.)//s; $box .= $1;
-    }
-  }
+/// A fake Conductor's wake hook: it waits at patchbayd, and handed a note,
+/// saves it as `calls/note-<n>` and takes it as a turn, as Claude Code does,
+/// then waits again, as that turn's `Stop` hook would. Let go instead, it
+/// leaves `calls/let-go-<pid>`. With `calls/mute` it takes no turn on the note,
+/// with `calls/untold` no `UserPromptSubmit` tells of its turn, and the turn
+/// goes on while `calls/hold-woken` is there.
+const WAKES: &str = r#"use strict; use warnings;
+use IO::Socket::UNIX; use JSON::PP; use POSIX qw(strftime); use Time::HiRes qw(time sleep);
+my ($requests, $calls, $transcript, $sid) = @ARGV;
+my $json = JSON::PP->new->utf8->allow_nonref;
+open my $in, "<", $requests or die; my ($hello, $hook) = <$in>; close $in;
+$hello =~ s/\@TOKEN\@/$ENV{PATCHBAY_TOKEN}/;
+my $socket = IO::Socket::UNIX->new(Peer => $ENV{PATCHBAY_SOCKET}) or exit;
+sub ask { print $socket $_[0]; my $answer = <$socket>; exit unless defined $answer; return $json->decode($answer); }
+sub hook {
+  my ($event, $payload) = @_;
+  my $line = $hook;
+  my $text = $json->encode({session_id => $sid, transcript_path => $transcript, %$payload});
+  $line =~ s/\@EVENT\@/$event/;
+  $line =~ s/"\@PAYLOAD\@"/$text/;
+  return ask($line);
+}
+ask($hello);
+while (1) {
+  my $note = hook("wake", {})->{result}{reply};
+  if (!defined $note) { open my $f, ">", "$calls/let-go-$$" or die; exit; }
+  my $n = 1; $n++ while -e "$calls/note-$n";
+  open my $f, ">:encoding(UTF-8)", "$calls/note.tmp" or die; print $f $note; close $f;
+  rename "$calls/note.tmp", "$calls/note-$n" or die;
+  exit if -e "$calls/mute";
+  hook("user-prompt-submit", {prompt => "<task-notification>\n<summary>Patchbay milestone</summary>\n</task-notification>\n<system-reminder>\nPatchbay milestone note: $note\n</system-reminder>"}) unless -e "$calls/untold";
+  sleep 0.05 while -e "$calls/hold-woken";
+  hook("stop", {last_assistant_message => "noted"});
+  # A line's time is cut to the millisecond, so one written at once would read as
+  # older than the turn that the `Stop` told of.
+  sleep 0.01;
+  my $t = time; open my $h, ">>", $transcript or die;
+  printf $h "{\"timestamp\":\"%s.%03dZ\",\"type\":\"system\",\"subtype\":\"stop_hook_summary\",\"hookCount\":1,\"hookErrors\":[],\"preventedContinuation\":false}\n", strftime("%Y-%m-%dT%H:%M:%S", gmtime $t), ($t - int $t) * 1000;
+  close $h;
+  { open my $a, ">", "$calls/answered" or die; }
 }"#;
 
 impl Fixture {
-    /// A Conductor that takes what is pasted into it as turns, each saved for
-    /// [`Fixture::notes`]. Its launch's turn lasts as long as `held` runs.
+    /// A Conductor whose wake hook is armed as Claude Code arms it: at its
+    /// start, and at each prompt and `Stop`. It takes each line typed into it
+    /// as a turn, kept in `calls/typed`. Its launch's turn lasts as long as
+    /// `held` runs.
     fn note_taking(&self, held: &str) {
-        self.note_losing(held, "");
-    }
-
-    /// A [`Fixture::note_taking`] Conductor whose input box loses `lost` once,
-    /// as [`PASTES`] names it.
-    fn note_losing(&self, held: &str, lost: &str) {
-        let pastes = self.root.join("pastes.pl");
-        or_panic(fs::write(&pastes, PASTES), "the paste reader");
+        let typed = self.root.join("calls").join("typed");
         self.conductor(&format!(
-            "stty raw -echo\n\
-             message=; seen=\n\
+            "message=; seen=\n\
              for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
-             if [ \"$message\" ]; then submits launch; {held}; stops ok; else begins; fi\n\
-             perl {pastes} {calls} {lost} | while read -r what; do\n\
-             submits \"$what\"; stops ok; : > {calls}/answered\n\
+             arms\n\
+             if [ \"$message\" ]; then submits launch; arms; {held}; stops ok; arms; else begins; fi\n\
+             while IFS= read -r line; do\n\
+             line=$(printf '%s' \"$line\" | tr -d '\\033' | sed 's/\\[20[01]~//g')\n\
+             [ \"$line\" ] || continue\n\
+             printf '%s\\n' \"$line\" >> {typed}\n\
+             submits \"$line\"; arms; stops 'did it'; arms\n\
              done",
-            pastes = pastes.display(),
-            calls = self.root.join("calls").display(),
+            typed = typed.display(),
         ));
         self.fake("exit 127");
     }
 
-    /// The messages typed into a [`Fixture::note_taking`] Conductor, in order.
+    /// The notes a fake Conductor's wake hook was handed, in order.
     fn notes(&self) -> Vec<String> {
         (1..)
             .map_while(|n| {
@@ -13339,6 +13386,23 @@ impl Fixture {
             || Some(self.notes().join("\n")).filter(|notes| notes.contains(wanted)),
         )
     }
+
+    /// Creates or removes `calls/<name>`, which [`WAKES`] looks for.
+    fn flag(&self, name: &str, set: bool) {
+        let file = self.root.join("calls").join(name);
+        match set {
+            true => or_panic(fs::write(file, ""), "set a flag"),
+            false => or_panic(fs::remove_file(file), "clear a flag"),
+        }
+    }
+
+    /// How many wake hooks patchbayd let go.
+    fn let_go(&self) -> usize {
+        or_panic(fs::read_dir(self.root.join("calls")), "calls")
+            .filter_map(Result::ok)
+            .filter(|file| file.file_name().to_string_lossy().starts_with("let-go-"))
+            .count()
+    }
 }
 
 /// A fixture, its daemon and a client, with a note-taking Conductor.
@@ -13350,7 +13414,7 @@ fn with_notes() -> (Fixture, Daemon, Client) {
     (fixture, daemon, client)
 }
 
-/// Long enough for a note that should not be there to have been typed.
+/// Long enough for a note that should not be there to have been handed over.
 fn settle() {
     thread::sleep(Duration::from_millis(1500));
 }
@@ -13560,158 +13624,217 @@ fn notes_wait_while_the_conductor_is_mid_turn_then_arrive_together() {
     assert!(notes[0].contains("(Check) finished"), "{notes:?}");
 }
 
-/// A patch on a [`Fixture::note_losing`] Conductor, whose one step lasts until
-/// `release` is written, and the Conductor's terminal.
-struct Held {
-    fixture: Fixture,
-    _daemon: Daemon,
-    client: Client,
-    patch: String,
-    terminal: TerminalId,
-    release: PathBuf,
-}
-
-impl Held {
-    fn start(lost: &str, env: &[(&str, &Path)]) -> Self {
-        let fixture = Fixture::new();
-        fixture.note_losing("true", lost);
-        let daemon = fixture.serve_with(env);
-        let mut client = fixture.connect();
-        let release = fixture.root.join("release");
-        let patch = or_panic(
-            client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
-            "patch.start",
-        );
-        let terminal = eventually("the Conductor's terminal", || {
-            conductor_terminals(&fixture, &patch).pop()
-        });
-        Self {
-            terminal: self::terminal(&terminal),
-            fixture,
-            _daemon: daemon,
-            client,
-            patch,
-            release,
-        }
-    }
-
-    /// Waits for the turn of the first note, so what is typed after isn't
-    /// part of it.
-    fn first_note_answered(&self) {
-        let answered = self.fixture.root.join("calls").join("answered");
-        eventually("the first note's turn", || answered.exists().then_some(()));
-    }
-
-    fn types(&mut self, bytes: &str) {
-        or_panic(self.client.input(self.terminal, bytes), "terminal.input");
-    }
-
-    fn finish_the_step(&self) {
-        or_panic(fs::write(&self.release, ""), "release");
-        eventually("the run is done", || {
-            (runs_done(&self.fixture, &self.patch) == 1).then_some(())
-        });
-    }
-}
-
-/// A picker is opened with a command that submits no prompt, so its Enter takes
-/// nothing: a note waits for the person's next prompt, however long (D53).
+/// #474: nothing is typed for a note, so a draft the person has in the input
+/// box stays as it was, and the note arrives all the same.
 #[test]
-fn notes_wait_for_the_prompt_after_what_the_person_typed() {
-    let mut held = Held::start("", &[]);
-    held.first_note_answered();
-
-    held.types("/model\r");
-    held.finish_the_step();
-
-    // Past the 5 s of quiet that used to be enough.
-    thread::sleep(Duration::from_secs(6));
-    let notes = held.fixture.notes().join("\n");
-    assert!(!notes.contains("finished"), "{notes}");
-    held.types("\x1b");
-    held.types("go on\r");
-    held.fixture.notes_with("finished: success");
-}
-
-#[test]
-fn a_terminals_own_replies_hold_no_notes() {
-    let mut held = Held::start("", &[]);
-    held.first_note_answered();
-
-    for reply in [
-        "\x1b[I",
-        "\x1b[O",
-        "\x1b[12;40R",
-        "\x1b[?62;22c",
-        "\x1b[?1u",
-        "\x1b[?2026;2$y",
-        "\x1b]11;rgb:0000/0000/0000\x1b\\",
-        "",
-    ] {
-        held.types(reply);
-    }
-    held.finish_the_step();
-
-    held.fixture.notes_with("finished: success");
-}
-
-/// The note's paste is lost, as while `claude` starts, and the person types
-/// before another Enter: it isn't given up, and goes after their next turn.
-#[test]
-fn a_held_note_goes_after_the_persons_next_turn() {
-    let within = Path::new("1500");
-    let mut held = Held::start("paste", &[("PATCHBAY_TAKEN_WITHIN_MS", within)]);
-    let lost = held.fixture.root.join("calls").join("lost");
-    eventually("the paste is lost", || lost.exists().then_some(()));
-
-    held.types("go");
-    // Past the time a note gets to be taken.
-    thread::sleep(Duration::from_millis(2500));
-    assert!(
-        held.fixture.notes().is_empty(),
-        "{:?}",
-        held.fixture.notes()
+fn a_note_reaches_a_conductor_with_a_draft_and_is_typed_into_nothing() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let release = fixture.root.join("release");
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
+        "patch.start",
     );
-    held.types("\r");
+    let tab = eventually("the Conductor's terminal", || {
+        conductor_terminals(&fixture, &patch).pop()
+    });
+    let tab = terminal(&tab);
+    fixture.notes_with("(Check) started");
 
-    held.fixture.notes_with("(Check) started");
-    held.finish_the_step();
+    or_panic(client.input(tab, "half a dra"), "terminal.input");
+    or_panic(fs::write(&release, ""), "release");
+    fixture.notes_with("finished: success");
+    or_panic(client.input(tab, "ft\r"), "terminal.input");
+
+    eventually("their line", || (!fixture.typed().is_empty()).then_some(()));
+    assert_eq!(fixture.typed(), ["half a draft"]);
 }
 
-/// The note's Enter is lost and the note sits in the box: the person's Enter
-/// sends it with their text, so it isn't typed again.
+/// Claude Code arms a new hook beside one that still waits: only the newest
+/// waits on, so a note is told once.
 #[test]
-fn a_note_sent_with_the_persons_prompt_is_not_typed_again() {
-    let within = Path::new("1500");
-    let mut held = Held::start("enter", &[("PATCHBAY_TAKEN_WITHIN_MS", within)]);
-    let lost = held.fixture.root.join("calls").join("lost");
-    eventually("the Enter is lost", || lost.exists().then_some(()));
-
-    held.types("go");
-    thread::sleep(Duration::from_millis(2500));
-    held.types("\r");
-
-    settle();
-    let notes = held.fixture.notes();
-    assert_eq!(notes.len(), 1, "{notes:?}");
-    held.finish_the_step();
-}
-
-#[test]
-fn only_the_listed_milestones_are_sent() {
-    let (fixture, _daemon, mut client) = with_notes();
-    let table = "milestones = [\"step-finished\"]\n";
+fn only_the_newest_wake_hook_waits() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    fixture.note_taking(&until(&release));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
 
     or_panic(
-        client.start(fixture.start_params(&conducted(table, "true"), "fix it")),
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
         "patch.start",
     );
 
-    fixture.notes_with("finished: success");
+    // Armed at its start, then at the launch's prompt.
+    eventually("the older one is let go", || {
+        (fixture.let_go() == 1).then_some(())
+    });
     settle();
-    let notes = fixture.notes().join("\n");
-    assert!(!notes.contains("(Check) started"), "{notes}");
-    assert!(!notes.contains("[patchbay] phase"), "{notes}");
+    assert_eq!(fixture.let_go(), 1);
+    or_panic(fs::write(&release, ""), "release");
+    let notes = fixture.notes_with("phase 1 finished");
+    assert_eq!(notes.matches("phase 1 finished").count(), 1, "{notes}");
+}
+
+/// Claude Code ends a hook at its timeout, in silence: what comes after waits
+/// for the next one.
+#[test]
+fn a_note_waits_for_the_next_wake_hook_once_one_went_away() {
+    let fixture = Fixture::new();
+    let gone = fixture.root.join("gone");
+    let arm = fixture.root.join("arm");
+    fixture.conductor(&format!(
+        "message=; seen=\n\
+         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
+         submits launch\n\
+         arms; sleep 0.5; kill $!; wait $!; stops ok; : > {gone}\n\
+         {}; arms\n\
+         exec cat > /dev/null",
+        until(&arm),
+        gone = gone.display(),
+    ));
+    fixture.fake("exit 127");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let release = fixture.root.join("release");
+
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
+        "patch.start",
+    );
+    eventually("the hook is gone", || gone.exists().then_some(()));
+    or_panic(fs::write(&release, ""), "release");
+    eventually("the run is done", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
+    settle();
+    or_panic(fs::write(&arm, ""), "arm");
+
+    let notes = fixture.notes_with("phase 1 finished");
+    assert!(notes.contains("(Check) finished"), "{notes}");
+}
+
+/// A hook that exits 2 right after it started counts towards Claude Code's
+/// limit on wakes, so a note waits until the hook has waited a while.
+#[test]
+fn a_wake_hook_is_handed_no_note_before_it_has_waited() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_WAKE_AGE_MS", Path::new("3000"))]);
+    let mut client = fixture.connect();
+    let started = Instant::now();
+
+    or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+
+    fixture.notes_with("phase 1 finished");
+    assert!(
+        started.elapsed() >= Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+}
+
+/// #474: a woken turn is nobody's run, and a run's message isn't typed into
+/// it, whether or not a `UserPromptSubmit` told of the turn.
+fn nothing_is_typed_into_a_woken_turn(untold: bool) {
+    let (fixture, _daemon, mut client) = with_notes();
+    fixture.flag("hold-woken", true);
+    if untold {
+        fixture.flag("untold", true);
+    }
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("(Check) started");
+    eventually("the workflow is done", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
+
+    or_panic(client.follow_up(&patch, None, "again"), "patch.follow_up");
+    settle();
+    assert_eq!(fixture.typed(), Vec::<String>::new());
+    assert_eq!(runs_done(&fixture, &patch), 1);
+    fixture.flag("hold-woken", false);
+
+    eventually("the session run is done", || {
+        (runs_done(&fixture, &patch) == 2).then_some(())
+    });
+    assert_eq!(fixture.typed(), ["again"]);
+}
+
+#[test]
+fn nothing_is_typed_while_a_note_wakes_the_conductor() {
+    nothing_is_typed_into_a_woken_turn(false);
+}
+
+#[test]
+fn a_woken_turn_no_prompt_told_of_is_no_runs_turn() {
+    nothing_is_typed_into_a_woken_turn(true);
+}
+
+/// Kills the daemon, forgets the notes handed over so far, and serves again.
+fn restarted(fixture: &Fixture, daemon: Daemon) -> Daemon {
+    drop(daemon);
+    forget_notes(fixture);
+    let daemon = fixture.serve();
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
+    daemon
+}
+
+#[test]
+fn a_note_the_conductor_took_is_not_told_again_after_a_restart() {
+    let (fixture, daemon, mut client) = with_notes();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    let kept = fixture
+        .home
+        .join("patches")
+        .join(&patch)
+        .join("conductor/notes.json");
+    eventually("every note is taken", || {
+        let kept: Value = serde_json::from_str(&fs::read_to_string(&kept).ok()?).ok()?;
+        (kept == serde_json::json!({"pending": [], "released": []})).then_some(())
+    });
+    drop(client);
+
+    let _daemon = restarted(&fixture, daemon);
+
+    settle();
+    assert_eq!(fixture.notes(), Vec::<String>::new());
+}
+
+#[test]
+fn notes_the_daemon_never_saw_taken_are_told_after_a_restart() {
+    let (fixture, daemon, mut client) = with_notes();
+    // Handed over, and no hook ever tells of them.
+    fixture.flag("mute", true);
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("(Check) started");
+    eventually("the run is done", || {
+        (runs_done(&fixture, &patch) == 1).then_some(())
+    });
+    drop(client);
+    fixture.flag("mute", false);
+
+    let _daemon = restarted(&fixture, daemon);
+
+    let notes = fixture.notes_with("phase 1 finished");
+    assert_eq!(notes.matches("(Check) started").count(), 1, "{notes}");
+    assert_eq!(notes.matches("(Check) finished").count(), 1, "{notes}");
 }
 
 #[test]
@@ -13853,52 +13976,6 @@ fn a_reopened_finished_phase_is_not_told_ended_after_finished() {
     let notes = fixture.notes_with("ask opened");
     assert!(!notes.contains("phase 1"), "{notes}");
 }
-
-/// A note whose Enter sent nothing is left alone once the person types: another
-/// Enter would send their unfinished message with it.
-#[test]
-fn a_note_is_not_entered_again_once_the_person_typed() {
-    let fixture = Fixture::new();
-    let raw = fixture.root.join("raw");
-    fixture.conductor(&format!(
-        "stty raw -echo\n\
-         message=; seen=\n\
-         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
-         if [ \"$message\" ]; then submits launch; stops ok; else begins; fi\n\
-         cat > {raw}",
-        raw = raw.display(),
-    ));
-    fixture.fake("exit 127");
-    let _daemon = fixture.serve();
-    let mut client = fixture.connect();
-    let release = fixture.root.join("release");
-    let patch = or_panic(
-        client.start(fixture.start_params(&conducted("", &until(&release)), "fix it")),
-        "patch.start",
-    );
-    let read = || fs::read_to_string(&raw).unwrap_or_default();
-    eventually("the note is entered", || {
-        read().contains("\x1b[201~\r").then_some(())
-    });
-    let terminal = fixture
-        .log(&patch)
-        .iter()
-        .find(|event| event["type"] == "TerminalOpened" && event["kind"] == "conductor")
-        .and_then(|event| serde_json::from_value::<TerminalId>(event["terminal"].clone()).ok())
-        .expect("the Conductor's terminal");
-
-    or_panic(client.input(terminal, "half a mess"), "terminal.input");
-    eventually("the typing arrives", || {
-        read().contains("half a mess").then_some(())
-    });
-    thread::sleep(Duration::from_secs(5));
-
-    let raw = read();
-    let after = raw.split("half a mess").nth(1).unwrap_or_default();
-    assert!(!after.contains('\r'), "{raw:?}");
-    or_panic(fs::write(&release, ""), "release");
-}
-
 /// A resume sends no message that calls the skill, so a skill gone since the
 /// start doesn't keep the Conductor closed.
 #[test]
@@ -13946,82 +14023,24 @@ fn a_resumed_conductor_opens_without_a_skill_that_is_gone() {
     assert_eq!(flag_value(&argv, "--plugin-dir"), None, "{argv:?}");
 }
 
-/// Reads pastes as [`PASTES`] does, but the first is taken only on its third
-/// Enter; `taken` then says how many pastes had arrived by then.
-const DEAF_PASTES: &str = r#"$| = 1; my $buf = ""; my $k = 0; my $enters = 0; my $taken = 0;
-while (sysread(STDIN, my $chunk, 4096)) {
-  $buf .= $chunk;
-  while ($buf =~ s/^(?:\e\[200~(.*?)\e\[201~|(\r))//s) {
-    if (defined $1) {
-      $k++;
-      open my $f, ">", "$ARGV[0]/note.tmp" or die; print $f $1; close $f;
-      rename "$ARGV[0]/note.tmp", "$ARGV[0]/note-$k" or die;
-      next;
-    }
-    $enters++;
-    next if !$taken && $enters < 3;
-    if (!$taken) {
-      open my $f, ">", "$ARGV[0]/taken.tmp" or die; print $f $k; close $f;
-      rename "$ARGV[0]/taken.tmp", "$ARGV[0]/taken" or die;
-    }
-    $taken = 1;
-    print "$k\n";
-  }
-}"#;
-
-#[test]
-fn a_run_waiting_on_a_typed_note_enters_it_again() {
-    let fixture = Fixture::new();
-    let pastes = fixture.root.join("deaf.pl");
-    or_panic(fs::write(&pastes, DEAF_PASTES), "the paste reader");
-    fixture.conductor(&format!(
-        "stty raw -echo\n\
-         message=; seen=\n\
-         for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
-         if [ \"$message\" ]; then submits launch; stops ok; else begins; fi\n\
-         perl {pastes} {calls} | while read -r k; do submits note; stops ok; done",
-        pastes = pastes.display(),
-        calls = fixture.root.join("calls").display(),
-    ));
-    fixture.fake("exit 127");
-    let _daemon = fixture.serve();
-    let mut client = fixture.connect();
-    let patch = or_panic(
-        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
-        "patch.start",
-    );
-    fixture.notes_with("(Check) started");
-
-    or_panic(client.follow_up(&patch, None, "again"), "patch.follow_up");
-
-    let taken = fixture.root.join("calls").join("taken");
-    let pasted = eventually("the note is taken", || fs::read_to_string(&taken).ok());
-    assert_eq!(pasted, "1", "{:?}", fixture.notes());
-    fixture.notes_with("again");
-}
-
+/// One that exits before it takes its notes leaves them to the next.
 #[test]
 fn notes_a_conductor_exited_on_reach_the_next_one() {
     let fixture = Fixture::new();
-    let pastes = fixture.root.join("pastes.pl");
-    or_panic(fs::write(&pastes, PASTES), "the paste reader");
+    let calls = fixture.root.join("calls");
     let first = fixture.root.join("first");
-    let dropped = fixture.root.join("dropped");
     fixture.conductor(&format!(
-        "stty raw -echo\n\
-         message=; seen=\n\
+        "message=; seen=\n\
          for a in \"$@\"; do [ \"$seen\" ] && message=$a; [ \"$a\" = -- ] && seen=1; done\n\
          if [ \"$message\" ]; then submits launch; stops ok; else begins; fi\n\
          if [ ! -f {first} ]; then\n\
-           : > {first}\n\
-           perl -e '$/ = \"\\e[201~\\r\"; my $note = <STDIN>; print $note' > {dropped}\n\
-           exit 0\n\
+           : > {first}; : > {calls}/mute; arms\n\
+           while [ ! -f {calls}/note-1 ]; do sleep 0.05; done\n\
+           rm {calls}/mute {calls}/note-1; exit 0\n\
          fi\n\
-         perl {pastes} {calls} | while read -r what; do submits \"$what\"; stops ok; done",
+         arms; exec cat > /dev/null",
         first = first.display(),
-        dropped = dropped.display(),
-        pastes = pastes.display(),
-        calls = fixture.root.join("calls").display(),
+        calls = calls.display(),
     ));
     fixture.fake("exit 127");
     let _daemon = fixture.serve();
@@ -14032,8 +14051,11 @@ fn notes_a_conductor_exited_on_reach_the_next_one() {
         "patch.start",
     );
 
+    // The first one's copy goes with it.
+    eventually("the next Conductor", || {
+        (fixture.conductor_launches() == 2).then_some(())
+    });
     fixture.notes_with("(Check) started");
-    assert_eq!(fixture.conductor_launches(), 2);
 }
 
 /// The other side of telling a finished phase once: a run continued after it
