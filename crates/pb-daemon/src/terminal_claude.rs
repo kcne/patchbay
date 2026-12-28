@@ -35,7 +35,7 @@ use crate::carry::{
 use crate::headless::ForegroundClaude;
 use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
-use crate::stop::Ending;
+use crate::stop::{Ending, delay};
 
 mod conductor;
 #[cfg(test)]
@@ -74,7 +74,7 @@ impl<'a> TerminalClaude<'a> {
             ending: ending.clone(),
             hooks,
             home: None,
-            taken_within: conductor::TAKEN_WITHIN,
+            taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", conductor::TAKEN_WITHIN),
         }
     }
 
