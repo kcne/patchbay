@@ -14184,3 +14184,201 @@ fn a_workflows_conductor_prompt_lets_it_act_on_a_note() {
 
     assert!(matches!(line, Line::Response(_)), "{line:?}");
 }
+
+// What #499 leaves open to attack.
+
+/// The refusal a note earns the Conductor when it reruns the step at `ask`;
+/// none if the rerun went through.
+fn held(conductor: &mut Client, ask: AskId) -> Option<RpcError> {
+    match conductor.call(rerun(ask)) {
+        Line::Error(refused) if refused.error.message.contains("milestone note") => {
+            Some(refused.error)
+        }
+        Line::Response(_) => None,
+        other => panic!("neither held nor rerun: {other:?}"),
+    }
+}
+
+/// A turn the person started, during which another background task of the
+/// Conductor's ends: its notification quotes a note, but none was handed over.
+#[test]
+#[ignore = "qa: another task's notification quoting [patchbay] holds the person's turn"]
+fn qa_another_tasks_notification_that_quotes_a_note_doesnt_hold_the_persons_turn() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    type_into_conductor(&fixture, &mut client, &patch, "read the log, then rerun it");
+    type_into_conductor(
+        &fixture,
+        &mut client,
+        &patch,
+        "<task-notification> grep [patchbay] src completed",
+    );
+    let typed = fixture.root.join("calls/typed");
+    eventually("both turns began", || {
+        (fs::read_to_string(&typed).ok()?.lines().count() == 2).then_some(())
+    });
+    settle();
+
+    let refused = held(&mut conductor, ask);
+
+    assert!(refused.is_none(), "{refused:?}");
+}
+
+#[test]
+fn qa_another_background_tasks_end_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    type_into_conductor(
+        &fixture,
+        &mut client,
+        &patch,
+        "<task-notification> tests passed",
+    );
+    let typed = fixture.root.join("calls/typed");
+    eventually("the turn began", || typed.exists().then_some(()));
+    settle();
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+#[test]
+fn qa_a_woken_turn_no_prompt_told_of_cannot_act() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("untold", true);
+    fixture.flag("hold-woken", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "false"), "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    fixture.notes_with("started");
+    let mut conductor = fixture.as_conductor(&patch);
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// What the person typed counts for its turn, not for the note after it.
+#[test]
+fn qa_the_next_note_holds_a_conductor_the_person_had_freed() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    type_into_conductor(&fixture, &mut client, &patch, "rerun it");
+    eventually("the person's turn may act", || {
+        held(&mut conductor, ask).is_none().then_some(())
+    });
+    let next = eventually("the rerun failed too", || {
+        Some(client.ask_of(&patch).id).filter(|id| *id != ask)
+    });
+
+    let refused = eventually("its note is told, which holds it", || {
+        let notes = fixture.notes();
+        (notes.join("\n").matches("ask").count() > 1).then_some(())?;
+        settle();
+        Some(held(&mut conductor, next))
+    });
+
+    assert!(refused.is_some());
+}
+
+/// A held Conductor still reads its asks and titles its patch.
+#[test]
+fn qa_a_held_conductor_reads_and_titles_its_patch() {
+    let (fixture, _daemon, _client, patch) = woken_at_an_ask("");
+    let mut conductor = fixture.as_conductor(&patch);
+
+    conductor.ask_of(&patch);
+    let titled = or_panic(conductor.rename(&patch, "Held but named"), "patch.rename");
+
+    assert_eq!(titled.title.as_deref(), Some("Held but named"));
+}
+
+/// The person writes in the app, and Patchbay types it: that is the person too.
+#[test]
+fn qa_a_message_the_person_sent_from_a_client_lifts_the_hold() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    let mut conductor = fixture.as_conductor(&patch);
+    let refused = conductor.follow_up(&patch, None, "go");
+    assert!(refused.is_err(), "{refused:?}");
+
+    or_panic(client.follow_up(&patch, None, "now the docs"), "follow_up");
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+
+    let acted = conductor.continue_with(&patch, "and the tests");
+    assert!(acted.is_ok(), "{acted:?}");
+}
+
+/// A `[conductor]` prompt that says nothing asks for nothing.
+#[test]
+#[ignore = "qa: a blank [conductor] prompt lifts the hold"]
+fn qa_a_blank_conductor_prompt_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("prompt = \"  \"\n");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// The exemption is the workflow's, so it outlives the daemon.
+#[test]
+fn qa_a_conductor_with_a_prompt_may_act_on_a_note_after_a_restart() {
+    let (fixture, daemon, client, patch) = woken_at_an_ask("prompt = \"Rerun it once.\"\n");
+    drop(client);
+    or_panic(
+        fs::remove_file(fixture.root.join("calls").join(format!("token-{patch}"))),
+        "forget the token",
+    );
+    let _daemon = restarted(&fixture, daemon);
+    let mut client = fixture.connect();
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    let refused = held(&mut conductor, ask);
+
+    assert!(refused.is_none(), "{refused:?}");
+}
+
+/// Claude Code tells of a message at once, though the turn a note began still
+/// runs: the person has typed.
+#[test]
+fn qa_what_the_person_types_during_a_woken_turn_lifts_the_hold() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("hold-woken", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "false"), "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    fixture.notes_with("started");
+    settle();
+    let mut conductor = fixture.as_conductor(&patch);
+    assert!(held(&mut conductor, ask).is_some());
+
+    type_into_conductor(&fixture, &mut client, &patch, "rerun it");
+
+    eventually("it may act", || {
+        held(&mut conductor, ask).is_none().then_some(())
+    });
+}
