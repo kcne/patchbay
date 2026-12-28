@@ -459,7 +459,7 @@ pub(crate) mod tests {
 
         let store = stored(vec![with_pr.clone()]);
 
-        assert_eq!(store.groups()[0].patches, [&with_pr]);
+        assert_eq!(store.groups()[0].patches, [with_pr]);
     }
 
     #[test]
