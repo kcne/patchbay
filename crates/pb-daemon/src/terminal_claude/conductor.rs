@@ -60,6 +60,12 @@ const QUICK_END: Duration = Duration::from_secs(10);
 /// session is slow to start.
 const TAKEN_WITHIN: Duration = Duration::from_secs(30);
 
+/// Why a patch is stuck while its Conductor, open all the same, has run no
+/// hook in [`TAKEN_WITHIN`]: `claude` runs none before its login and trust
+/// screens.
+const UNREACHED: &str = "the Conductor hasn't reached its session: look at its terminal, \
+                         which may ask to log in or to trust the folder";
+
 /// What a run's environment says, which the Conductor's never does.
 const RUN_VARIABLES: [&str; 4] = [
     "PATCHBAY_TOKEN",
@@ -85,6 +91,8 @@ pub(crate) struct ConductorTools<'a> {
     pub(crate) escapes: Escapes,
     /// Wakes the actor when something arrives while it waits.
     pub(crate) wake: Arc<dyn Fn() + Send + Sync>,
+    /// Told why the patch is stuck on the open one, and None once it isn't.
+    pub(crate) stuck: Box<dyn Fn(Option<String>)>,
 }
 
 /// The Conductor of one patch, open or not.
@@ -101,6 +109,8 @@ pub(crate) struct Conductor<'a> {
     costs: HashMap<String, f64>,
     /// Milestone notes not yet taken.
     notes: notes::Notes,
+    /// `tools.stuck` was last told a reason.
+    reported: bool,
 }
 
 /// An open Conductor.
@@ -126,6 +136,8 @@ struct Open {
     briefed: bool,
     /// A turn was heard of in its session.
     heard: bool,
+    /// One of its hooks ran, so it is past whatever `claude` asks first.
+    reached: bool,
     /// What arrived and is still to be heard.
     kept: Option<Event>,
     /// How its program ended, once it has: `None` inside when the terminal
@@ -202,7 +214,9 @@ impl Open {
             return Some(event);
         }
         loop {
-            match self.events.recv_timeout(wait).ok()? {
+            let event = self.events.recv_timeout(wait).ok()?;
+            self.reached |= matches!(event, Event::Hook(_));
+            match event {
                 // It only waits: it tells nothing of a turn.
                 Event::Hook(call) if call.params.event == "wake" => self.waits(call),
                 event => return Some(event),
@@ -303,6 +317,20 @@ impl<'a> Conductor<'a> {
             heard: HashSet::new(),
             costs: HashMap::new(),
             notes,
+            reported: false,
+        }
+    }
+
+    /// Tells `tools.stuck` when the open one is, or no longer is, one that
+    /// hasn't reached its session in time.
+    fn report(&mut self) {
+        let unreached = self.open.as_ref().is_some_and(|open| {
+            // A turn under way hears its own events.
+            !open.reached && open.under_way.is_none() && open.opened.elapsed() >= open.taken_within
+        });
+        if unreached != self.reported {
+            self.reported = unreached;
+            (self.tools.stuck)(unreached.then(|| UNREACHED.to_string()));
         }
     }
 
@@ -335,6 +363,7 @@ impl<'a> Conductor<'a> {
         let changed = self.serve(ledger)?;
         let opened = self.open_if_wanted(ledger)?;
         self.deliver(ledger);
+        self.report();
         Ok(opened || changed)
     }
 
@@ -351,6 +380,7 @@ impl<'a> Conductor<'a> {
             true
         });
         self.deliver(ledger);
+        self.report();
         changed
     }
 
@@ -417,6 +447,7 @@ impl<'a> Conductor<'a> {
             // One that already ended is the goal.
             let _ = self.tools.host.kill(&open.terminal);
         }
+        self.report();
     }
 
     /// The open one's program ended: recorded closed. Two quick ends in a row
@@ -633,6 +664,7 @@ impl<'a> Conductor<'a> {
             escapes: self.tools.escapes.clone(),
             briefed: resume || !message.is_empty(),
             heard: false,
+            reached: false,
             kept: None,
             exit: None,
             session_ended: false,
@@ -651,6 +683,7 @@ impl<'a> Conductor<'a> {
         match spawned {
             Ok(output) => {
                 self.follow(output, (recording, drawn), sender);
+                self.wake_when_overdue();
                 Ok(())
             }
             Err(error) => {
@@ -662,6 +695,20 @@ impl<'a> Conductor<'a> {
                 )
             }
         }
+    }
+
+    /// Wakes the actor once the Conductor just opened should have reached its
+    /// session: one that waits on a screen sends nothing that would.
+    fn wake_when_overdue(&self) {
+        let Some(open) = &self.open else {
+            return;
+        };
+        let within = open.taken_within;
+        let wake = Arc::clone(&self.tools.wake);
+        self.tools.handle.spawn(async move {
+            tokio::time::sleep(within).await;
+            wake();
+        });
     }
 
     /// The `patchbay` plugin that carries a `[conductor]` table's skill,

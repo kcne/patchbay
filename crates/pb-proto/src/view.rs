@@ -54,7 +54,9 @@ pub struct PatchSummary {
     pub stuck: Option<Stuck>,
 }
 
-/// Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
+/// Why a patch can't go on by itself: its carry loop ended, and it stays listed
+/// until `patch.resume` retries it, or its Conductor hasn't reached its session,
+/// which clears once it does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Stuck {
     pub error: String,
