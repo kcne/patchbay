@@ -418,6 +418,31 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_dropped_on_a_pinned_one_goes_on_top_of_the_unpinned() {
+        let patches = [repo(1, "/a"), repo(2, "/b"), repo(3, "/c"), repo(4, "/z")];
+        let mut state = TreeState::default();
+        state.pin_repo("/z");
+
+        state.move_repo("/b", "/z", &patches);
+        assert_eq!(shown(&patches, &state), ["/z", "/b", "/a", "/c"]);
+
+        state.move_repo("/b", "/z", &patches);
+        assert_eq!(shown(&patches, &state), ["/z", "/b", "/a", "/c"]);
+    }
+
+    #[test]
+    fn a_pinned_repo_dropped_on_an_unpinned_one_changes_nothing() {
+        let patches = [repo(1, "/a"), repo(2, "/b"), repo(3, "/z")];
+        let mut state = TreeState::default();
+        state.pin_repo("/z");
+        let before = state.clone();
+
+        state.move_repo("/z", "/a", &patches);
+
+        assert_eq!(state, before);
+    }
+
+    #[test]
     fn a_pinned_patch_is_on_top_of_its_repo() {
         let patches = [repo(1, "/a"), repo(2, "/a")];
         let mut state = TreeState::default();
