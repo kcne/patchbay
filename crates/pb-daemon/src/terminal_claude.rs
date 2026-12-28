@@ -656,11 +656,10 @@ mod tests {
             let (reply, answer) = oneshot::channel();
             let params = RunHookParams::new(pb_core::HarnessId::ClaudeCode, event, payload);
             let calls = self.calls.lock().expect("lock");
-            let sent = calls.as_ref().expect("the run has a token").send(HookCall {
-                params,
-                at: std::time::Instant::now(),
-                reply,
-            });
+            let sent = calls
+                .as_ref()
+                .expect("the run has a token")
+                .send(HookCall { params, reply });
             assert!(sent.is_ok(), "the run listens for hooks");
             answer
         }
