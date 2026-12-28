@@ -435,6 +435,21 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_arrow_with_no_row_to_go_to_keeps_the_pick() {
+        let mut store = stored(vec![patch(1, "running")]);
+        store.move_pick(Step::Down);
+
+        store.filter = Filter::Failed;
+        store.move_pick(Step::Down);
+        assert_eq!(store.pick, Some(patch(1, "running").id));
+
+        store.filter = Filter::All;
+        store.tree.collapse("/work/patchbay");
+        store.move_pick(Step::Up);
+        assert_eq!(store.pick, Some(patch(1, "running").id));
+    }
+
+    #[test]
     fn the_page_updates_from_patch_events() {
         let mut store = stored(vec![patch(1, "running")]);
         store.move_pick(Step::Down);

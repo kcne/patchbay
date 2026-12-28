@@ -9,9 +9,10 @@ use gpui::{
 use gpui_component::input::{Escape, Input, InputEvent, InputState, MoveDown, MoveUp};
 use pb_proto::{PatchId, PatchSummary};
 
+use crate::patches::whereabouts;
 use crate::skin::{tokens, typeset};
 use crate::store::Store;
-use crate::tree::{repo_name, search, title};
+use crate::tree::{search, title};
 
 pub(crate) enum SearchEvent {
     Open(PatchId),
@@ -119,7 +120,7 @@ impl Render for SearchLayer {
                         typeset(div(), pb_theme::MONO_XS)
                             .flex_none()
                             .text_color(theme.text_3)
-                            .child(format!("{} · {}", repo_name(&patch.repo), patch.branch)),
+                            .child(whereabouts(&patch)),
                     )
             })
             .collect();
