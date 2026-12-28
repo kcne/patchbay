@@ -709,3 +709,38 @@ fn the_only_tab_offers_no_close(cx: &mut TestAppContext) {
     assert_eq!(labels(&rig, cx), ["impl#1"]);
     assert!(cx.debug_bounds("tab-close").is_none());
 }
+
+#[gpui::test]
+fn a_hidden_patch_page_still_opens_ghostty(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, with_shell());
+
+    cx.dispatch_action(crate::menus::TogglePatchPage);
+    settle(cx);
+    cx.dispatch_action(crate::menus::OpenInGhostty);
+    settle(cx);
+
+    assert_eq!(rig.ghostty.lock().expect("the list").len(), 1);
+}
+
+#[gpui::test]
+fn a_hidden_patch_page_offers_no_tab_items(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, with_shell());
+    click(&rig, "shell", cx);
+    rig.shell.update(cx, |shell, cx| {
+        shell.menu_bar = true;
+        cx.notify();
+    });
+    settle(cx);
+    let offered = |rig: &Rig, cx: &mut VisualTestContext| {
+        cx.read_entity(&rig.shell, |shell, _| {
+            let state = shell.menu_shown.as_ref().expect("a menu bar");
+            (state.new_shell, state.close_tab)
+        })
+    };
+    assert_eq!(offered(&rig, cx), (true, true));
+
+    cx.dispatch_action(crate::menus::TogglePatchPage);
+    settle(cx);
+
+    assert_eq!(offered(&rig, cx), (false, false));
+}

@@ -113,9 +113,9 @@ pub struct Shell {
     /// How many refused answers the shell has looked at.
     refusals_seen: u64,
     /// This shell is the app's, so the menu bar is its to set.
-    menu_bar: bool,
+    pub(crate) menu_bar: bool,
     /// What the menu bar was last built from.
-    menu_shown: Option<MenuState>,
+    pub(crate) menu_shown: Option<MenuState>,
     /// The theme picked from View; `None` follows macOS.
     theme_choice: Option<Appearance>,
     pub(crate) focus: FocusHandle,
