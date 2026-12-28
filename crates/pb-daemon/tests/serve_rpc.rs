@@ -14718,7 +14718,11 @@ fn a_gh_installed_after_the_daemon_started_is_found() {
 
     let late = fixture.root.join("late");
     or_panic(fs::create_dir_all(&late), "late");
-    or_panic(fs::rename(&gh, late.join("patchbay-test-gh")), "install gh");
+    let installed = format!("#!/bin/sh\nexec {} \"$@\"\n", gh.display());
+    or_panic(
+        program::write(&late.join("patchbay-test-gh"), installed),
+        "install gh",
+    );
     or_panic(fs::write(fixture.root.join("late-path"), ""), "late-path");
 
     client.summary_where(&patch, "the pull request", |s| s.pr.is_some());
