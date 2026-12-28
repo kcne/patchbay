@@ -8495,6 +8495,102 @@ fn a_reviewed_run_whose_process_is_gone_closes_its_open_permission_ask() {
     assert_eq!(asks, [PatchWant::Ask { ask: review }]);
 }
 
+proptest! {
+    /// Whatever a harness and a person do to a reviewed run, it asks one
+    /// thing at a time, only while it is live and unpaused, and the log
+    /// replays to the same state.
+    #[test]
+    fn qa_a_harness_ask_is_open_only_while_its_run_is_live(
+        picks in prop::collection::vec(0..11_u8, 0..30),
+    ) {
+        let mut log = start_live(REVIEWED, "impl");
+        log.push(session_bound("impl", 1, session(1)));
+        let mut live = fold(&log);
+        for (n, pick) in picks.into_iter().enumerate() {
+            let id = AskId::from_uuid(Uuid::from_u128(1000 + n as u128));
+            let open = |kind| log.iter().rev().find_map(|event| match event {
+                PatchEvent::AskOpened { ask, kind: asked, .. }
+                    if *asked == kind && live.has_open_ask(*ask) => Some(*ask),
+                _ => None,
+            });
+            let review = |answer, text: Option<&str>| {
+                let mut cmd = permission_answer(None, text);
+                if let PatchCommand::Answer { ask, review, next, .. } = &mut cmd {
+                    *ask = open(AskKind::Review).unwrap_or(id);
+                    *review = Some(answer);
+                    *next = id;
+                }
+                cmd
+            };
+            let mut cmd = match pick {
+                0 | 1 => permission_request_in(terminal_id()),
+                2 => valid_stop("impl", 1),
+                3 => turn_ended("impl", 1, check("impl", 1, FILLED), false),
+                4 => turn_ended("impl", 1, None, true),
+                5 => exited_without_outcome("impl", 1, terminal_id()),
+                6 => {
+                    let mut cmd = permission_answer(Some("allow"), None);
+                    if let PatchCommand::Answer { ask, .. } = &mut cmd {
+                        *ask = open(AskKind::Permission).unwrap_or(id);
+                    }
+                    cmd
+                }
+                7 => review(ReviewAnswer::Approve, None),
+                8 => pause(),
+                9 => resume(),
+                _ => limit_reached(terminal_id()),
+            };
+            match &mut cmd {
+                PatchCommand::PermissionRequested { ask, .. }
+                | PatchCommand::TurnEnded { ask, .. }
+                | PatchCommand::TerminalExited { ask, .. }
+                | PatchCommand::LimitReached { ask, .. } => *ask = id,
+                _ => {}
+            }
+            let Ok(events) = Patch::decide(&live, &cmd) else { continue };
+            for event in events {
+                live = Patch::evolve(live, &event);
+                log.push(event);
+            }
+            let asked = log.iter().filter(|event| matches!(event,
+                PatchEvent::AskOpened { ask, kind: AskKind::Permission, .. }
+                    if live.has_open_ask(*ask))).count();
+            let is_live = matches!(
+                live.run(&key("impl", 1)).map(|run| &run.state),
+                Ok(RunState::Live { .. })
+            );
+            prop_assert!(asked <= usize::from(is_live), "{asked} asked: {log:#?}");
+            prop_assert_eq!(&fold(&log), &live);
+        }
+    }
+}
+
+#[test]
+#[ignore = "qa: RunContinued into a new terminal leaves the old one's permission ask open"]
+fn qa_changes_on_a_run_whose_permission_is_open_leave_no_ask_behind() {
+    // The daemon refuses this while a hook waits; after a crash none does,
+    // and the answer can come before the dead terminal is noticed.
+    let mut log = impl_reviewing(REVIEWED);
+    let permission = other_ask_id();
+    let mut request = permission_request_in(terminal_id());
+    if let PatchCommand::PermissionRequested { ask, .. } = &mut request {
+        *ask = permission;
+    }
+    act(&mut log, request);
+    let mut changes = permission_answer(None, Some("rename X"));
+    if let PatchCommand::Answer { review, next, .. } = &mut changes {
+        *review = Some(ReviewAnswer::Changes { fresh: false });
+        *next = AskId::from_uuid(Uuid::from_u128(77));
+    }
+
+    act(&mut log, changes);
+
+    assert!(
+        !fold(&log).has_open_ask(permission),
+        "the run waits for a new terminal: no hook is left to answer"
+    );
+}
+
 #[test]
 fn closed_patch_ignores_a_late_permission_request() {
     let mut log = impl_exited_no_ask();

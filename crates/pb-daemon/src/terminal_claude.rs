@@ -2899,6 +2899,147 @@ mod tests {
         assert_eq!((asks_opened(&events), exits(&events)), (1, 1));
     }
 
+    // qa recheck: a harness ask left open across a stop.
+
+    /// The asks the log at its end leaves open, by kind.
+    fn qa_open_kinds(events: &[PatchEvent]) -> Vec<pb_core::AskKind> {
+        use pb_core::{Decider, Patch};
+        let state = events
+            .iter()
+            .fold(pb_core::PatchState::default(), Patch::evolve);
+        events
+            .iter()
+            .filter_map(|event| match event {
+                PatchEvent::AskOpened { ask, kind, .. } if state.has_open_ask(*ask) => Some(*kind),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A reviewed run with a permission open too, cut by the daemon's stop.
+    fn qa_cut_with_a_permission_then(
+        before: Before,
+        after: &mut impl AgentRuns,
+    ) -> Vec<PatchEvent> {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+        reviewed_then(
+            &dir,
+            &rig,
+            |scene| {
+                let _hook = scene.hook(
+                    "permission-request",
+                    json!({"session_id": "s", "tool_name": "Bash",
+                        "tool_input": {"command": "ls"}, "cwd": "/work",
+                        "permission_mode": "default"}),
+                );
+                // Answered in order: the request before it was taken.
+                let _ = wait_for(scene.hook("statusline", json!({})));
+                let _ = rig.ending.end();
+                killed(&scene.host);
+                scene
+                    .host
+                    .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+            },
+            (after, before),
+        )
+    }
+
+    #[test]
+    fn qa_a_restart_with_a_permission_open_under_review_keeps_only_the_review() {
+        let events = qa_cut_with_a_permission_then(Before::Nothing, &mut Never);
+
+        assert_eq!(asks_opened(&events), 2, "{events:#?}");
+        assert_eq!(exits(&events), 1);
+        assert_eq!(qa_open_kinds(&events), [pb_core::AskKind::Review]);
+    }
+
+    #[test]
+    fn qa_approve_before_the_dead_terminal_is_noticed_takes_the_permission_along() {
+        let events = qa_cut_with_a_permission_then(Before::Approve, &mut Never);
+
+        assert_eq!(asks_opened(&events), 2, "{events:#?}");
+        assert_eq!(done_outcomes(&events), [Some(pb_core::Outcome::Success)]);
+        assert!(qa_open_kinds(&events).is_empty(), "{events:#?}");
+    }
+
+    #[test]
+    #[ignore = "qa: Changes answered right after a restart leaves the dead claude's permission ask open, and the run waits on it"]
+    fn qa_changes_before_the_dead_terminal_is_noticed_resume_though_a_permission_was_open() {
+        let mut after = Stopped::default();
+
+        let events = qa_cut_with_a_permission_then(Before::Changes, &mut after);
+
+        assert_eq!(asks_opened(&events), 2, "{events:#?}");
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::RunContinued { .. })),
+            1,
+            "{events:#?}"
+        );
+        assert!(
+            qa_open_kinds(&events).is_empty(),
+            "the dead claude's permission is still asked"
+        );
+        assert!(!after.launched.is_empty(), "the session resumed");
+    }
+
+    #[test]
+    fn qa_exit_under_review_with_a_permission_open_keeps_only_the_review() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let _hook = run.ask_permission();
+            run.stops("Done again.");
+            run.scene.exit(1);
+        });
+
+        assert_eq!(qa_open_kinds(&events), [pb_core::AskKind::Review]);
+        assert_eq!((asks_opened(&events), exits(&events)), (2, 1));
+    }
+
+    #[test]
+    fn qa_a_background_agent_that_goes_away_after_a_stop_frees_changes() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            let hook = run.ask_permission();
+            run.stops("Done.");
+            assert!(run.desk.has_permission_ask(), "still asked under review");
+            drop(hook);
+            until("the ask is gone", || !run.desk.has_permission_ask());
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
+            run.scene.exit(1);
+        });
+    }
+
+    #[test]
+    fn qa_out_of_blocks_with_a_permission_open_ends_on_one_ask() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live(&dir, &rig, |run| {
+            let hook = run.ask_permission();
+            for _ in 0..2 {
+                let reply = wait_for(run.scene.hook("stop", json!({})));
+                assert!(reply.expect("answered").reply.is_some(), "blocked");
+                assert!(run.desk.has_permission_ask(), "a block ends no run");
+            }
+            // Let go for want of blocks: the run ends once claude does.
+            let _ = wait_for(run.scene.hook("stop", json!({})));
+            assert!(run.desk.has_permission_ask());
+            run.scene.ends_cleanly("prompt_input_exit");
+            drop(hook);
+        });
+
+        assert_eq!(qa_open_kinds(&events), [pb_core::AskKind::Next]);
+        assert_eq!(done_outcomes(&events), [None]);
+    }
+
     fn written(host: &FakeHost) -> Vec<Vec<u8>> {
         host.calls()
             .into_iter()

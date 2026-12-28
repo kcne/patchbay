@@ -14232,6 +14232,82 @@ fn qa_close_under_review_ends_the_terminal_and_the_patch() {
 }
 
 #[test]
+fn qa_close_under_review_with_a_permission_open_empties_the_queue() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    fixture.fake(&format!(
+        "echo \"$PATCHBAY_TOKEN\" > {calls}/token-$n\n\
+         mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"; printf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"\n\
+         stopping 'Done.'\nwhile IFS= read -r line; do :; done",
+        calls = fixture.root.join("calls").display(),
+    ));
+    let workflow = AGENT.replace("headless", "interactive") + "review = { by = \"human\" }\n";
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "reviewed")),
+        "patch.start",
+    );
+    let review = client.ask_of(&patch);
+    assert_eq!(review.kind, pb_core::AskKind::Review);
+    let hook = request_permission(worker(&fixture, 1));
+    let permission = ask_after(&mut client, review.id);
+    assert_eq!(permission.kind, pb_core::AskKind::Permission);
+
+    let closed = client.close(
+        &patch,
+        pb_proto::Resolution::Dropped,
+        pb_proto::Cleanup::Keep,
+        true,
+    );
+
+    assert_eq!(or_panic(closed, "close").status, PatchStatus::Closed);
+    let _ = hook.join();
+    eventually("the queue is empty", || {
+        client.asks().is_empty().then_some(())
+    });
+    assert!(answered_events(&fixture, &patch).is_empty());
+}
+
+#[test]
+fn qa_a_headless_reviewed_run_that_ends_with_a_permission_open_asks_only_its_review() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    fixture.fake(&format!(
+        "{}\necho \"$PATCHBAY_TOKEN\" > {}/token-$n\n\
+         mkdir -p \"$(dirname \"$PATCHBAY_HANDOFF\")\"; printf '## Summary\\nDone.\\n' > \"$PATCHBAY_HANDOFF\"\n{}",
+        Fixture::init_line(),
+        fixture.root.join("calls").display(),
+        until_exists(&release),
+    ));
+    let workflow = format!("{AGENT}review = {{ by = \"human\" }}\n");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "reviewed")),
+        "patch.start",
+    );
+    let hook = request_permission(worker(&fixture, 1));
+    let permission = client.ask_of(&patch);
+    assert_eq!(permission.kind, pb_core::AskKind::Permission);
+    or_panic(fs::write(&release, ""), "release");
+
+    let review = ask_after(&mut client, permission.id);
+    let _ = hook.join();
+
+    assert_eq!(review.kind, pb_core::AskKind::Review);
+    let open: Vec<AskId> = client.asks().iter().map(|open| open.id).collect();
+    assert_eq!(open, [review.id]);
+    assert_eq!(qa_count(&fixture, &patch, "RunExited"), 1);
+    let approve = pb_proto::ReviewAnswer::Approve;
+    or_panic(
+        client.answer_with(qa_review(review.id, approve, None)),
+        "approve",
+    );
+    assert!(client.asks().is_empty());
+    assert_eq!(client.listed(&patch).status, PatchStatus::Finished);
+}
+
+#[test]
 fn qa_changes_fresh_under_review_closes_the_terminal_and_starts_a_new_session() {
     let fixture = Fixture::new();
     let _daemon = fixture.serve();
