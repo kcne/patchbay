@@ -60,7 +60,7 @@ harness = "claude-code"
 model = "sonnet"
 effort = "medium"
 skill = "project:resolve"
-prompt = "This workdir is the issue's worktree. A light ship has no qa or inspect, so there are no findings to fix and no recheck: get just lint and just test green and open the PR. Report `done` once the PR is open; `blocked` when you can't go on. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+prompt = "This workdir is the issue's worktree. A light ship has no qa or inspect, so there are no findings to fix and no recheck: get just lint and just test-touched green, open the PR and get its CI checks green. Report `done` once the PR is open; `blocked` when you can't go on. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
 max_runs = 2
 
 [[step]]

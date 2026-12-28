@@ -34,7 +34,7 @@ Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/t
 | Command | Does |
 | --- | --- |
 | `just test` | nextest for the whole workspace |
-| `just test-touched` | nextest for crates changed vs `origin/main`, plus their dependents; a changed `tests/<name>.rs` runs only its binary |
+| `just test-touched` | nextest for crates changed vs `origin/main`, plus their dependents; a changed `tests/<name>.rs` runs only its binary. `pb-daemon`'s integration tests run only for changed files: CI runs them all |
 | `just test-since-green` | the same, but only for what changed since the last passing run in this worktree (the Stop hook) |
 | `just lint` | fmt, clippy `-D warnings`, dependency rule, licences, cargo-deny, cargo-machete |
 | `just gen` | Regenerate `pb-theme` and `schema/` |
@@ -44,9 +44,11 @@ Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/t
 
 Hooks in `.claude/settings.json`: every `.rs` edit runs `cargo check -p <crate>`; stopping runs `just test-since-green` and blocks on failures.
 
+CI is where the full suite runs. A daemon test makes a program with `script()` or `program::write`, never with its own execute bit: macOS scans each new one, one at a time.
+
 ## How to work an issue
 
-One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most three open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
+One issue = one crate (two at most), one behaviour, about 400–1000 lines including tests. One PR per issue, and at most five open PRs at a time (lanes: `ARCHITECTURE.md` § Milestones, v0.1).
 
 `/ship <n>` takes an issue to a PR. It plans with you, then `just ship-stages <n>` (`cargo xtask ship`) runs each later stage as a fresh headless `claude -p` in the issue's worktree:
 
@@ -56,7 +58,7 @@ One issue = one crate (two at most), one behaviour, about 400–1000 lines inclu
 | `/build` | Red tests first, under the issue's names; then the least code that passes; refactor; `just lint` | commits, `.work/build.md` |
 | `/qa` | Fresh context. Attacks the domain's invariants with tests, uncommitted; failing ones `#[ignore = "qa: …"]` | `.work/qa.md` |
 | `/inspect` | Fresh context. Reviews the diff and its design against the issue, the next issues, this file, `ARCHITECTURE.md` and `VOCABULARY.md`. Read-only | `.work/inspect.md` |
-| `/resolve` | Fixes the qa and inspect findings, gets `just lint` and `just test` green, opens the PR. Big fixes go back through qa and inspect first | commits, PR |
+| `/resolve` | Fixes the qa and inspect findings, gets `just lint` and `just test-touched` green, opens the PR and gets CI green. Big fixes go back through qa and inspect first | commits, PR |
 
 `/autoship <n>` does the same without the interview: it takes the recommended answer to each open decision, asks you only for the ones that are yours (stored formats, decision rows, new edges, lost work, splits, unclear calls), and comments its choices on the PR.
 
@@ -66,7 +68,7 @@ Stages hand over only through `.work/` in the worktree (git-ignored), never thro
 
 - [ ] Tests came first; the issue's acceptance tests exist under their names. (CI fails a PR that changes `src/` without tests unless labelled `no-tests-needed`.)
 - [ ] One issue per PR; nothing from "Out of scope".
-- [ ] `just lint` and `just test` pass.
+- [ ] `just lint` passes and CI is green.
 - [ ] No new internal dependency edge, or `deps.rs` and `ARCHITECTURE.md` updated together.
 - [ ] Public enums are `#[non_exhaustive]`; protocol/schema snapshots updated with `cargo insta review` when they change on purpose.
 - [ ] UI changes: screenshots in both themes, and the gallery entry.
@@ -100,7 +102,7 @@ Every turn re-reads the whole conversation, so what you read stays a cost until 
 
 - `grep -n` first, then `sed -n '<from>,<to>p'` the lines you need. Never `cat` a file over about 300 lines.
 - Don't re-read a file you've read this session unless it changed.
-- Keep command output short: `| tail -20`, `just test-touched` over `just test` until the end, `git status -s`.
+- Keep command output short: `| tail -20`, `just test-touched` over `just test`, `git status -s`.
 
 ## Never
 
