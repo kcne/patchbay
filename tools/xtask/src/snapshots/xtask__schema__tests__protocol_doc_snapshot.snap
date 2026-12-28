@@ -107,7 +107,7 @@ The full definitions are in `schema/protocol.json`.
 - `PatchSummary`: One row of the Patches view.
 - `RunState`: Where a run is in its life.
 - `PatchStatus`: Where a patch stands, as its badge in the Patches view shows, computed from the patch's state.
-- `Stuck`: Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
+- `Stuck`: Why a patch can't go on by itself: its carry loop ended, and it stays listed until `patch.resume` retries it, or its Conductor hasn't reached its session, which clears once it does.
 - `AskView`: An open ask in the queue.
 - `AskKind`: Why a patch asks a person for something.
 - `ReviewScope`: What a review looks at.
