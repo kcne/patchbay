@@ -172,7 +172,7 @@ fn git_with_index(dir: &Path, index: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// Runs `git` in `dir` and returns its stdout; fails on a non-zero exit.
-fn git(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<String> {
+pub(crate) fn git(dir: &Path, env: &[(&str, &str)], args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .current_dir(dir)
         .envs(env.iter().copied())
