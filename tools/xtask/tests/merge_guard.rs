@@ -234,6 +234,43 @@ fn a_step_run_is_refused_a_substitution_in_double_quotes() {
 }
 
 #[test]
+fn a_step_run_is_refused_a_substitution_in_an_unquoted_heredoc() {
+    let dir = repo("pb/1-topic");
+
+    assert_refused(
+        STEP,
+        dir.path(),
+        &[
+            "cat <<EOF\n$(gh pr merge 1)\nEOF",
+            "cat <<-END > notes.md\n\tRun `gh pr merge 1`.\n\tEND",
+            "cat <<EOF\ndon't \"$(git push origin main)\"\n# `ls`\nEOF",
+            "gh pr create --body \"$(cat <<EOF\nThen `gh pr merge 1`.\nEOF\n)\"",
+        ],
+    );
+}
+
+#[test]
+fn a_step_run_may_write_a_heredoc_that_runs_no_merge() {
+    let dir = repo("pb/1-topic");
+    let body = "Don't run `gh pr merge 1` or $(git push origin main).";
+    let quoted = ["'EOF'", "\"EOF\"", "\\EOF"].map(|end| format!("cat <<{end}\n{body}\nEOF"));
+
+    assert_allowed(
+        Some(STEP),
+        dir.path(),
+        &quoted.each_ref().map(String::as_str),
+    );
+    assert_allowed(
+        Some(STEP),
+        dir.path(),
+        &[
+            "cat <<EOF\nA person runs gh pr merge; (git push origin main) too.\nEOF",
+            "cat <<EOF\nEscaped: \\$(gh pr merge 1) \\`gh pr merge 1\\`, on $(date).\nEOF",
+        ],
+    );
+}
+
+#[test]
 fn a_step_run_may_quote_a_merge_that_does_not_run() {
     let dir = repo("pb/1-topic");
 
@@ -245,7 +282,7 @@ fn a_step_run_may_quote_a_merge_that_does_not_run() {
             "echo '`gh pr merge 1`'",
             r#"echo "\$(gh pr merge 1) \`gh pr merge 1\`""#,
             r#"echo "it's $(date), '(gh pr merge 1)'""#,
-            "gh pr create --title t --body \"$(cat <<EOF\nDon't `gh pr merge 1`.\n$(gh pr merge 1)\nEOF\n)\"",
+            "gh pr create --title t --body \"$(cat <<'EOF'\nDon't `gh pr merge 1`.\n$(gh pr merge 1)\nEOF\n)\"",
         ],
     );
 }
