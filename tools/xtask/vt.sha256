@@ -1,2 +1,4 @@
 # The SHA-256 of each libghostty-vt archive `just vt` accepts, as the
 # `libghostty-vt` workflow prints them (SHA256SUMS in its release).
+211ab6d48475ae8a2f676220eee312b9eddf8831c9faf94e1d3f7e57551dbe57  libghostty-vt-1.1.0-aarch64-apple-darwin.tar.gz
+e75b077424d79adcec8b1df89d886cc23eeb862d89160da758b14386508f0faf  libghostty-vt-1.1.0-x86_64-unknown-linux-gnu.tar.gz
