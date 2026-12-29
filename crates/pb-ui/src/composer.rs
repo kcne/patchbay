@@ -15,7 +15,7 @@ use pb_theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8, TextStyle, 
 
 use crate::components::{Key, Led, Tone};
 use crate::skin::{tokens, typeset};
-use crate::store::Store;
+use crate::store::{Link, Store};
 use crate::tree::repo_name;
 
 /// How many lines the brief starts with, and grows to before it scrolls.
@@ -38,7 +38,8 @@ pub(crate) struct Composer {
     chosen: Vec<String>,
     repos_open: bool,
     more: bool,
-    /// The picked workflow's id; none is a session.
+    /// The picked workflow's id; none is a session. It stays picked when the
+    /// workflow breaks or goes away, and then nothing starts.
     driver: Option<String>,
     autonomy: Option<Autonomy>,
     /// The repo's workflows, as last listed.
@@ -147,13 +148,8 @@ impl Composer {
                 self.workflows = workflows;
                 self.unlisted = None;
             }
-            Err(why) => {
-                self.workflows.clear();
-                self.unlisted = Some(why);
-            }
-        }
-        if self.picked_workflow().is_none() {
-            self.driver = None;
+            // What was listed before still stands.
+            Err(why) => self.unlisted = Some(why),
         }
         cx.notify();
     }
@@ -179,6 +175,9 @@ impl Composer {
 
     /// Picks the workflow `id`, unless it can't be used; none is a session.
     pub(crate) fn pick_driver(&mut self, id: Option<String>, cx: &mut Context<'_, Self>) {
+        if self.starting {
+            return;
+        }
         let usable = id.as_ref().is_none_or(|id| {
             self.workflows
                 .iter()
@@ -197,7 +196,17 @@ impl Composer {
             .find(|one| one.id == *id && one.error.is_none())
     }
 
+    /// The picked workflow's id, when it can't be used any more.
+    fn lost_driver(&self) -> Option<&str> {
+        self.driver
+            .as_deref()
+            .filter(|_| self.picked_workflow().is_none())
+    }
+
     fn pick_repo(&mut self, repo: String, cx: &mut Context<'_, Self>) {
+        if self.starting {
+            return;
+        }
         self.repos_open = false;
         if self.repo() != Some(repo.as_str()) {
             self.repo = Some(repo);
@@ -221,6 +230,9 @@ impl Composer {
     }
 
     fn choose_folder(&mut self, cx: &mut Context<'_, Self>) {
+        if self.starting {
+            return;
+        }
         self.repos_open = false;
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
@@ -242,7 +254,10 @@ impl Composer {
                     composer.chosen.insert(0, path.clone());
                     composer.pick_repo(path, cx);
                 }
-                None => composer.refused("That folder's path isn't text.".to_string(), cx),
+                None => {
+                    composer.why = Some("That folder's path isn't text.".to_string());
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -253,12 +268,21 @@ impl Composer {
         self.brief.read(cx).value().trim().to_string()
     }
 
-    fn can_start(&self, cx: &App) -> bool {
-        !self.starting && self.repo.is_some() && !self.brief_text(cx).is_empty()
+    fn connected(&self, cx: &App) -> bool {
+        self.store.read(cx).link == Link::Connected
     }
 
-    /// Sends `patch.start`, unless one is on its way or the draft lacks a
-    /// repo or a brief.
+    fn can_start(&self, cx: &App) -> bool {
+        !self.starting
+            && self.connected(cx)
+            && self.repo.is_some()
+            && self.lost_driver().is_none()
+            && !self.brief_text(cx).is_empty()
+    }
+
+    /// Sends `patch.start`, unless one is on its way, the daemon is away, the
+    /// picked workflow can't be used, or the draft lacks a repo or a brief.
+    /// Until the daemon answers, the draft can't be changed.
     pub(crate) fn start(&mut self, cx: &mut Context<'_, Self>) {
         if !self.can_start(cx) {
             return;
@@ -466,7 +490,7 @@ impl Composer {
                     div()
                         .debug_selector(|| selector.to_string())
                         .flex_1()
-                        .child(Input::new(input)),
+                        .child(Input::new(input).readonly(self.starting)),
                 )
         };
         div()
@@ -527,9 +551,22 @@ impl Composer {
             .into_any_element()
         });
         let workflows: Vec<AnyElement> = workflows.collect();
-        let about = match self.picked_workflow() {
-            None => "The agent does the work itself, in one chat.",
-            Some(_) => "The workflow's steps do the work.",
+        let about = match (&self.driver, self.lost_driver()) {
+            (None, _) => line(
+                theme.text_2,
+                "composer-about".into(),
+                "The agent does the work itself, in one chat.",
+            ),
+            (Some(_), None) => line(
+                theme.text_2,
+                "composer-about".into(),
+                "The workflow's steps do the work.",
+            ),
+            (Some(_), Some(lost)) => line(
+                theme.failed,
+                "composer-driver-lost".into(),
+                format!("{lost} can't be used any more. Pick a driver."),
+            ),
         };
         let errors = self.workflows.iter().filter_map(|one| {
             let error = one.error.as_ref()?;
@@ -563,7 +600,7 @@ impl Composer {
                     .child(session)
                     .children(workflows),
             )
-            .child(line(theme.text_2, "composer-about".into(), about))
+            .child(about)
             .children(warnings)
             .children(errors)
             .children(
@@ -590,6 +627,9 @@ impl Composer {
             )
             .child(label)
             .on_click(cx.listener(move |composer, _, _, cx| {
+                if composer.starting {
+                    return;
+                }
                 composer.autonomy = (composer.autonomy != Some(autonomy)).then_some(autonomy);
                 cx.notify();
             }))
@@ -609,11 +649,18 @@ impl Composer {
             .child(line(theme.text_2, "composer-autonomy-about".into(), about))
     }
 
-    /// The refusal, and the Cancel and Start keys.
+    /// The refusal or that the daemon is away, and the Cancel and Start keys.
     fn start_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
         let why = self.why.clone().map(|why| {
             let selector = format!("composer-why-{why}");
             line(theme.failed, selector, why)
+        });
+        let away = (!self.connected(cx)).then(|| {
+            line(
+                theme.text_2,
+                "composer-away".into(),
+                "The daemon can't be reached. Start works once it is back.",
+            )
         });
         let label = if self.starting {
             "Starting…"
@@ -639,7 +686,7 @@ impl Composer {
             .flex()
             .items_center()
             .gap(px(SPACE_2))
-            .child(div().flex_1().min_w_0().children(why))
+            .child(div().flex_1().min_w_0().children(why).children(away))
             .child(cancel)
             .child(start)
     }
@@ -707,7 +754,7 @@ impl Render for Composer {
             .child(
                 div()
                     .debug_selector(|| "composer-brief".to_string())
-                    .child(Textarea::new(&self.brief)),
+                    .child(Textarea::new(&self.brief).readonly(self.starting)),
             )
             .child(how)
             .child(self.start_row(&theme, cx));

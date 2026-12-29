@@ -170,7 +170,15 @@ pub(crate) fn entries() -> Vec<Entry> {
             group: Group::PatchPage,
             slug: "composer",
             name: "New patch",
-            states: &["empty", "filled", "starting", "refused", "broken-workflow"],
+            states: &[
+                "empty",
+                "filled",
+                "starting",
+                "refused",
+                "broken-workflow",
+                "lost-workflow",
+                "daemon-away",
+            ],
             render: composer_specimen,
         },
         Entry {
@@ -829,7 +837,12 @@ fn composer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App)
         let store = cx.new(|_| Store::default());
         let mut patch = sample(1, "new-patch-composer", PatchStatus::Running);
         patch.repo = repo.to_string();
-        store.update(cx, |store, _| store.hear(Heard::Patches(vec![patch])));
+        store.update(cx, |store, _| {
+            if state != "daemon-away" {
+                store.hear(Heard::Back);
+            }
+            store.hear(Heard::Patches(vec![patch]));
+        });
         let mut composer = Composer::new(store, None, window, cx);
         composer.theme = Some(theme.clone());
         let entry = |id: &str| {
@@ -861,6 +874,10 @@ fn composer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App)
                 cx,
             ),
             "broken-workflow" => composer.pick_driver(Some("ship".to_string()), cx),
+            "lost-workflow" => {
+                composer.pick_driver(Some("ship".to_string()), cx);
+                composer.listed(repo, Ok(vec![entry("ship-light")]), cx);
+            }
             _ => {}
         }
         composer

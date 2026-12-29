@@ -280,12 +280,21 @@ fn answered(command: &Method, result: serde_json::Value) -> Option<Heard> {
                 .map(|list| list.workflows)
                 .map_err(|error| error.to_string()),
         }),
-        Method::PatchStart(_) => {
-            let started: PatchStarted = serde_json::from_value(result).ok()?;
-            Some(Heard::PatchStarted {
+        // The composer waits for one answer or the other.
+        Method::PatchStart(_) => Some(match serde_json::from_value::<PatchStarted>(result) {
+            Ok(started) => Heard::PatchStarted {
                 patch: started.patch,
-            })
-        }
+            },
+            Err(error) => Heard::CommandRefused {
+                call: Box::new(command.clone()),
+                why: Refusal {
+                    why: format!(
+                        "The daemon's reply can't be read, so the patch may have started: {error}"
+                    ),
+                    unfinished: false,
+                },
+            },
+        }),
         _ => None,
     }
 }

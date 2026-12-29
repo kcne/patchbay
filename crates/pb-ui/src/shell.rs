@@ -647,6 +647,14 @@ impl Shell {
                 .is_some_and(|composer| composer.read(cx).has_focus(window, cx))
     }
 
+    /// Focus is in an ask card with something for Esc to go back from.
+    fn card_takes_escape(&self, window: &Window, cx: &App) -> bool {
+        self.rails_in_front(cx).iter().any(|rail| {
+            let rail = rail.read(cx);
+            rail.has_focus(window, cx) && rail.takes_escape()
+        })
+    }
+
     /// ⌘⇧E: focus goes back to the shell, and keys are the app's again.
     fn leave_terminal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         window.focus(&self.home_focus(cx), cx);
@@ -1770,6 +1778,7 @@ impl Render for Shell {
                 if this.composing
                     && !this.is_covered()
                     && !this.in_terminal(window, cx)
+                    && !this.card_takes_escape(window, cx)
                     && event.keystroke.key == "escape"
                 {
                     this.leave_composer(cx);
