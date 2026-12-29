@@ -965,6 +965,44 @@ mod tests {
     }
 
     #[test]
+    fn a_start_cut_by_a_break_says_the_patch_may_have_started() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_by(stream, &seen_tx, |request| {
+                (request["method"] != "patch.start").then(|| usual(request))
+            });
+        });
+        let (tell, heard) = mpsc::channel();
+        let (command, commands) = mpsc::channel();
+        let start = serde_json::from_value(json!({"repo": "/work/patchbay", "brief": "fix it"}))
+            .expect("patch.start params");
+        let start = Method::PatchStart(start);
+        command.send(start.clone()).expect("a command");
+        let sent = Calls {
+            commands,
+            ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
+        };
+        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+
+        let (call, why) = loop {
+            if let Heard::CommandRefused { call, why } = heard.recv_timeout(LONG).expect("a reply")
+            {
+                break (call, why);
+            }
+        };
+
+        assert_eq!(*call, start);
+        assert!(why.why.contains("may have started"), "{}", why.why);
+        assert!(why.why.contains("patch list"), "{}", why.why);
+        let next = heard.recv_timeout(LONG).expect("the break");
+        assert!(matches!(next, Heard::Lost(why) if !why.contains("may have started")));
+    }
+
+    #[test]
     fn the_review_pages_reads_come_back_with_what_they_asked_for() {
         let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
         let socket = tmp.path().join("d.sock");
