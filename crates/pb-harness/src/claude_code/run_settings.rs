@@ -45,6 +45,12 @@ pub fn settings(input: &RunSettings<'_>) -> Value {
             }]}],
         });
         if input.mode == StepMode::Interactive {
+            // A message Claude took: review comments typed into the terminal,
+            // or a person's in the Session tab.
+            hooks["UserPromptSubmit"] = json!([{"hooks": [{
+                "type": "command",
+                "command": format!("{pb} hook user-prompt-submit"),
+            }]}]);
             // A terminal that ends without SessionEnd exited abnormally.
             hooks["SessionEnd"] = json!([{"hooks": [{
                 "type": "command",

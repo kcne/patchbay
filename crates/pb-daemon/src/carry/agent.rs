@@ -237,6 +237,10 @@ impl CarriedPatch {
                         let _ = call.reply.send(Ok(RunHookResult::new(None)));
                         return;
                     }
+                    // Under review it idled; a message sets it working again.
+                    if call.params.event == "user-prompt-submit" {
+                        running.get_or_insert_with(Running::enter);
+                    }
                     // Where the run's terminal stays open, a stop that
                     // asks for review is recorded now, with its own end.
                     let mut end = |events: &mut dyn EventSink| {
@@ -388,7 +392,7 @@ impl CarriedPatch {
                 AgentSignal::Typed(Err(error)) => {
                     // The run waits for its comments: with its terminal
                     // ended, its session is resumed with them.
-                    events.warning(&format!("{key}: comments not typed: {error}"));
+                    events.warning(&format!("{key}: comments not sent: {error}"));
                     gate.pass();
                     return;
                 }

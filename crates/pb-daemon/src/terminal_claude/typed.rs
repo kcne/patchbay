@@ -47,6 +47,11 @@ impl Watched {
     pub(crate) fn typed(&self) -> bool {
         self.typed.map().get(&self.terminal) == Some(&true)
     }
+
+    /// Forgets what was typed: `typed` says what comes from now on.
+    pub(crate) fn forget(&self) {
+        self.typed.map().insert(self.terminal, false);
+    }
 }
 
 impl Drop for Watched {

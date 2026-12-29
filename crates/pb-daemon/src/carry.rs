@@ -236,7 +236,7 @@ pub(crate) struct LiveInterrupt {
 }
 
 /// The run is over for its terminal: a valid stop passed the handoff gate, a
-/// review's answer ended the run, or its comments couldn't be typed. The carry sets
+/// review's answer ended the run, or Claude never took its comments. The carry sets
 /// it; the terminal the run is in reads it and ends.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GatePassed(Arc<AtomicBool>);
@@ -270,7 +270,7 @@ pub(crate) enum AgentSignal {
     Hook(HookCall),
     /// Something went wrong that doesn't end the run.
     Warned(String),
-    /// A message asked for was typed into the terminal, or why it wasn't.
+    /// Claude took the message asked to be typed into the terminal, or why not.
     Typed(Result<(), String>),
     /// The interrupt asked for was sent to the process, or why not.
     InterruptSent(Result<(), NotSent>),
