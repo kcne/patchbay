@@ -945,6 +945,8 @@ mod tests {
         terminal: TerminalId,
         session: SessionId,
         typed: Typed,
+        /// How long a session gets to take what it was given.
+        within: Duration,
     }
 
     impl Rig {
@@ -962,6 +964,7 @@ mod tests {
                 terminal: TerminalId::from_uuid(Uuid::new_v4()),
                 session: SessionId::new(Uuid::new_v4().to_string()).expect("session"),
                 typed: Typed::default(),
+                within: conductor::TAKEN_WITHIN,
             }
         }
 
@@ -2995,7 +2998,9 @@ mod tests {
             &rig.ending,
             hooks,
         )
-        .with_home(Some(rig.home.path().to_path_buf()));
+        .with_home(Some(rig.home.path().to_path_buf()))
+        .with_taken_within(rig.within)
+        .with_typed(rig.typed.clone());
         let desk = Desk::default();
         let mut clients = desk.clone();
         thread::scope(|scope| {
@@ -3044,6 +3049,119 @@ mod tests {
             let reply = wait_for(self.scene.hook("stop", json!({})));
             assert_eq!(reply.expect("answered").reply, None, "the stop is let go");
         }
+    }
+
+    impl Playing<'_> {
+        /// Claude Code takes `prompt`: its `UserPromptSubmit` fires.
+        fn takes(&self, prompt: &str) {
+            let reply = wait_for(
+                self.scene
+                    .hook("user-prompt-submit", json!({"prompt": prompt})),
+            );
+            assert_eq!(reply.expect("answered").reply, None, "nothing is added");
+        }
+    }
+
+    fn enters(host: &FakeHost) -> usize {
+        written(host).iter().filter(|bytes| *bytes == b"\r").count()
+    }
+
+    fn resumed_with_the_comments(host: &FakeHost, first: TerminalId) -> TerminalId {
+        let mut relaunch = None;
+        until("the session resumed", || {
+            relaunch = host.calls().into_iter().find_map(|call| match call {
+                Call::Spawn { id, spec } if id != first => Some((id, spec)),
+                _ => None,
+            });
+            relaunch.is_some()
+        });
+        let (second, spec) = relaunch.expect("a second terminal");
+        // Ended first: an assertion that fails leaves no run waiting.
+        host.exit(&second, ExitReport::Code(1));
+        assert!(spec.args.iter().any(|arg| arg == "--resume"), "{spec:?}");
+        assert!(
+            spec.args.iter().any(|arg| arg.contains("rename X")),
+            "{spec:?}"
+        );
+        second
+    }
+
+    #[test]
+    fn changes_claude_never_took_are_sent_again() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(3);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+
+            until("Enter pressed again", || enters(&run.scene.host) == 2);
+            assert_eq!(run.logged("TerminalStarted"), 1, "not taken yet");
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
+    #[test]
+    fn changes_count_once_claude_took_them() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
+            run.a_moment();
+            assert_eq!(run.logged("TerminalStarted"), 1, "not taken yet");
+
+            run.takes("rename X");
+
+            until("the run live again", || run.logged("TerminalStarted") == 2);
+            run.scene.exit(1);
+        });
+    }
+
+    #[test]
+    fn a_background_tasks_notification_is_not_the_comments_taken() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
+
+            run.takes("<task-notification>\n<task-id>b</task-id>");
+
+            run.a_moment();
+            assert_eq!(run.logged("TerminalStarted"), 1, "not taken yet");
+            run.takes("rename X");
+            until("the run live again", || run.logged("TerminalStarted") == 2);
+            run.scene.exit(1);
+        });
+    }
+
+    #[test]
+    fn a_message_in_the_session_tab_counts_a_reviewed_run_as_working() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            until("idle", || running() == 0);
+
+            run.takes("one more thing");
+
+            assert_eq!(running(), 1, "claude works again");
+            run.stops("Did that.");
+            until("idle again", || running() == 0);
+            run.scene.exit(1);
+        });
     }
 
     fn count(events: &[PatchEvent], is: impl Fn(&PatchEvent) -> bool) -> usize {

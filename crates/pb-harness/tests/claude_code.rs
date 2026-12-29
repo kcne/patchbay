@@ -1377,6 +1377,30 @@ fn interactive_settings_add_session_end_and_the_statusline() {
     assert!(headless.get("statusLine").is_none());
 }
 
+#[test]
+fn an_interactive_runs_settings_hook_user_prompt_submit() {
+    let pb = PathBuf::from("/opt/patchbay/patchbay");
+    let file = |mode| {
+        claude_code::settings(&RunSettings {
+            patchbay: Some(&pb),
+            permissions: None,
+            mode,
+        })
+    };
+
+    let interactive = file(pb_core::StepMode::Interactive);
+    let headless = file(pb_core::StepMode::Headless);
+
+    assert_eq!(
+        interactive["hooks"]["UserPromptSubmit"],
+        json!([{"hooks": [{
+            "type": "command",
+            "command": "/opt/patchbay/patchbay hook user-prompt-submit",
+        }]}])
+    );
+    assert!(headless["hooks"].get("UserPromptSubmit").is_none());
+}
+
 // Question asks and terminal answers (#409).
 
 const QUESTION: &str =
