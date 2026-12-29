@@ -54,6 +54,10 @@ impl SentComments {
         false
     }
 
+    /// An Esc was typed into the terminal at `now`.
+    #[cfg(test)]
+    pub(super) fn interrupted(&mut self, _now: Instant) {}
+
     /// Leaves them to the person in the terminal.
     pub(super) fn leave(&mut self) {
         self.left = true;
@@ -108,23 +112,45 @@ mod tests {
     }
 
     #[test]
-    fn qa_the_time_to_be_taken_starts_over_once_a_question_is_answered() {
-        for (asks, answered) in [
-            ("permission-request", "post-tool-use"),
-            ("question", "post-tool-use-failure"),
-            ("permission-request", "stop"),
-        ] {
-            let start = Instant::now();
-            let at = |seconds| start + Duration::from_secs(seconds);
-            let mut comments = SentComments::typed(start);
+    fn a_permission_or_a_question_gives_up_at_once() {
+        for asks in ["permission-request", "question"] {
+            // A tool that ran beside it doesn't say that it was answered.
+            for beside in ["post-tool-use", "post-tool-use-failure", "stop"] {
+                let start = Instant::now();
+                let mut comments = SentComments::typed(start);
 
-            assert!(!comments.hear(&hook(asks)));
-            assert_eq!(comments.due(at(100), WITHIN), Due::Nothing);
-            assert!(!comments.hear(&hook(answered)));
+                assert!(!comments.hear(&hook(asks)));
+                assert!(!comments.hear(&hook(beside)));
 
-            assert_eq!(comments.due(at(104), WITHIN), Due::Enter, "{asks}");
-            assert_eq!(comments.due(at(105), WITHIN), Due::GiveUp, "{asks}");
+                assert_eq!(comments.due(start, WITHIN), Due::GiveUp, "{asks}");
+            }
         }
+    }
+
+    #[test]
+    fn a_permission_asked_of_a_person_who_typed_is_left_to_them() {
+        let start = Instant::now();
+        let mut comments = SentComments::typed(start);
+
+        assert!(!comments.hear(&hook("permission-request")));
+        comments.leave();
+
+        let later = start + Duration::from_secs(900);
+        assert_eq!(comments.due(later, WITHIN), Due::Nothing);
+    }
+
+    // Esc and an Enter right behind it read as Alt+Enter: a new line.
+    #[test]
+    fn an_interrupt_puts_off_the_next_enter_and_not_the_giving_up() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut comments = SentComments::typed(start);
+
+        comments.interrupted(at(1_999));
+
+        assert_eq!(comments.due(at(2_000), WITHIN), Due::Nothing);
+        assert_eq!(comments.due(at(3_999), WITHIN), Due::Enter);
+        assert_eq!(comments.due(at(5_000), WITHIN), Due::GiveUp);
     }
 
     #[test]

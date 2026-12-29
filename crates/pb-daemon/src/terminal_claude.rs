@@ -2965,12 +2965,7 @@ mod tests {
 
         /// A permission request, once its ask is in the queue.
         fn ask_permission(&self) -> oneshot::Receiver<Result<RunHookResult, pb_proto::RpcError>> {
-            let hook = self.scene.hook(
-                "permission-request",
-                json!({"session_id": "s", "tool_name": "Bash",
-                    "tool_input": {"command": "ls"}, "cwd": "/work",
-                    "permission_mode": "default"}),
-            );
+            let hook = self.permission_request();
             until("a permission ask", || self.desk.has_permission_ask());
             hook
         }
@@ -2983,13 +2978,14 @@ mod tests {
         }
     }
 
-    /// Ends the terminal of a script that panicked, so its test fails rather
-    /// than waits for ever.
-    struct EndsOnPanic<'a>(&'a Scene);
+    /// Ends the run of a script that panicked, with no session resumed after
+    /// it, so its test fails rather than waits for ever.
+    struct EndsOnPanic<'a>(&'a Scene, &'a Ending);
 
     impl Drop for EndsOnPanic<'_> {
         fn drop(&mut self) {
             if thread::panicking() {
+                self.1.end();
                 self.0.exit(1);
             }
         }
@@ -3054,7 +3050,7 @@ mod tests {
                     .iter()
                     .position(|arg| arg == "--session-id")
                     .expect("--session-id");
-                let _ends = EndsOnPanic(&scene);
+                let _ends = EndsOnPanic(&scene, &rig.ending);
                 script(&Playing {
                     scene: &scene,
                     desk,
@@ -3097,6 +3093,26 @@ mod tests {
                     .hook("user-prompt-submit", json!({"prompt": prompt})),
             );
             assert_eq!(reply.expect("answered").reply, None, "nothing is added");
+        }
+
+        /// Stops, then gets Changes whose comments Claude Code hasn't taken yet.
+        fn comments_wait(&self) {
+            self.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(self.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&self.scene.host).len() >= 2);
+        }
+
+        /// Claude Code asks permission for a tool; the reply is what it waits on.
+        fn permission_request(
+            &self,
+        ) -> oneshot::Receiver<Result<RunHookResult, pb_proto::RpcError>> {
+            self.scene.hook(
+                "permission-request",
+                json!({"session_id": "s", "tool_name": "Bash",
+                    "tool_input": {"command": "ls"}, "cwd": "/work",
+                    "permission_mode": "default"}),
+            )
         }
     }
 
@@ -3186,46 +3202,31 @@ mod tests {
     #[test]
     fn no_enter_is_pressed_while_a_permission_is_asked_for() {
         let (_tmp, dir) = carried_dir();
-        let mut rig = Rig::new();
-        rig.within = Duration::from_secs(3);
+        let rig = Rig::new();
 
         carry_live_step(&dir, &rig, REVIEWED, |run| {
-            run.stops("Done.");
-            let changes = ReviewAnswer::Changes { fresh: false };
-            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
-            until("typed", || written(&run.scene.host).len() == 2);
-            let hook = run.scene.hook(
-                "permission-request",
-                json!({"session_id": "s", "tool_name": "Bash",
-                    "tool_input": {"command": "ls"}, "cwd": "/work",
-                    "permission_mode": "default"}),
-            );
+            run.comments_wait();
+            let _hook = run.permission_request();
+            // A tool that ran beside it answers nothing.
+            let _ran = run.scene.hook("post-tool-use", json!({}));
 
-            thread::sleep(Duration::from_secs(4));
-
+            run.dies_killed();
             assert_eq!(enters(&run.scene.host), 1, "an Enter would grant it");
-            assert!(!was_killed(&run.scene.host));
-            run.takes("rename X");
-            until("the run live again", || run.logged("TerminalStarted") == 2);
-            drop(hook);
-            run.scene.exit(1);
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
         });
     }
 
+    // They see the dialog, and what is in the input box is theirs to send.
     #[test]
     fn a_terminal_a_person_types_into_is_left_to_them() {
         let (_tmp, dir) = carried_dir();
-        let mut rig = Rig::new();
-        rig.within = Duration::from_secs(3);
+        let rig = Rig::new();
 
         carry_live_step(&dir, &rig, REVIEWED, |run| {
-            run.stops("Done.");
-            let changes = ReviewAnswer::Changes { fresh: false };
-            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
-            until("typed", || written(&run.scene.host).len() == 2);
+            run.comments_wait();
             rig.typed.sent(run.scene.terminal, b"and");
-
-            thread::sleep(Duration::from_secs(4));
+            let _hook = run.permission_request();
+            run.a_moment();
 
             assert_eq!(enters(&run.scene.host), 1, "their draft stays theirs");
             assert!(!was_killed(&run.scene.host));
@@ -3254,75 +3255,88 @@ mod tests {
         });
     }
 
-    // ── qa: comments that wait to be taken (#510) ────────────────────────
-
-    impl Playing<'_> {
-        /// Stops, then gets Changes whose comments Claude Code hasn't taken yet.
-        fn qa_comments_wait(&self) {
-            self.stops("Done.");
-            let changes = ReviewAnswer::Changes { fresh: false };
-            assert_eq!(self.desk.review(changes, Some("rename X")), Ok(()));
-            until("typed", || written(&self.scene.host).len() >= 2);
-        }
-    }
-
-    // A turn of Claude Code's own (a background task ended) can ask while the
-    // comments' Enter was lost. Nothing else is due until it is answered, so
-    // only the queue can tell the person.
     #[test]
-    #[ignore = "qa: a permission asked while comments wait opens no ask"]
-    fn qa_a_permission_asked_while_the_comments_wait_reaches_the_queue() {
+    fn a_reviewed_run_interrupted_in_the_session_tab_idles_again() {
+        use crate::carry::agent::running;
         let (_tmp, dir) = carried_dir();
         let rig = Rig::new();
 
         carry_live_step(&dir, &rig, REVIEWED, |run| {
-            run.qa_comments_wait();
-            run.takes("<task-notification>\n<task-id>b</task-id>");
-            let hook = run.scene.hook(
-                "permission-request",
-                json!({"session_id": "s", "tool_name": "Bash",
-                    "tool_input": {"command": "ls"}, "cwd": "/work",
-                    "permission_mode": "default"}),
+            run.stops("Done.");
+            until("idle", || running() == 0);
+            run.takes("one more thing");
+            assert_eq!(running(), 1, "claude works again");
+
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED, Some(Timestamp::now())),
             );
-            run.a_moment();
-            let asked = run.desk.has_permission_ask();
-            drop(hook);
-            run.takes("rename X");
-            until("live again", || run.logged("TerminalStarted") == 2);
+
+            until("idle again", || running() == 0);
             run.scene.exit(1);
-            assert!(asked, "claude waits on a permission nobody is told of");
         });
+    }
+
+    // Esc with a message queued: Claude Code goes on with that one at once,
+    // and its hook is heard before the interrupt's line is read.
+    #[test]
+    fn a_message_after_the_interrupt_keeps_a_reviewed_run_working() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let interrupted = Timestamp::now();
+            run.takes("one more thing");
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED, Some(interrupted)),
+            );
+
+            until("the line read", || run.logged("Interrupted") == 1);
+            run.a_moment();
+            assert_eq!(running(), 1, "claude works on the message");
+            run.scene.exit(1);
+        });
+    }
+
+    // ── qa: comments that wait to be taken (#510) ────────────────────────
+
+    // A turn of Claude Code's own (a background task ended) can ask while the
+    // comments' Enter was lost. The run isn't live, so the queue can't show it.
+    #[test]
+    fn qa_a_permission_asked_while_the_comments_wait_resumes_with_them() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            run.takes("<task-notification>\n<task-id>b</task-id>");
+            let _hook = run.permission_request();
+
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+
+        assert_eq!(exits(&events), 1, "only the second terminal's");
     }
 
     // A client's interrupt, not a person's typing: nobody has to be at the
     // terminal to send what is in its input box.
     #[test]
-    #[ignore = "qa: an interrupt while comments wait leaves the run stuck"]
     fn qa_an_interrupt_while_the_comments_wait_doesnt_strand_the_run() {
         let (_tmp, dir) = carried_dir();
         let mut rig = Rig::new();
         rig.within = Duration::from_secs(1);
 
         carry_live_step(&dir, &rig, REVIEWED, |run| {
-            run.qa_comments_wait();
+            run.comments_wait();
             let told = wait_for(run.desk.interrupt(Some("p1/work#1"), Via::Cli));
             assert!(told.is_ok(), "{told:?}");
 
-            thread::sleep(Duration::from_secs(5));
-
-            let moved = was_killed(&run.scene.host)
-                || run.logged("Interrupted") > 0
-                || enters(&run.scene.host) > 1
-                || run.logged("AskOpened") > 1;
-            if was_killed(&run.scene.host) {
-                run.dies_killed();
-                resumed_with_the_comments(&run.scene.host, run.scene.terminal);
-            } else {
-                run.takes("rename X");
-                until("live again", || run.logged("TerminalStarted") == 2);
-                run.scene.exit(1);
-            }
-            assert!(moved, "shown running, with no ask, and nothing happens");
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
         });
     }
 
@@ -3332,7 +3346,7 @@ mod tests {
         let rig = Rig::new();
 
         let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
-            run.qa_comments_wait();
+            run.comments_wait();
             run.scene.exit(1);
             resumed_with_the_comments(&run.scene.host, run.scene.terminal);
         });
@@ -3350,7 +3364,7 @@ mod tests {
         let rig = Rig::new();
 
         let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
-            run.qa_comments_wait();
+            run.comments_wait();
             let _hook = run
                 .scene
                 .hook("user-prompt-submit", json!({"prompt": "rename X"}));
@@ -3372,7 +3386,7 @@ mod tests {
         let rig = Rig::new();
 
         carry_live_step(&dir, &rig, REVIEWED, |run| {
-            run.qa_comments_wait();
+            run.comments_wait();
             run.stops("The turn before.");
             run.a_moment();
             assert_eq!(run.logged("TerminalStarted"), 1, "not taken");
@@ -3396,29 +3410,7 @@ mod tests {
 
         carry_live_step(&dir, &rig, REVIEWED, |run| {
             rig.typed.sent(run.scene.terminal, b"a draft");
-            run.qa_comments_wait();
-            run.dies_killed();
-            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
-        });
-    }
-
-    #[test]
-    fn qa_a_permission_refused_in_the_terminal_lets_the_wait_go_on() {
-        let (_tmp, dir) = carried_dir();
-        let mut rig = Rig::new();
-        rig.within = Duration::from_secs(1);
-
-        carry_live_step(&dir, &rig, REVIEWED, |run| {
-            run.qa_comments_wait();
-            let hook = run.scene.hook(
-                "permission-request",
-                json!({"session_id": "s", "tool_name": "Bash",
-                    "tool_input": {"command": "ls"}, "cwd": "/work",
-                    "permission_mode": "default"}),
-            );
-            run.a_moment();
-            drop(hook);
-            run.stops("Refused, so I stopped.");
+            run.comments_wait();
             run.dies_killed();
             resumed_with_the_comments(&run.scene.host, run.scene.terminal);
         });
@@ -3479,7 +3471,7 @@ mod tests {
                     terminal: id,
                     calls: rig.calls.clone(),
                 };
-                let _ends = EndsOnPanic(&scene);
+                let _ends = EndsOnPanic(&scene, &rig.ending);
                 let run = Playing {
                     scene: &scene,
                     desk,
@@ -3487,7 +3479,7 @@ mod tests {
                     transcript: PathBuf::new(),
                     handoff: handoff_of(&spec),
                 };
-                run.qa_comments_wait();
+                run.comments_wait();
                 let _ = rig.ending.end();
                 run.dies_killed();
             });
@@ -3852,7 +3844,7 @@ mod tests {
                     terminal: id,
                     calls: rig.calls.clone(),
                 };
-                let _ends = EndsOnPanic(&scene);
+                let _ends = EndsOnPanic(&scene, &rig.ending);
                 let handoff = handoff_of(&spec);
                 fs::create_dir_all(handoff.parent().expect("a folder")).expect("folder");
                 fs::write(&handoff, "## Summary\nDone.\n").expect("handoff");
