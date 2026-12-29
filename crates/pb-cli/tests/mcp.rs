@@ -57,7 +57,7 @@ impl Fixture {
             &format!(
                 "#!/bin/sh\n\
                  for a in \"$@\"; do\n\
-                 [ \"$a\" = --append-system-prompt ] && printf '%s' \"$PATCHBAY_TOKEN\" > '{root}/noting' && mv '{root}/noting' '{root}/token-'\"$PATCHBAY_CONDUCTOR\"\n\
+                 [ \"$a\" = --append-system-prompt ] && printf '%s' \"$PATCHBAY_TOKEN\" > '{root}/noting-'$$ && mv '{root}/noting-'$$ '{root}/token-'\"$PATCHBAY_CONDUCTOR\"\n\
                  done\n\
                  for a in \"$@\"; do\n\
                  [ \"$a\" = --append-system-prompt ] && mkdir '{}' 2>/dev/null && {{ echo '{{\"prompt\":\"x\"}}' | '{}' hook user-prompt-submit; exit 1; }}\n\
@@ -87,12 +87,14 @@ impl Fixture {
         let fake = format!(
             "#!/bin/sh\n\
              if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
+             for a in \"$@\"; do [ \"$a\" = --append-system-prompt ] && printf '%s' \"$PATCHBAY_TOKEN\" > '{root}/noting-'$$ && mv '{root}/noting-'$$ '{root}/token-'\"$PATCHBAY_CONDUCTOR\"; done\n\
              echo '{{\"last_assistant_message\":\"Added the flag.\",\"transcript_path\":\"{transcript}\"}}' | '{patchbay}' hook stop\n\
              perl -MPOSIX -MTime::HiRes=time -e '$t = time; printf \"{{\\\"type\\\":\\\"system\\\",\\\"subtype\\\":\\\"stop_hook_summary\\\",\\\"timestamp\\\":\\\"%s.%03dZ\\\"}}\\n\", strftime(\"%Y-%m-%dT%H:%M:%S\", gmtime $t), ($t - int $t) * 1000' >> '{transcript}'\n\
              for a in \"$@\"; do [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null; done\n\
              echo '{{}}' | '{patchbay}' hook session-end\n",
             patchbay = env!("CARGO_BIN_EXE_patchbay"),
-            transcript = fixture.root.join("transcript.jsonl").display()
+            transcript = fixture.root.join("transcript.jsonl").display(),
+            root = fixture.root.display()
         );
         executable(&claude, &fake);
         fixture.claude = claude;
@@ -1504,7 +1506,6 @@ fn qa_mcp_in_the_main_conductor_closes_a_patch_paused_at_its_ask() {
 }
 
 #[test]
-#[ignore = "qa: follow_up on a paused patch points at `answer`, which is refused, and neither says to resume"]
 fn qa_the_main_conductors_follow_up_on_a_paused_patch_leads_to_resume() {
     let fixture = Fixture::new();
     let patch = fixture.waiting("check");
@@ -1534,4 +1535,110 @@ fn qa_the_main_conductors_follow_up_with_nothing_to_answer_names_no_command() {
 
     assert!(!text.contains("patchbay answer"), "{text}");
     assert!(!text.contains("`answer`"), "{text}");
+}
+
+/// The row of `patch` once it has `status`.
+fn until_status(host: &mut Host, patch: &str, status: &str) {
+    eventually(status, || {
+        (row_of(host, patch)["status"] == status).then_some(())
+    });
+}
+
+#[test]
+fn the_main_conductor_is_told_to_resume_a_patch_paused_at_its_ask() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+    done(&host.tool_result("pause", json!({"patch": patch})));
+
+    for (tool, arguments) in [
+        ("answer", json!({"ask": ask, "line": "continue"})),
+        ("continue", json!({"patch": patch, "text": "more"})),
+        ("follow_up", json!({"patch": patch, "text": "more"})),
+    ] {
+        let text = error_text(&host.tool_result(tool, arguments));
+        assert!(text.contains("paused"), "{tool}: {text}");
+        assert!(text.contains("`resume`"), "{tool}: {text}");
+        assert!(!text.contains("`answer`"), "{tool}: {text}");
+    }
+
+    done(&host.tool_result("resume", json!({"patch": patch})));
+    done(&host.tool_result("answer", json!({"ask": ask, "line": "continue"})));
+}
+
+#[test]
+fn the_main_conductor_is_told_to_resume_a_finished_patch_that_is_paused() {
+    let fixture = Fixture::finishing();
+    let patch = finished(&mut fixture.host());
+    let mut host = fixture.main_conductor();
+    done(&host.tool_result("pause", json!({"patch": patch})));
+    until_status(&mut host, &patch, "paused");
+
+    for tool in ["continue", "follow_up"] {
+        let text = error_text(&host.tool_result(tool, json!({"patch": patch, "text": "more"})));
+        assert!(text.contains("paused"), "{tool}: {text}");
+        assert!(text.contains("`resume`"), "{tool}: {text}");
+        assert!(!text.contains("hasn't finished"), "{tool}: {text}");
+    }
+
+    done(&host.tool_result("resume", json!({"patch": patch})));
+    until_status(&mut host, &patch, "finished");
+    done(&host.tool_result("continue", json!({"patch": patch, "text": "more"})));
+}
+
+#[test]
+fn a_refused_close_of_a_paused_patch_is_not_told_to_resume() {
+    let fixture = Fixture::new();
+    fixture.start_running("check", "echo x > unfinished.txt");
+    an_ask_opens(&fixture);
+    let mut host = fixture.main_conductor();
+    let ask = open_asks(&mut host).remove(0);
+    done(&host.tool_result("pause", json!({"patch": "check"})));
+
+    let refused = host.tool_result(
+        "answer",
+        json!({"ask": ask, "line": "close dropped delete"}),
+    );
+
+    let text = error_text(&refused);
+    assert!(text.contains("unfinished.txt"), "{text}");
+    assert!(!text.contains("resume"), "{text}");
+}
+
+#[test]
+fn the_main_conductors_continue_on_a_waiting_patch_is_pointed_at_answer() {
+    let fixture = Fixture::new();
+    // A session, which takes text. The first `claude` to start fails, so the
+    // patch goes before the main Conductor.
+    let mut person = fixture.host();
+    let (started, _) = person.tool("start", json!({"brief": "add a --json flag"}));
+    let patch = started["patch"].as_str().unwrap_or_default().to_string();
+    let ask = eventually("its ask opens", || {
+        open_asks_of(&mut person, &patch).into_iter().next()
+    });
+    let mut host = fixture.main_conductor();
+
+    let text = error_text(&host.tool_result("continue", json!({"patch": patch, "text": "more"})));
+
+    assert!(text.contains("`answer`"), "{text}");
+    assert!(text.contains(&ask), "{text}");
+    // The line it spells out works, and the agent reads only the text.
+    let spelled = text
+        .split('`')
+        .find(|part| part.starts_with("continue"))
+        .unwrap_or_default();
+    let line = spelled.replace("<text>", "more");
+    done(&host.tool_result("answer", json!({"ask": ask, "line": line})));
+    let log = or_panic(
+        fs::read_to_string(fixture.home.join("patches").join(&patch).join("log.jsonl")),
+        "log.jsonl",
+    );
+    let answered = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["type"] == "Answered")
+        .unwrap_or_default();
+    assert_eq!(answered["action"]["kind"], "continue", "{answered}");
+    assert_eq!(answered["text"], "more", "{answered}");
 }
