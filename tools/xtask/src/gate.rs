@@ -61,6 +61,17 @@ pub fn run(
     Ok(Outcome::Passed)
 }
 
+/// Whether the tree of `dir`, as it is now, is the one the gate last passed;
+/// none without a record.
+pub fn passed(dir: &Path) -> Result<Option<bool>> {
+    let record = record_path(dir)?;
+    match std::fs::read_to_string(&record) {
+        Ok(passed) => Ok(Some(passed == state(dir)?)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error).context("reading the gate record"),
+    }
+}
+
 /// What a pass is good for: the tree, and the merge base.
 fn state(dir: &Path) -> Result<String> {
     Ok(format!(

@@ -29,6 +29,7 @@ use tokio::sync::oneshot;
 
 pub(crate) use self::talk::Escapes;
 use self::talk::{Drawn, Heard, Moment, Talk};
+pub(crate) use self::turn::type_in;
 use super::{START_SIZE, Tail, claude_version, has_transcript, signal_number, transcript_path};
 use crate::carry::agent::{patchbay_binary, run_jobs};
 use crate::carry::{Clock, Ledger, Opening, Queue};
@@ -65,9 +66,9 @@ fn conductor_folder(tools: &ConductorTools<'_>) -> PathBuf {
 /// row leaves the patch stuck.
 const QUICK_END: Duration = Duration::from_secs(10);
 
-/// How long the Conductor gets to take a message: one that resumes a long
+/// How long a `claude` gets to take a message: one that resumes a long
 /// session is slow to start.
-const TAKEN_WITHIN: Duration = Duration::from_secs(30);
+pub(super) const TAKEN_WITHIN: Duration = Duration::from_secs(30);
 
 /// Why a patch is stuck while its Conductor, open all the same, has run no
 /// hook in [`TAKEN_WITHIN`]: `claude` runs none before its login and trust

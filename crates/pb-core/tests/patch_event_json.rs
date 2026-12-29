@@ -874,6 +874,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             now: at(2),
         },
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: plan,
             terminal: terminal_id(1),
@@ -890,6 +891,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             now: at(4),
         },
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: implement,
             terminal: terminal_id(2),

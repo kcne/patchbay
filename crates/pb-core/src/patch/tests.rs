@@ -250,6 +250,7 @@ fn terminal_started(id: &str, n: u32, terminal: TerminalId) -> PatchCommand {
 
 fn terminal_exited(id: &str, n: u32, outcome: Outcome) -> PatchCommand {
     PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key(id, n),
         terminal: terminal_id(),
@@ -263,6 +264,7 @@ fn terminal_exited(id: &str, n: u32, outcome: Outcome) -> PatchCommand {
 
 fn exited_without_outcome(id: &str, n: u32, terminal: TerminalId) -> PatchCommand {
     PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key(id, n),
         terminal,
@@ -725,6 +727,7 @@ fn commands_for_a_done_run_are_rejected() {
 
     given::<Patch>(history.clone())
         .when(PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key("plan", 1),
             terminal: other_terminal_id(),
@@ -756,6 +759,7 @@ fn a_repeat_from_a_done_runs_own_terminal_changes_nothing() {
 #[test]
 fn terminal_exited_from_another_terminal_is_rejected() {
     let when = given::<Patch>(start_live(AGENT, "impl")).when(PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("impl", 1),
         terminal: other_terminal_id(),
@@ -1011,6 +1015,7 @@ proptest! {
                     },
                     // Exits without an outcome come often, so Continue does too.
                     Some(terminal) if pick % 7 == 1 => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         outcome: None,
                         handoff: None,
@@ -1045,6 +1050,7 @@ proptest! {
                         }
                     }
                     Some(terminal) => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         outcome: Some(outcome_for(kind_of(&key), *pick)),
                         handoff: None,
@@ -1226,8 +1232,34 @@ fn terminal_exit_without_outcome_makes_run_exited_and_opens_next_ask() {
 }
 
 #[test]
+fn an_exited_ask_says_the_reason_the_daemon_gave() {
+    let text = format!(
+        "run `{}` exited before it was done: it took no turn",
+        key("impl", 1)
+    );
+
+    given::<Patch>(start_live(AGENT, "impl"))
+        .when(PatchCommand::TerminalExited {
+            exit: None,
+            reason: Some("it took no turn".to_string()),
+            key: key("impl", 1),
+            terminal: terminal_id(),
+            outcome: None,
+            handoff: None,
+            restore_point: Some(restore_point()),
+            ask: ask_id(),
+            now: at(5),
+        })
+        .then([
+            run_exited("impl", 1),
+            ask_about("impl", 1, Why::Exited, &text, 5),
+        ]);
+}
+
+#[test]
 fn an_exited_ask_names_the_exit_and_its_signal() {
     let exit = |code| PatchCommand::TerminalExited {
+        reason: None,
         exit: Some(code),
         key: key("impl", 1),
         terminal: terminal_id(),
@@ -1432,6 +1464,7 @@ fn continued_run_that_finishes_routes_as_usual() {
     ]);
 
     let when = given::<Patch>(exited).when(PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("plan", 1),
         terminal: other_terminal_id(),
@@ -1470,6 +1503,7 @@ fn continuing_an_exited_shell_step_runs_it_again_in_the_same_run() {
     ]);
 
     let when = given::<Patch>(continued_run).when(PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("tc", 1),
         terminal: other_terminal_id(),
@@ -1494,6 +1528,7 @@ fn exit_reported_again_after_the_run_exited_changes_nothing() {
     for again in [
         exited_without_outcome("impl", 1, terminal_id()),
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key("impl", 1),
             terminal: terminal_id(),
@@ -1526,6 +1561,7 @@ fn impl_live_again() -> Vec<PatchEvent> {
 #[test]
 fn exit_from_left_terminal_changes_nothing() {
     let left_exit = |outcome: Option<Outcome>| PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("impl", 1),
         terminal: terminal_id(),
@@ -1996,6 +2032,7 @@ proptest! {
                 (_, Some(key)) => match state.runs[&key].state {
                     RunState::Live { terminal } => match pick % 6 {
                         0 => PatchCommand::TerminalExited {
+                            reason: None,
                             exit: None,
                             key,
                             terminal,
@@ -2022,6 +2059,7 @@ proptest! {
                             now: at(3),
                         },
                         _ => PatchCommand::TerminalExited {
+                            reason: None,
                             exit: None,
                             key,
                             terminal,
@@ -2550,6 +2588,7 @@ fn block_count_spans_terminals_of_a_run() {
 #[test]
 fn shell_run_done_carries_patchbay_handoff() {
     let when = given::<Patch>(start_live(SHELL, "tc")).when(PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("tc", 1),
         terminal: terminal_id(),
@@ -2582,6 +2621,7 @@ fn terminal_exited_with_a_handoff_but_no_outcome_is_rejected() {
     // Only a run that ends with an outcome leaves a handoff.
     given::<Patch>(start_live(SHELL, "tc"))
         .when(PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key("tc", 1),
             terminal: terminal_id(),
@@ -2893,6 +2933,7 @@ fn handoff_path_that_isnt_utf8_is_rejected() {
         .then_err(PatchError::HandoffPathNotUtf8(path.clone()));
     given::<Patch>(start_live(SHELL, "tc"))
         .when(PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key("tc", 1),
             terminal: terminal_id(),
@@ -3627,6 +3668,7 @@ fn replay_of_follow_up_close_and_reopen_equals_live_state() {
         answer(Some("t"), follow_up("agent", AGENT)),
         terminal_started_in(2, "impl"),
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key_in(2, "impl", 1),
             terminal: terminal_id(),
@@ -4597,6 +4639,7 @@ fn qa_typed_changes_count_as_rounds() {
 fn qa_headless_exit_after_the_stop_refreshes_the_review_and_exits() {
     let mut history = impl_reviewing(REVIEWED);
     let exit = PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: key("impl", 1),
         terminal: terminal_id(),
@@ -5926,6 +5969,7 @@ proptest! {
                 }
             } else if let Some((key, terminal)) = live {
                 PatchCommand::TerminalExited {
+                    reason: None,
                     exit: None,
                     outcome: Some(Outcome::Success),
                     handoff: None,
@@ -6358,6 +6402,7 @@ proptest! {
             });
             let command = if let Some((key, terminal)) = live {
                 PatchCommand::TerminalExited {
+                    reason: None,
                     exit: None,
                     outcome: Some(Outcome::Success),
                     handoff: None,
@@ -6481,6 +6526,7 @@ fn qa_rerun_from_start_on_failed_run_restores_to_this_phases_start() {
     act(
         &mut history,
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key_in(2, "impl", 1),
             terminal: other_terminal_id(),
@@ -7907,6 +7953,7 @@ proptest! {
                 },
                 1 | 2 => match running {
                     Some((key, terminal)) => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         key,
                         terminal,
@@ -7947,6 +7994,7 @@ proptest! {
                 },
                 _ => match left {
                     Some((key, terminal)) => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         key,
                         terminal,
@@ -8442,23 +8490,185 @@ fn permission_answer_other_than_allow_or_deny_is_rejected() {
 }
 
 #[test]
-fn turn_end_stop_block_and_review_close_an_open_permission_ask() {
-    let ends = [
-        left_done("impl", 1),
+fn a_run_that_is_done_closes_its_open_permission_ask() {
+    let mut log = permission_open();
+    log.push(left_done("impl", 1));
+    let wants = fold(&log).wants();
+
+    assert!(
+        !wants.contains(&PatchWant::Ask { ask: ask_id() }),
+        "{wants:?}"
+    );
+}
+
+#[test]
+fn a_permission_ask_stays_open_and_answerable_across_a_stop_block_and_a_review() {
+    // Neither ends the run: its harness still holds the ask's hook.
+    let stops = [
         blocked("impl", 1, "fill the handoff"),
         review_requested("impl", 1, Outcome::Success, ReviewScope::Run),
     ];
 
-    for end in ends {
+    for stop in stops {
         let mut log = permission_open();
-        log.push(end);
-        let wants = fold(&log).wants();
+        log.push(stop);
+        let state = fold(&log);
 
         assert!(
-            !wants.contains(&PatchWant::Ask { ask: ask_id() }),
-            "{wants:?}"
+            state.wants().contains(&PatchWant::Ask { ask: ask_id() }),
+            "closed by a stop"
         );
+        given::<Patch>(log)
+            .when(permission_answer(Some("allow"), None))
+            .then([permission_answered("allow", None)]);
     }
+}
+
+#[test]
+fn a_reviewed_run_whose_process_is_gone_closes_its_open_permission_ask() {
+    // `claude -p` exited with a background subagent's request open: no hook
+    // is left to answer.
+    let mut log = start_live(REVIEWED, "impl");
+    log.push(permission_asked());
+    let review = AskId::from_uuid(Uuid::from_u128(77));
+    let mut exit = turn_ended("impl", 1, check("impl", 1, FILLED), false);
+    if let PatchCommand::TurnEnded { ask, .. } = &mut exit {
+        *ask = review;
+    }
+
+    act(&mut log, exit);
+
+    let mut asks = fold(&log).wants();
+    asks.retain(|want| matches!(want, PatchWant::Ask { .. }));
+    assert_eq!(asks, [PatchWant::Ask { ask: review }]);
+}
+
+proptest! {
+    /// Whatever a harness and a person do to a reviewed run, it asks one
+    /// thing at a time, only while it is live and unpaused, and the log
+    /// replays to the same state.
+    #[test]
+    fn qa_a_harness_ask_is_open_only_while_its_run_is_live(
+        picks in prop::collection::vec(0..11_u8, 0..30),
+    ) {
+        let mut log = start_live(REVIEWED, "impl");
+        log.push(session_bound("impl", 1, session(1)));
+        let mut live = fold(&log);
+        for (n, pick) in picks.into_iter().enumerate() {
+            let id = AskId::from_uuid(Uuid::from_u128(1000 + n as u128));
+            let open = |kind| log.iter().rev().find_map(|event| match event {
+                PatchEvent::AskOpened { ask, kind: asked, .. }
+                    if *asked == kind && live.has_open_ask(*ask) => Some(*ask),
+                _ => None,
+            });
+            let review = |answer, text: Option<&str>| {
+                let mut cmd = permission_answer(None, text);
+                if let PatchCommand::Answer { ask, review, next, .. } = &mut cmd {
+                    *ask = open(AskKind::Review).unwrap_or(id);
+                    *review = Some(answer);
+                    *next = id;
+                }
+                cmd
+            };
+            let mut cmd = match pick {
+                0 | 1 => permission_request_in(terminal_id()),
+                2 => valid_stop("impl", 1),
+                3 => turn_ended("impl", 1, check("impl", 1, FILLED), false),
+                4 => turn_ended("impl", 1, None, true),
+                5 => exited_without_outcome("impl", 1, terminal_id()),
+                6 => {
+                    let mut cmd = permission_answer(Some("allow"), None);
+                    if let PatchCommand::Answer { ask, .. } = &mut cmd {
+                        *ask = open(AskKind::Permission).unwrap_or(id);
+                    }
+                    cmd
+                }
+                7 => review(ReviewAnswer::Approve, None),
+                8 => pause(),
+                9 => resume(),
+                _ => limit_reached(terminal_id()),
+            };
+            match &mut cmd {
+                PatchCommand::PermissionRequested { ask, .. }
+                | PatchCommand::TurnEnded { ask, .. }
+                | PatchCommand::TerminalExited { ask, .. }
+                | PatchCommand::LimitReached { ask, .. } => *ask = id,
+                _ => {}
+            }
+            let Ok(events) = Patch::decide(&live, &cmd) else { continue };
+            for event in events {
+                live = Patch::evolve(live, &event);
+                log.push(event);
+            }
+            let asked = log.iter().filter(|event| matches!(event,
+                PatchEvent::AskOpened { ask, kind: AskKind::Permission, .. }
+                    if live.has_open_ask(*ask))).count();
+            let is_live = matches!(
+                live.run(&key("impl", 1)).map(|run| &run.state),
+                Ok(RunState::Live { .. })
+            );
+            prop_assert!(asked <= usize::from(is_live), "{asked} asked: {log:#?}");
+            prop_assert_eq!(&fold(&log), &live);
+        }
+    }
+}
+
+#[test]
+fn qa_changes_on_a_run_whose_permission_is_open_leave_no_ask_behind() {
+    // The daemon refuses this while a hook waits; after a crash none does,
+    // and the answer can come before the dead terminal is noticed.
+    let mut log = impl_reviewing(REVIEWED);
+    let permission = other_ask_id();
+    let mut request = permission_request_in(terminal_id());
+    if let PatchCommand::PermissionRequested { ask, .. } = &mut request {
+        *ask = permission;
+    }
+    act(&mut log, request);
+    let mut changes = permission_answer(None, Some("rename X"));
+    if let PatchCommand::Answer { review, next, .. } = &mut changes {
+        *review = Some(ReviewAnswer::Changes { fresh: false });
+        *next = AskId::from_uuid(Uuid::from_u128(77));
+    }
+
+    act(&mut log, changes);
+
+    assert!(
+        !fold(&log).has_open_ask(permission),
+        "the run waits for a new terminal: no hook is left to answer"
+    );
+}
+
+#[test]
+fn qa_changes_typed_in_the_terminal_leave_the_permission_open_and_answerable() {
+    let mut log = impl_reviewing(REVIEWED);
+    let permission = other_ask_id();
+    let mut request = permission_request_in(terminal_id());
+    if let PatchCommand::PermissionRequested { ask, .. } = &mut request {
+        *ask = permission;
+    }
+    act(&mut log, request);
+    let mut changes = permission_answer(None, Some("rename X"));
+    if let PatchCommand::Answer {
+        review, next, via, ..
+    } = &mut changes
+    {
+        *review = Some(ReviewAnswer::Changes { fresh: false });
+        *next = AskId::from_uuid(Uuid::from_u128(77));
+        *via = Via::Terminal;
+    }
+
+    act(&mut log, changes);
+
+    assert!(
+        fold(&log).has_open_ask(permission),
+        "the run is still live, and so is the hook"
+    );
+    let mut allow = permission_answer(Some("allow"), None);
+    if let PatchCommand::Answer { ask, .. } = &mut allow {
+        *ask = permission;
+    }
+    act(&mut log, allow);
+    assert!(!fold(&log).has_open_ask(permission));
 }
 
 #[test]

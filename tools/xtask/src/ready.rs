@@ -240,7 +240,7 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 /// The body's fields by label; an empty one is left out. A heading below a
 /// field's own, such as `### In the app` under `## Behaviour`, is part of that
 /// field unless it names a section itself.
-fn fields(body: &str) -> BTreeMap<String, String> {
+pub(crate) fn fields(body: &str) -> BTreeMap<String, String> {
     let mut sections: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     let mut section: Option<(usize, &str)> = None;
     let mut fenced = false;
@@ -287,7 +287,7 @@ fn fields(body: &str) -> BTreeMap<String, String> {
 }
 
 /// The first `name` in backticks of each list item.
-fn test_names(section: &str) -> Vec<String> {
+pub(crate) fn test_names(section: &str) -> Vec<String> {
     section
         .lines()
         .map(str::trim_start)

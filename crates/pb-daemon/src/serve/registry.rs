@@ -1203,10 +1203,11 @@ impl Registry {
         reply: oneshot::Sender<Result<Empty, RpcError>>,
     ) {
         let (host, run) = (self.tools.terminals.clone(), self.run_of(params.terminal));
-        let escapes = self.tools.escapes.clone();
+        let (escapes, typed) = (self.tools.escapes.clone(), self.tools.typed.clone());
         tokio::task::spawn_blocking(move || {
-            let typed = terminals::input((&*host, &escapes), run, params.terminal, &params.bytes);
-            let _ = reply.send(typed.map(|()| Empty {}));
+            let to = (&*host, &escapes, &typed);
+            let sent = terminals::input(to, run, params.terminal, &params.bytes);
+            let _ = reply.send(sent.map(|()| Empty {}));
         });
     }
 
@@ -1861,6 +1862,7 @@ mod tests {
                 handle: tokio::runtime::Handle::current(),
                 terminals,
                 escapes: crate::terminal_claude::Escapes::default(),
+                typed: crate::terminal_claude::Typed::default(),
                 notify: Arc::new(crate::notify::Silent),
             },
             tokens: Tokens::default(),

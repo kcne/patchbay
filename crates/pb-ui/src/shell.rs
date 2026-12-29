@@ -1,11 +1,10 @@
 //! The window: the toolbar over the dock of widgets, with the store behind them.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender};
 use std::time::Duration;
 
-use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
@@ -18,15 +17,15 @@ use pb_proto::{
 };
 use pb_theme::{Appearance, Theme};
 
-use crate::components::{GroupHead, PatchRow};
 use crate::dock::Docked;
 use crate::graph::page_graph;
 use crate::layer::{AskLayer, LayerEvent};
-use crate::layout::{Kind, Scope};
+use crate::layout::Kind;
 use crate::menus::{self, MenuState, menu_state};
 use crate::page::WorkflowGraph;
 use crate::rail::{AskRail, RailEvent, answer};
 use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
+use crate::search::{SearchEvent, SearchLayer};
 use crate::session::{Picked, SessionPane, TerminalCall, picked_run};
 use crate::sheet::{Choice, Sheet, SheetEvent};
 use crate::skin::{self, tokens, typeset};
@@ -55,6 +54,9 @@ actions!(
 /// How long the toolbar says a branch was copied.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
+/// How often the window is drawn again for the ages it shows.
+const AGE_TICK: Duration = Duration::from_secs(30);
+
 /// Keys that work without a mouse.
 pub fn bind_keys(cx: &mut App) {
     cx.on_action(|_: &menus::Quit, cx| cx.quit());
@@ -82,6 +84,7 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("cmd-8", menus::Tab8, Some("Shell")),
         gpui::KeyBinding::new("cmd-9", menus::Tab9, Some("Shell")),
         gpui::KeyBinding::new("cmd-left", GoHome, Some("Shell")),
+        gpui::KeyBinding::new("cmd-p", menus::SearchPatches, None),
         // ⏎ goes into the terminal when no card has the key; ⌘⇧E comes back out.
         gpui::KeyBinding::new("enter", FocusTerminal, Some("Shell && !terminal")),
         gpui::KeyBinding::new("cmd-shift-e", LeaveTerminal, None),
@@ -126,6 +129,10 @@ pub struct Shell {
     pub(crate) rail: Entity<AskRail>,
     /// The ask queue layer (⌘K), while it is open.
     pub(crate) layer: Option<Entity<crate::layer::AskLayer>>,
+    /// The patch search (⌘P), while it is open.
+    pub(crate) search: Option<Entity<SearchLayer>>,
+    /// The patches the tree follows for what runs on them.
+    pub(crate) followed_rows: HashSet<PatchId>,
     /// Where the terminal pane's focus lives; the rail's keys stand down while it has focus.
     pub(crate) terminal_focus: FocusHandle,
     /// Carries the rail's answers to the daemon link.
@@ -287,16 +294,21 @@ impl Shell {
                         if let (Heard::Back, Some(page)) = (&item, &shell.review) {
                             page.update(cx, |page, cx| page.refetch(cx));
                         }
-                        let moved = shell.store.update(cx, |store, cx| {
-                            let before = store.pick;
+                        let (moved, placed) = shell.store.update(cx, |store, cx| {
+                            let (pick, tree) = (store.pick, store.tree.clone());
                             store.hear(item);
                             cx.notify();
-                            store.pick != before
+                            (store.pick != pick, store.tree != tree)
                         });
+                        // A patch's place is kept from the first time it is seen.
+                        if placed {
+                            shell.changed(cx);
+                        }
                         // The list moves the pick when the picked patch leaves it.
                         if moved {
                             shell.pick_moved(cx);
                         }
+                        shell.follow_rows(cx);
                         shell.sync_pane(cx);
                         shell.sync_review_session(cx);
                     });
@@ -307,6 +319,16 @@ impl Shell {
                 cx.background_executor()
                     .timer(Duration::from_millis(50))
                     .await;
+            }
+        })
+        .detach();
+        // The rows' ages move on with nothing heard.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(AGE_TICK).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
             }
         })
         .detach();
@@ -332,6 +354,8 @@ impl Shell {
             adrift: cx.focus_handle(),
             rail,
             layer: None,
+            search: None,
+            followed_rows: HashSet::new(),
             terminal_focus: cx.focus_handle(),
             answers: None,
             watch,
@@ -515,7 +539,7 @@ impl Shell {
 
     /// A dialog or the ask queue is over the view, and has the keys.
     fn is_covered(&self) -> bool {
-        self.sheet.is_some() || self.layer.is_some()
+        self.sheet.is_some() || self.layer.is_some() || self.search.is_some()
     }
 
     /// The review page is open where the person can see it.
@@ -534,6 +558,9 @@ impl Shell {
         }
         if let Some(layer) = &self.layer {
             return layer.read(cx).focus_handle(cx);
+        }
+        if let Some(search) = &self.search {
+            return search.read(cx).focus_handle(cx);
         }
         match &self.review {
             Some(page) if self.review_in_front(cx) => page.read(cx).focus_handle(cx),
@@ -576,7 +603,7 @@ impl Shell {
     }
 
     /// The keys go to the first rail in front, else to the shell.
-    fn focus_rail(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn focus_rail(&self, window: &mut Window, cx: &mut Context<'_, Self>) {
         match self.rails_in_front(cx).first() {
             Some(rail) => rail.update(cx, |rail, cx| rail.focus_card(window, cx)),
             None => window.focus(&self.focus, cx),
@@ -663,6 +690,7 @@ impl Shell {
         if self.sheet.is_some() {
             return;
         }
+        self.close_search(window, cx);
         let back_to = window.focused(cx);
         let answering = self.rail.read(cx).answering();
         let store = self.store.clone();
@@ -699,6 +727,49 @@ impl Shell {
             cx.notify();
         });
         let back = layer
+            .read(cx)
+            .back_to
+            .clone()
+            .unwrap_or_else(|| self.focus.clone());
+        window.focus(&back, cx);
+        cx.notify();
+    }
+
+    /// ⌘P: opens the patch search over the view, or takes it down.
+    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.search.is_some() {
+            self.close_search(window, cx);
+            return;
+        }
+        if self.sheet.is_some() {
+            return;
+        }
+        self.close_queue(window, cx);
+        let back_to = window.focused(cx);
+        let store = self.store.clone();
+        let search = cx.new(|cx| SearchLayer::new(store, back_to, window, cx));
+        cx.subscribe_in(
+            &search,
+            window,
+            |shell, _, event: &SearchEvent, window, cx| {
+                shell.close_search(window, cx);
+                if let SearchEvent::Open(patch) = event {
+                    shell.pick(*patch, cx);
+                }
+            },
+        )
+        .detach();
+        let focus = search.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        self.search = Some(search);
+        cx.notify();
+    }
+
+    fn close_search(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        let Some(search) = self.search.take() else {
+            return;
+        };
+        let back = search
             .read(cx)
             .back_to
             .clone()
@@ -778,88 +849,6 @@ impl Shell {
 }
 
 impl Shell {
-    pub(crate) fn patch_list(
-        &self,
-        scope: &Scope,
-        theme: &Theme,
-        cx: &mut Context<'_, Self>,
-    ) -> AnyElement {
-        let pick = self.store.read(cx).pick;
-        let mut groups = self.store.read(cx).groups();
-        for group in &mut groups {
-            group.patches.retain(|patch| match scope {
-                Scope::Selected => Some(patch.id) == pick,
-                Scope::All { repo } => repo.as_ref().is_none_or(|repo| patch.repo == *repo),
-                Scope::Pinned { patch: pinned } => patch.id == *pinned,
-            });
-        }
-        groups.retain(|group| !group.patches.is_empty());
-        let mut list = div()
-            .id("patch-list")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .pb(px(pb_theme::SPACE_2));
-        for group in groups {
-            list = list.child(GroupHead::new(group.kind, group.patches.len()).theme(theme.clone()));
-            for patch in &group.patches {
-                let id = patch.id;
-                list = list.child(
-                    PatchRow::new(patch, group.kind)
-                        .picked(pick == Some(id))
-                        .on_click(cx.listener(move |shell, _, window, cx| {
-                            // The arrows move the pick again, even after ⌘← gave them to the card.
-                            window.focus(&shell.focus, cx);
-                            shell.pick(id, cx);
-                        }))
-                        .theme(theme.clone()),
-                );
-            }
-        }
-        // The Home row stays put above the list as it scrolls.
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .pt(px(pb_theme::SPACE_2))
-            .child(self.home_row(theme, cx))
-            .child(list)
-            .into_any_element()
-    }
-
-    /// The pinned Home row: the queue of every patch, with the open-ask count.
-    fn home_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
-        let store = self.store.read(cx);
-        let total = store.open_total();
-        let at_home = store.pick.is_none();
-        let (hover, wash) = (theme.bg_hover, theme.bg_selected);
-        typeset(div(), pb_theme::BODY)
-            .id("home-row")
-            .debug_selector(|| "home-row".to_string())
-            .h(px(pb_theme::SIZE_ROW))
-            .px(px(pb_theme::SPACE_3))
-            .flex()
-            .items_center()
-            .gap(px(pb_theme::SPACE_2))
-            .rounded(px(pb_theme::RADIUS_1))
-            .when(at_home, |row| row.bg(wash))
-            .hover(|row| row.bg(hover))
-            .text_color(if at_home { theme.text_1 } else { theme.text_2 })
-            .on_click(cx.listener(|shell, _, window, cx| {
-                shell.go_home(cx);
-                shell.focus_rail(window, cx);
-            }))
-            .child(div().flex_1().child("Home"))
-            .when(total > 0, |row| {
-                row.child(
-                    typeset(div(), pb_theme::MONO_XS)
-                        .text_color(theme.needs_you)
-                        .child(total.to_string()),
-                )
-            })
-            .into_any_element()
-    }
-
     /// The picked patch's page: the tab bar, the workflow graph, and the
     /// selected tab's terminal.
     pub(crate) fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
@@ -1213,7 +1202,7 @@ impl Shell {
         ]
         .map(|(label, how, then)| (label.to_string(), Choice::Close(how, then)))
         .to_vec();
-        let title = format!("Close {}", patch.name);
+        let title = format!("Close {}", crate::tree::name(&patch));
         let sheet = cx.new(|cx| Sheet::new(title, Some(patch.id), choices, cx));
         self.open_sheet(sheet, window, cx);
     }
@@ -1249,6 +1238,7 @@ impl Shell {
         .detach();
         // One thing over the view at a time.
         self.close_queue(window, cx);
+        self.close_search(window, cx);
         if self.sheet.is_none() {
             self.sheet_back = window.focused(cx);
         }
@@ -1372,7 +1362,7 @@ impl Shell {
                 let name = patches
                     .iter()
                     .find(|patch| patch.id == close.patch)
-                    .map_or("The patch", |patch| &patch.name);
+                    .map_or_else(|| "The patch".to_string(), crate::tree::name);
                 let title = format!("{name} has unfinished work");
                 let patch = Some(close.patch);
                 let sheet = cx.new(|cx| {
@@ -1468,7 +1458,7 @@ impl Shell {
         if let Some(patch) = self.open_patch(cx) {
             let copied = self.copied.as_ref().is_some_and(|(id, _)| *id == patch.id);
             toolbar = toolbar
-                .patch(&patch.repo, &patch.name, &patch.branch)
+                .patch(&patch.repo, &crate::tree::name(&patch), &patch.branch)
                 .copied(copied)
                 .on_copy(cx.listener(|shell, _, _, cx| shell.copy_branch(cx)));
         }
@@ -1700,11 +1690,13 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &menus::Tab9, window, cx| {
                 this.tab_at(8, window, cx);
             }))
+            .on_action(cx.listener(|this, _: &menus::SearchPatches, window, cx| {
+                this.toggle_search(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &menus::About, window, cx| this.about(window, cx)))
             // The ask card's keys; a terminal that has focus keeps them for itself.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if this.layer.is_none()
-                    && this.sheet.is_none()
+                if !this.is_covered()
                     && !this.adrift.is_focused(window)
                     && !this.in_terminal(window, cx)
                     && let Some(rail) = this.keyed_rail(window, cx)
@@ -1728,6 +1720,7 @@ impl Render for Shell {
             .child(div().flex_1().min_h(px(0.0)).child(self.dock.area.clone()))
             .child(div().track_focus(&self.adrift))
             .children(self.layer.clone().map(deferred))
+            .children(self.search.clone().map(deferred))
             .children(self.sheet.clone().map(deferred))
     }
 }
@@ -1910,8 +1903,8 @@ mod tests {
         assert_eq!(
             walked,
             [
-                "patch-6", "patch-1", "patch-2", "patch-3", "patch-3", "patch-2", "patch-1",
-                "patch-6", "patch-6"
+                "patch-1", "patch-2", "patch-3", "patch-6", "patch-6", "patch-3", "patch-2",
+                "patch-1", "patch-1"
             ]
         );
     }
@@ -1977,9 +1970,10 @@ mod tests {
     fn a_pick_the_list_moves_is_followed_by_the_page(cx: &mut TestAppContext) {
         let (tell, heard) = mpsc::channel();
         let (watch, watched) = mpsc::channel();
+        // Finished, so the tree follows neither for what runs on it.
         let _ = tell.send(Heard::Patches(vec![
-            patch(1, "running"),
-            patch(2, "running"),
+            patch(1, "finished"),
+            patch(2, "finished"),
         ]));
         cx.update(|cx| {
             gpui_component::init(cx);
@@ -1999,7 +1993,7 @@ mod tests {
         assert_eq!(followed, [patch(1, "running").id]);
 
         // patch-1 is closed: the list drops it and picks patch-2.
-        let _ = tell.send(Heard::Patches(vec![patch(2, "running")]));
+        let _ = tell.send(Heard::Patches(vec![patch(2, "finished")]));
         cx.executor().advance_clock(Duration::from_millis(200));
         cx.run_until_parked();
 

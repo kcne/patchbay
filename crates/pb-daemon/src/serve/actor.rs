@@ -43,7 +43,7 @@ use crate::shell::ForegroundShell;
 use crate::skills::user_home;
 use crate::stop::{Ending, Endings};
 use crate::terminal_claude::{
-    ClaudeRuns, Conductor, ConductorTools, Escapes, TerminalClaude, close_conductor,
+    ClaudeRuns, Conductor, ConductorTools, Escapes, TerminalClaude, Typed, close_conductor,
 };
 use crate::workflow_file::warnings;
 use crate::world::{RandomIds, RepoRestorePoints, SystemClock};
@@ -63,6 +63,8 @@ pub(super) struct Actors {
     pub(super) terminals: Arc<dyn TerminalHost>,
     /// The Escs sent to them.
     pub(super) escapes: Escapes,
+    /// Which of them a person typed into.
+    pub(super) typed: Typed,
     /// Tells a person an ask opened.
     pub(super) notify: Arc<dyn Notify>,
 }
@@ -209,9 +211,17 @@ impl LiveCommands for Live<'_, '_> {
                 continue;
             };
             let params = answer.params;
+            let review = match params.review.map(asks::review).transpose() {
+                Ok(review) => review,
+                Err(error) => {
+                    let _ = reply.send(Err(error));
+                    continue;
+                }
+            };
             let recorded = record(LiveAnswer {
                 ask: params.ask,
-                acts: params.action.is_some() || params.review.is_some(),
+                acts: params.action.is_some(),
+                review,
                 choice: params.choice,
                 text: params.text,
                 by: answer.by,
@@ -554,7 +564,8 @@ fn carry(
                 ending,
                 hooks(),
             )
-            .with_home(home.clone()),
+            .with_home(home.clone())
+            .with_typed(tools.typed.clone()),
             conductor: Some(&conductor),
         },
         claude: &program,

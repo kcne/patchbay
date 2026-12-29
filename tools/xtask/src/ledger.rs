@@ -72,12 +72,19 @@ pub struct Usage {
     pub cache_write_tokens: u64,
 }
 
+impl Usage {
+    /// Every token of the run, cached ones included.
+    pub(crate) fn total(&self) -> u64 {
+        self.input_tokens + self.output_tokens + self.cache_read_tokens + self.cache_write_tokens
+    }
+}
+
 /// Brings the ledger up to date with the sources and returns every row.
 ///
 /// A row is never dropped: one whose log is gone stays as it was, and one
 /// whose transcript or commit is gone keeps the tokens or version it had.
 pub fn update(sources: &Sources) -> Result<Vec<Row>> {
-    let file = sources.repo.join(".ledger/runs.jsonl");
+    let file = path(&sources.repo);
     let mut rows = read_ledger(&file)?;
     let transcripts = find_transcripts(&sources.transcripts)?;
     let repo = canonical(&sources.repo);
@@ -146,10 +153,7 @@ pub fn summary(rows: &[Row]) -> String {
             total.seconds += to.as_second() - from.as_second();
         }
         if let Some(used) = row.usage {
-            *total.tokens.get_or_insert(0) += used.input_tokens
-                + used.output_tokens
-                + used.cache_read_tokens
-                + used.cache_write_tokens;
+            *total.tokens.get_or_insert(0) += used.total();
         } else if !row.sessions.is_empty() {
             total.unknown += 1;
         }
@@ -186,13 +190,13 @@ fn step_of(key: &str) -> String {
 }
 
 /// The `#n` a run key ends on.
-fn run_number(key: &str) -> u32 {
+pub(crate) fn run_number(key: &str) -> u32 {
     key.rsplit_once('#')
         .and_then(|(_, n)| n.parse().ok())
         .unwrap_or(1)
 }
 
-fn read_ledger(file: &Path) -> Result<BTreeMap<(String, String), Row>> {
+pub(crate) fn read_ledger(file: &Path) -> Result<BTreeMap<(String, String), Row>> {
     let text = match fs::read_to_string(file) {
         Ok(text) => text,
         Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
@@ -207,6 +211,11 @@ fn read_ledger(file: &Path) -> Result<BTreeMap<(String, String), Row>> {
             Ok(((row.patch.clone(), row.run.clone()), row))
         })
         .collect()
+}
+
+/// Where the ledger is, under the main checkout.
+pub(crate) fn path(repo: &Path) -> PathBuf {
+    repo.join(".ledger/runs.jsonl")
 }
 
 /// Writes beside the ledger and renames, so a stopped run leaves the old one.

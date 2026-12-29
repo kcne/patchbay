@@ -385,6 +385,9 @@ pub enum PatchCommand {
         terminal: TerminalId,
         /// The terminal's exit code, when it left one.
         exit: Option<i32>,
+        /// Why it ended, when the daemon knows more than the code: the ask
+        /// that opens says it.
+        reason: Option<String>,
         outcome: Option<Outcome>,
         handoff: Option<HandoffRef>,
         restore_point: Option<CommitSha>,
@@ -1283,6 +1286,7 @@ impl Decider for Patch {
                 key,
                 terminal,
                 exit,
+                reason,
                 outcome,
                 handoff,
                 restore_point,
@@ -1297,6 +1301,7 @@ impl Decider for Patch {
                     restore_point: restore_point.clone(),
                     exited: false,
                     exit: *exit,
+                    reason: reason.clone(),
                 },
                 *ask,
                 *now,
@@ -1499,6 +1504,11 @@ impl PatchState {
     /// The patch's own terminals, oldest first, closed ones too.
     pub fn patch_terminals(&self) -> &[PatchTerminal] {
         &self.terminals
+    }
+
+    /// Whether `ask` is open.
+    pub fn has_open_ask(&self, ask: AskId) -> bool {
+        self.asks.iter().any(|open| open.ask == ask)
     }
 
     /// The edges the current phase took, in order, repeats kept.
@@ -2176,7 +2186,7 @@ impl PatchState {
         }];
         // A run waiting for review isn't stuck: its review ask stands.
         if run.review.is_none() {
-            events.extend(self.exited_ask(ask, key, ending.exit, now));
+            events.extend(self.exited_ask(ask, key, ending.exit, ending.reason.as_deref(), now));
         }
         Ok(events)
     }
@@ -2303,9 +2313,9 @@ impl PatchState {
             .find(|open| waits_in_harness(open.kind) && open.run.as_ref() == Some(key))
     }
 
-    /// Run `key` ended or reached a decision point: the harness is no longer
-    /// waiting, so its `permission` or `question` ask leaves the queue with
-    /// no event.
+    /// Run `key` ended, or waits for a new terminal with comments: the harness
+    /// is no longer waiting, so its `permission` or `question` ask leaves the
+    /// queue with no event.
     fn close_harness_ask(&mut self, key: &RunKey) {
         self.asks
             .retain(|open| !(waits_in_harness(open.kind) && open.run.as_ref() == Some(key)));
@@ -2343,18 +2353,23 @@ impl PatchState {
         ask: AskId,
         key: &RunKey,
         exit: Option<i32>,
+        reason: Option<&str>,
         now: Timestamp,
     ) -> Option<PatchEvent> {
         if self.next_ask_open() {
             return None;
         }
-        let text = match exit {
+        let mut text = match exit {
             Some(code) => format!(
                 "run `{key}` exited ({}) before it was done",
                 describe_exit(code)
             ),
             None => format!("run `{key}` exited before it was done"),
         };
+        if let Some(reason) = reason {
+            text.push_str(": ");
+            text.push_str(reason);
+        }
         Some(next_ask(ask, key.clone(), Why::Exited, text, now))
     }
 
@@ -2701,7 +2716,8 @@ impl PatchState {
                     // A passed stop ends the turn; the next one logs afresh.
                     run.logged = None;
                 }
-                self.close_harness_ask(key);
+                // The run isn't over: a background subagent's hook may still
+                // wait, so its ask stays open.
             }
             PatchEvent::OutcomeReported { key, outcome, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
@@ -2712,7 +2728,6 @@ impl PatchState {
                 if let Some(run) = self.runs.get_mut(key) {
                     run.blocks = run.blocks.saturating_add(1);
                 }
-                self.close_harness_ask(key);
             }
             PatchEvent::HandoffWritten { key, path, sha, .. } => {
                 if let Some(run) = self.runs.get_mut(key) {
@@ -2758,6 +2773,10 @@ impl PatchState {
                 self.answering = None;
                 if let Some(run) = self.runs.get_mut(key) {
                     run.continued(text, *by);
+                }
+                // Without text the run stays live, and its harness may wait.
+                if text.is_some() {
+                    self.close_harness_ask(key);
                 }
             }
         }
@@ -3071,6 +3090,8 @@ struct Ending {
     exited: bool,
     /// The exit code its terminal left.
     exit: Option<i32>,
+    /// Why its terminal ended, as the daemon told it.
+    reason: Option<String>,
 }
 
 /// What a fresh run starts with beyond its step: a note, or a session to

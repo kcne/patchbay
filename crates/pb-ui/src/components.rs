@@ -1,14 +1,12 @@
 //! The components the first screen needs, styled only through `pb-theme` tokens.
 
 use gpui::{
-    App, ClickEvent, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder as _, px,
+    App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce, SharedString,
+    Styled, Window, div, prelude::FluentBuilder as _, px,
 };
-use pb_proto::PatchSummary;
-use pb_theme::{SIZE_GROUP_HEAD, SIZE_LED, SIZE_ROW, SPACE_2, SPACE_3, Theme};
+use pb_theme::{SIZE_LED, SPACE_2, SPACE_3, Theme};
 
 use crate::skin::{tokens, typeset};
-use crate::store::{GroupKind, identity_mark};
 
 /// The colour a state shows in; amber is "needs you now" and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -18,17 +16,6 @@ pub enum Tone {
     Running,
     Quiet,
     Failed,
-}
-
-impl From<GroupKind> for Tone {
-    fn from(kind: GroupKind) -> Self {
-        match kind {
-            GroupKind::NeedsYou => Tone::NeedsYou,
-            GroupKind::Stuck => Tone::Failed,
-            GroupKind::Running | GroupKind::Finished => Tone::Running,
-            GroupKind::Waiting | GroupKind::Paused => Tone::Quiet,
-        }
-    }
 }
 
 fn tone_color(theme: &Theme, tone: Tone) -> gpui::Hsla {
@@ -157,185 +144,5 @@ impl RenderOnce for Key {
             .when_some(self.hint, |key, hint| {
                 key.child(typeset(div(), pb_theme::MONO_XS).text_color(fg).child(hint))
             })
-    }
-}
-
-/// A group's head in the patch list.
-#[derive(IntoElement)]
-pub struct GroupHead {
-    kind: GroupKind,
-    count: usize,
-    theme: Option<Theme>,
-}
-
-impl GroupHead {
-    pub fn new(kind: GroupKind, count: usize) -> Self {
-        Self {
-            kind,
-            count,
-            theme: None,
-        }
-    }
-
-    pub fn theme(mut self, theme: Theme) -> Self {
-        self.theme = Some(theme);
-        self
-    }
-}
-
-pub fn group_name(kind: GroupKind) -> &'static str {
-    match kind {
-        GroupKind::NeedsYou => "Needs you",
-        GroupKind::Stuck => "Stuck",
-        GroupKind::Running => "Running",
-        GroupKind::Waiting => "Waiting",
-        GroupKind::Paused => "Paused",
-        GroupKind::Finished => "Finished",
-    }
-}
-
-impl RenderOnce for GroupHead {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = self.theme.unwrap_or_else(|| tokens(cx));
-        let color = match self.kind {
-            GroupKind::NeedsYou => theme.needs_you,
-            GroupKind::Stuck => theme.failed,
-            _ => theme.text_3,
-        };
-        typeset(div(), pb_theme::EYEBROW)
-            .h(px(SIZE_GROUP_HEAD))
-            .px(px(SPACE_3))
-            .flex()
-            .items_center()
-            .justify_between()
-            .text_color(color)
-            .child(group_name(self.kind).to_uppercase())
-            .child(typeset(div(), pb_theme::MONO_XS).child(self.count.to_string()))
-    }
-}
-
-type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
-
-/// One patch in the list. Keeps room on the right for a time (#286).
-#[derive(IntoElement)]
-pub struct PatchRow {
-    summary: PatchSummary,
-    kind: GroupKind,
-    picked: bool,
-    on_click: Option<OnClick>,
-    theme: Option<Theme>,
-}
-
-impl PatchRow {
-    pub fn new(summary: &PatchSummary, kind: GroupKind) -> Self {
-        Self {
-            summary: summary.clone(),
-            kind,
-            picked: false,
-            on_click: None,
-            theme: None,
-        }
-    }
-
-    pub fn picked(mut self, picked: bool) -> Self {
-        self.picked = picked;
-        self
-    }
-
-    /// Runs when the row is clicked; the list picks the row with it.
-    pub fn on_click(
-        mut self,
-        handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        self.on_click = Some(Box::new(handler));
-        self
-    }
-
-    pub fn theme(mut self, theme: Theme) -> Self {
-        self.theme = Some(theme);
-        self
-    }
-}
-
-impl RenderOnce for PatchRow {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let theme = self.theme.unwrap_or_else(|| tokens(cx));
-        let mark = identity_color(&theme, identity_mark(&self.summary.id));
-        let washed = match self.kind {
-            GroupKind::NeedsYou => theme.needs_you_wash,
-            GroupKind::Stuck => theme.failed_wash,
-            _ => gpui::transparent_black(),
-        };
-        let background = if self.picked {
-            theme.bg_selected
-        } else {
-            washed
-        };
-        let name_color = name_color(&theme, self.kind, self.picked);
-        let hover = theme.bg_hover;
-        let step = self
-            .summary
-            .step
-            .as_ref()
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let selector = format!("patch-row-{}", self.summary.name);
-        div()
-            .id(ElementId::Name(self.summary.id.to_string().into()))
-            .debug_selector(|| selector)
-            .when_some(self.on_click, |row, handler| row.on_click(handler))
-            .h(px(SIZE_ROW))
-            .px(px(SPACE_3))
-            .flex()
-            .items_center()
-            .gap(px(SPACE_2))
-            .rounded(px(pb_theme::RADIUS_1))
-            .bg(background)
-            .hover(|row| row.bg(hover))
-            .child(
-                div()
-                    .size(px(pb_theme::SIZE_ID_MARK))
-                    .flex_none()
-                    .rounded(px(pb_theme::RADIUS_MARK))
-                    .bg(mark),
-            )
-            .child(Led::new(Tone::from(self.kind)).theme(theme.clone()))
-            .child(
-                typeset(div(), pb_theme::BODY)
-                    .flex_1()
-                    .truncate()
-                    .text_color(name_color)
-                    .child(self.summary.name),
-            )
-            .child(
-                typeset(div(), pb_theme::MONO_XS)
-                    .text_color(theme.text_3)
-                    .child(step),
-            )
-    }
-}
-
-/// A washed or picked row names its patch in `text-1`, the rest in `text-2`.
-fn name_color(theme: &Theme, kind: GroupKind, picked: bool) -> gpui::Hsla {
-    let washed = matches!(kind, GroupKind::NeedsYou | GroupKind::Stuck);
-    if picked || washed {
-        theme.text_1
-    } else {
-        theme.text_2
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_washed_or_picked_row_names_its_patch_in_text_1() {
-        let theme = Theme::dark();
-
-        assert_eq!(name_color(&theme, GroupKind::NeedsYou, false), theme.text_1);
-        assert_eq!(name_color(&theme, GroupKind::Stuck, false), theme.text_1);
-        assert_eq!(name_color(&theme, GroupKind::Running, true), theme.text_1);
-        assert_eq!(name_color(&theme, GroupKind::Running, false), theme.text_2);
     }
 }
