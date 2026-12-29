@@ -93,6 +93,8 @@ impl CarriedPatch {
         let brief = self.brief_text();
         let conductor = world.agents.turn_terminal().filter(|_| self.session);
         let mut running = None;
+        // When Claude Code last took a message.
+        let mut prompted: Option<Timestamp> = None;
         let mut launch = None;
         let mut turn = None;
         if conductor.is_some() {
@@ -239,6 +241,7 @@ impl CarriedPatch {
                     }
                     // Under review it idled; a message sets it working again.
                     if call.params.event == "user-prompt-submit" {
+                        prompted = Some(now);
                         running.get_or_insert_with(Running::enter);
                     }
                     // Where the run's terminal stays open, a stop that
@@ -343,13 +346,22 @@ impl CarriedPatch {
                             (&mut interrupts, &mut held, !terminal_run),
                             sent,
                         ),
-                        AgentSignal::TranscriptInterrupted(line) => self.transcript_interrupted(
-                            log,
-                            hook_world,
-                            key,
-                            (&mut interrupts, &mut held),
-                            line,
-                        ),
+                        AgentSignal::TranscriptInterrupted(line) => {
+                            // Under review it idles again, with no stop to say
+                            // so, unless a message came after the interrupt.
+                            if self.review_ask(key).is_some()
+                                && prompted.is_none_or(|prompted| line.at >= prompted)
+                            {
+                                running = None;
+                            }
+                            self.transcript_interrupted(
+                                log,
+                                hook_world,
+                                key,
+                                (&mut interrupts, &mut held),
+                                line,
+                            )
+                        }
                         _ => Ok(false),
                     };
                     match changed {
