@@ -342,7 +342,11 @@ impl StopHooks {
                 self.over = true;
                 self.blocked = false;
             }
-            TurnStep::GoesOn | TurnStep::Interrupted | TurnStep::Failed => self.blocked = false,
+            // Claude Code doesn't write a summary for every block, so a reply
+            // after one spends it too.
+            TurnStep::GoesOn | TurnStep::Replied | TurnStep::Interrupted | TurnStep::Failed => {
+                self.blocked = false;
+            }
             _ => {}
         }
     }

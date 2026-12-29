@@ -138,6 +138,12 @@ pub enum TurnStep {
     /// What a turn answers: it began. The one sign that a message which left
     /// the queue got its turn.
     Began,
+    /// The model replied, so the turn goes on: a [`Blocked`] before it is
+    /// spent, even if no [`StopsRan`] followed.
+    ///
+    /// [`Blocked`]: TurnStep::Blocked
+    /// [`StopsRan`]: TurnStep::StopsRan
+    Replied,
     /// A `Stop` hook blocked: the turn goes on once all of them have run.
     Blocked,
     /// All `Stop` hooks have run. The turn is over, unless one [`Blocked`].
@@ -231,6 +237,8 @@ fn turn_line_of(line: &[u8]) -> Option<TurnLine> {
         "queue-operation" => TurnStep::Queue(queue_step_of(&entry)?),
         "user" => user_step_of(&entry)?,
         "assistant" if entry["isApiErrorMessage"] == true => TurnStep::Failed,
+        // "<synthetic>" are Claude Code's own words.
+        "assistant" if entry["message"]["model"].as_str()? != "<synthetic>" => TurnStep::Replied,
         "system" => system_step_of(&entry)?,
         _ => return None,
     };
