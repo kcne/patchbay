@@ -957,7 +957,8 @@ pub enum PatchError {
     /// The Conductor answered an ask about a run on its own session.
     #[error("the Conductor can't answer an ask about its own run `{0}`: a person does")]
     OwnRunsAsk(RunKey),
-    /// Patchbay can't answer an ask on a paused patch; only a person can.
+    /// Only a person answers an ask on a paused patch; the main Conductor may
+    /// only close it (D56).
     #[error("the patch is paused")]
     Paused,
     /// The patch was already opened.
