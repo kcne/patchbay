@@ -350,8 +350,12 @@ impl Fixture {
             "serve did not run",
         );
         // Guarded before the wait: a socket that never answers fails the test.
-        let daemon = Daemon { child };
+        let mut daemon = Daemon { child };
         eventually("the socket answers", || {
+            if let Some(status) = or_panic(daemon.child.try_wait(), "serve's status") {
+                let said = fs::read_to_string(self.root.join("serve.err")).unwrap_or_default();
+                panic!("serve ended with {status}: {said}");
+            }
             UnixStream::connect(&socket).ok().map(drop)
         });
         daemon

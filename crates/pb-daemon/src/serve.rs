@@ -310,4 +310,26 @@ mod tests {
         winner.join().expect("joined");
         assert_eq!(named, std::process::id().to_string());
     }
+
+    #[test]
+    fn a_lock_that_outlives_its_killed_daemon_for_a_moment_is_taken() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let path = home.path().join("patchbayd.lock");
+        let mut ended = std::process::Command::new("true").spawn().expect("true");
+        let dead = ended.id();
+        ended.wait().expect("waited");
+        fs::write(&path, dead.to_string()).expect("the killed daemon's pid");
+        // As a child it forked just before it was killed does.
+        let kept = File::open(&path).expect("the lock file");
+        kept.lock().expect("locked");
+        let child = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(kept);
+        });
+
+        let taken = DaemonLock::take(&path);
+
+        child.join().expect("joined");
+        assert!(taken.is_ok(), "{:?}", taken.err());
+    }
 }
