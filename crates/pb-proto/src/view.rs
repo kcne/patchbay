@@ -46,10 +46,11 @@ pub struct PatchSummary {
     pub open_asks: u32,
     pub status: PatchStatus,
     /// When the patch's status last changed (RFC 3339). The Unix epoch
-    /// when `stuck` is set: the daemon can't read the patch, so the time is
-    /// unknown and a client should not show an age.
+    /// when the daemon can't read the patch: the time is unknown and a client
+    /// should not show an age.
     pub status_since: Timestamp,
-    /// Set while the daemon can't carry the patch on.
+    /// Set while the daemon can't carry the patch on, or while its Conductor
+    /// hasn't reached its session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<Stuck>,
 }

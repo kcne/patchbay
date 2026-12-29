@@ -1365,12 +1365,12 @@
           "$ref": "#/$defs/PatchStatus"
         },
         "status_since": {
-          "description": "When the patch's status last changed (RFC 3339). The Unix epoch\nwhen `stuck` is set: the daemon can't read the patch, so the time is\nunknown and a client should not show an age.",
+          "description": "When the patch's status last changed (RFC 3339). The Unix epoch\nwhen the daemon can't read the patch: the time is unknown and a client\nshould not show an age.",
           "type": "string",
           "format": "date-time"
         },
         "stuck": {
-          "description": "Set while the daemon can't carry the patch on.",
+          "description": "Set while the daemon can't carry the patch on, or while its Conductor\nhasn't reached its session.",
           "anyOf": [
             {
               "$ref": "#/$defs/Stuck"
