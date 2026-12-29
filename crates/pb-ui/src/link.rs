@@ -1094,7 +1094,7 @@ mod tests {
                 .expect("the input reaches the daemon");
             let request: Value = serde_json::from_str(&line).expect("json");
             if request["method"] == "terminal.input" {
-                let bytes = request["params"]["bytes_b64"].as_str().expect("bytes");
+                let bytes = request["params"]["bytes"].as_str().expect("bytes");
                 return base64::engine::general_purpose::STANDARD
                     .decode(bytes)
                     .expect("base64");
@@ -1111,7 +1111,8 @@ mod tests {
 
     #[test]
     fn typing_is_sent_while_the_daemon_is_quiet() {
-        const KEYS: u8 = 20;
+        const KEYS: u8 = 10;
+        const GAP: Duration = Duration::from_millis(20);
         let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
         let socket = tmp.path().join("d.sock");
         let (seen_tx, seen) = mpsc::channel();
@@ -1125,16 +1126,18 @@ mod tests {
             Heard::Patches(_)
         ) {}
 
-        // One key at a time: each is typed while the link waits for an event.
-        let typed = std::time::Instant::now();
+        // A gap before each key, so the link is back in its wait when the key is typed.
+        let mut took = Duration::ZERO;
         for byte in 0..KEYS {
+            while seen.recv_timeout(GAP).is_ok() {}
+            let typed = std::time::Instant::now();
             call.send(key(byte)).expect("type");
             assert_eq!(next_input(&seen), [byte]);
+            took += typed.elapsed();
         }
 
-        let took = typed.elapsed();
         assert!(
-            took < WAIT * u32::from(KEYS) / 2,
+            took < WAIT * u32::from(KEYS) / 4,
             "{KEYS} keys took {took:?}: they waited for the event wait"
         );
         drop(heard);
