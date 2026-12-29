@@ -16893,3 +16893,221 @@ fn the_main_conductor_cannot_go_past_a_run_cap() {
     assert!(error.message.contains("person"), "{error:?}");
     or_panic(client.answer(ask, rerun), "a person goes past it");
 }
+
+/// Closes `patch` with delete, confirmed: what the main Conductor may never
+/// do over unfinished work.
+fn delete_anyway(patch: &str) -> Method {
+    Method::PatchClose(pb_proto::PatchClose {
+        patch: patch_id(patch),
+        resolution: Resolution::Dropped,
+        cleanup: Cleanup::Delete,
+        confirm: true,
+    })
+}
+
+#[test]
+fn qa_the_main_conductor_deletes_no_commits_and_no_locked_workdir() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let commit = "echo hi > new.txt; git add new.txt; \
+                  git -c user.name=qa -c user.email=qa@example.com commit -qm work";
+    let lock = "git worktree lock .";
+
+    for (name, command) in [("commits", commit), ("locked", lock)] {
+        let patch = or_panic(
+            main.start(fixture.start_params(&shell_flow(command), name)),
+            "patch.start",
+        );
+        let ask = main.ask_of(&patch).id;
+        let workdir = workdir_of(&fixture, &patch);
+
+        let error = main.refusal_of(delete_anyway(&patch));
+
+        assert_eq!(error.code, code::UNFINISHED_WORK, "{name}: {error:?}");
+        assert!(Path::new(&workdir).exists(), "{name}");
+        assert_eq!(main.ask_of(&patch).id, ask, "{name}: the ask is open still");
+        assert_eq!(events_named(&fixture, &patch, "PatchClosed").len(), 0);
+    }
+}
+
+#[test]
+fn qa_the_main_conductor_deletes_no_work_of_a_running_or_paused_patch() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = or_panic(
+        main.start(fixture.start_params(&shell_flow("echo hi > dirty.txt; sleep 60"), "busy")),
+        "patch.start",
+    );
+    let dirty = eventually("the step wrote", || {
+        let ready = events_named(&fixture, &patch, "WorkdirReady");
+        let dirty = Path::new(ready.first()?["path"].as_str()?).join("dirty.txt");
+        dirty.exists().then_some(dirty)
+    });
+
+    let running = main.refusal_of(delete_anyway(&patch));
+    assert_eq!(running.code, code::UNFINISHED_WORK, "{running:?}");
+    assert_eq!(events_named(&fixture, &patch, "RunExited").len(), 0);
+
+    or_panic(main.pause(&patch), "patch.pause");
+    let paused = main.refusal_of(delete_anyway(&patch));
+
+    assert_eq!(paused.code, code::UNFINISHED_WORK, "{paused:?}");
+    assert!(dirty.exists());
+    assert_eq!(main.listed(&patch).status, PatchStatus::Paused);
+}
+
+#[test]
+fn qa_after_a_restart_the_main_conductor_still_deletes_no_kept_work() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = or_panic(
+        main.start(fixture.start_params(&shell_flow("echo hi > dirty.txt"), "kept")),
+        "patch.start",
+    );
+    main.ask_of(&patch);
+    let workdir = workdir_of(&fixture, &patch);
+    or_panic(
+        main.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    drop(daemon);
+    or_panic(
+        fs::remove_file(fixture.root.join("login/main-token")),
+        "the old token",
+    );
+
+    // The log with its `by` reads back.
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    assert_eq!(main.listed(&patch).status, PatchStatus::Closed);
+    let error = main.refusal_of(delete_anyway(&patch));
+
+    assert_eq!(error.code, code::UNFINISHED_WORK, "{error:?}");
+    assert!(Path::new(&workdir).join("dirty.txt").exists());
+    or_panic(main.reopen(&patch), "patch.reopen");
+    by_main_conductor(&fixture, &patch, "PatchReopened");
+}
+
+#[test]
+fn qa_a_second_initialize_without_the_token_is_still_the_main_conductor() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = or_panic(
+        main.start(fixture.start_params(&shell_flow("echo hi > dirty.txt"), "check")),
+        "patch.start",
+    );
+    main.ask_of(&patch);
+
+    main.initialize("patchbay-cli");
+
+    let error = main.refusal_of(delete_anyway(&patch));
+    assert_eq!(error.code, code::UNFINISHED_WORK, "{error:?}");
+    or_panic(main.pause(&patch), "patch.pause");
+    by_main_conductor(&fixture, &patch, "PatchPaused");
+}
+
+#[test]
+fn qa_the_main_conductor_reopens_a_patch_three_times_and_no_more() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut person = fixture.connect();
+    let mut main = as_main_conductor(&fixture);
+    let patch = patch_at_its_ask(&fixture, &mut main, "again");
+    let close = |main: &mut Client| {
+        or_panic(
+            main.close(&patch, Resolution::Done, Cleanup::Keep, false),
+            "patch.close",
+        );
+    };
+
+    for _ in 0..3 {
+        close(&mut main);
+        or_panic(main.reopen(&patch), "patch.reopen");
+        main.ask_of(&patch);
+    }
+    close(&mut main);
+    let error = main.reopen(&patch).expect_err("past the cap");
+
+    assert!(error.message.contains("person"), "{error:?}");
+    assert_eq!(person.listed(&patch).status, PatchStatus::Closed);
+    or_panic(person.reopen(&patch), "a person goes past it");
+}
+
+#[test]
+fn qa_the_main_conductor_starts_no_phase_past_the_cap() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut person = fixture.connect();
+    let mut main = as_main_conductor(&fixture);
+    let patch = or_panic(
+        main.start(fixture.start_params(PASSES, "phases")),
+        "patch.start",
+    );
+    eventually("it finishes", || {
+        (main.listed(&patch).status == PatchStatus::Finished).then_some(())
+    });
+    let same = || {
+        Some(WorkflowSource {
+            path: "flow.toml".to_string(),
+            text: PASSES.to_string(),
+        })
+    };
+
+    let error = main
+        .follow_up(&patch, same(), "")
+        .expect_err("past max_phases");
+
+    assert!(error.message.contains("person"), "{error:?}");
+    assert_eq!(events_named(&fixture, &patch, "PhaseStarted").len(), 1);
+    or_panic(
+        person.follow_up(&patch, same(), ""),
+        "a person goes past it",
+    );
+}
+
+#[test]
+#[ignore = "qa: patch.close of a patch paused at its next ask is refused, one paused mid-run closes"]
+fn qa_the_main_conductor_closes_a_patch_it_paused_at_its_ask() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = patch_at_its_ask(&fixture, &mut main, "paused");
+    or_panic(main.pause(&patch), "patch.pause");
+
+    let closed = main.close(&patch, Resolution::Done, Cleanup::Keep, false);
+
+    assert!(closed.is_ok(), "{closed:?}");
+    by_main_conductor(&fixture, &patch, "PatchClosed");
+}
+
+#[test]
+fn qa_the_main_conductor_closes_a_patch_it_paused_mid_run() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = or_panic(
+        main.start(fixture.start_params(&shell_flow("sleep 60"), "paused")),
+        "patch.start",
+    );
+    eventually("it runs", || {
+        (!events_named(&fixture, &patch, "TerminalStarted").is_empty()).then_some(())
+    });
+    or_panic(main.pause(&patch), "patch.pause");
+
+    let closed = main.close(&patch, Resolution::Done, Cleanup::Keep, false);
+
+    assert!(closed.is_ok(), "{closed:?}");
+    by_main_conductor(&fixture, &patch, "PatchClosed");
+}

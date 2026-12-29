@@ -3252,9 +3252,19 @@ mod tests {
             run: Option<&str>,
             via: Via,
         ) -> oneshot::Receiver<Result<(), pb_proto::RpcError>> {
+            self.interrupt_by(By::Person, run, via)
+        }
+
+        /// The same, asked by `by`.
+        fn interrupt_by(
+            &self,
+            by: By,
+            run: Option<&str>,
+            via: Via,
+        ) -> oneshot::Receiver<Result<(), pb_proto::RpcError>> {
             let (reply, answer) = oneshot::channel();
             self.interrupts.lock().expect("lock").push(LiveInterrupt {
-                by: By::Person,
+                by,
                 run: run.map(|run| run.parse().expect("a run key")),
                 via,
                 reply,
@@ -5208,6 +5218,34 @@ mod tests {
             [(Some("deny".to_string()), By::Person, Via::App)]
         );
         assert_eq!(interrupts(&events), [By::Person]);
+    }
+
+    #[test]
+    #[ignore = "qa: its interrupt at a permission prompt records the ask's No as by a person"]
+    fn qa_the_main_conductors_interrupt_at_a_permission_prompt_answers_as_it() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live(&dir, &rig, |run| {
+            let hook = run.ask_permission();
+            let result = wait_for(run.desk.interrupt_by(By::MainConductor, None, Via::Mcp));
+            assert!(result.is_ok(), "{result:?}");
+
+            drop(hook);
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(Timestamp::now())),
+            );
+
+            until("the ask closes", || !run.desk.has_permission_ask());
+            run.scene.ends_cleanly("other");
+        });
+
+        assert_eq!(interrupts(&events), [By::MainConductor]);
+        assert_eq!(
+            answers(&events),
+            [(Some("deny".to_string()), By::MainConductor, Via::Mcp)]
+        );
     }
 
     #[test]

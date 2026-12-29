@@ -1307,3 +1307,88 @@ fn the_cli_refuses_to_act_inside_the_main_conductor() {
         assert!(!log.contains(acted), "{acted}: {log}");
     }
 }
+
+#[test]
+fn qa_the_main_conductors_shell_takes_no_acting_command() {
+    let fixture = Fixture::new();
+    fixture.waiting("check");
+    let verbs: [&[&str]; 10] = [
+        &["start", "add a --json flag"],
+        &["answer", "check", "rerun"],
+        &["pause", "check"],
+        &["resume", "check"],
+        &["close", "check", "done", "delete"],
+        &["forget", "check"],
+        &["rename", "check", "Other words"],
+        &["attach", "--conductor"],
+        &["tui"],
+        &["daemon", "restart"],
+    ];
+
+    for args in verbs {
+        let output = or_panic(
+            fixture
+                .command(args)
+                .env("PATCHBAY_MAIN_CONDUCTOR", "1")
+                .stdin(Stdio::null())
+                .output(),
+            "patchbay",
+        );
+
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(error.contains("MCP tools"), "{args:?}: {error}");
+    }
+    let listed = or_panic(
+        fixture
+            .command(&["status"])
+            .env("PATCHBAY_MAIN_CONDUCTOR", "1")
+            .output(),
+        "patchbay status",
+    );
+    assert!(listed.status.success(), "reading stays open");
+}
+
+#[test]
+fn qa_mcp_in_the_main_conductor_never_deletes_unfinished_work() {
+    let fixture = Fixture::new();
+    fixture.start_running("check", "echo x > unfinished.txt");
+    an_ask_opens(&fixture);
+    let mut host = fixture.main_conductor();
+    let ask = open_asks(&mut host).remove(0);
+
+    let closed = host.tool_result(
+        "close",
+        json!({"patch": "check", "resolution": "dropped", "cleanup": "delete", "confirm": true}),
+    );
+    let answered = host.tool_result(
+        "answer",
+        json!({"ask": ask, "line": "close dropped delete", "confirm": true}),
+    );
+
+    for refused in [&closed, &answered] {
+        let text = error_text(refused);
+        assert!(text.contains("unfinished.txt"), "{text}");
+        assert!(text.contains("main Conductor can't"), "{text}");
+    }
+    assert_eq!(open_asks(&mut host).len(), 1);
+}
+
+#[test]
+fn qa_mcp_in_the_main_conductor_refuses_a_bad_repo_and_a_missing_patch() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+    let plain = fixture.root.join("plain");
+    or_panic(fs::create_dir(&plain), "a folder that is no repo");
+
+    for repo in [json!(""), json!("/no/such/repo"), json!(plain), json!(null)] {
+        let result = host.tool_result("start", json!({"brief": "x", "repo": repo}));
+        assert_eq!(result["isError"], true, "{repo}: {result}");
+    }
+    for tool in ["pause", "resume", "reopen", "interrupt"] {
+        let text = error_text(&host.tool_result(tool, json!({})));
+        assert!(text.contains("patch"), "{tool}: {text}");
+    }
+    let (list, _) = host.tool("patches", json!({"all": true}));
+    assert_eq!(list["patches"], json!([]), "nothing was started");
+}
