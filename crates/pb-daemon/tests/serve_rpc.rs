@@ -16021,7 +16021,7 @@ fn qa_a_torn_last_line_in_the_daemon_log_is_dropped() {
 }
 
 #[test]
-fn qa_the_main_conductors_token_reads_and_acts_on_nothing() {
+fn qa_the_main_conductors_token_drives_no_terminal_and_forgets_nothing() {
     let fixture = Fixture::new();
     fixture.conductor(&format!("{NOTES_TOKEN}begins\nexec cat > /dev/null"));
     let _daemon = fixture.serve();
@@ -16039,7 +16039,9 @@ fn qa_the_main_conductors_token_reads_and_acts_on_nothing() {
         Method::ConductorOpen,
         Method::ConductorClose,
         Method::TerminalInput(TerminalInput::new(terminal(&id), bytes)),
-        Method::PatchStart(fixture.start_session("by itself")),
+        Method::PatchForget {
+            patch: patch_id("00000000-0000-0000-0000-000000000001"),
+        },
     ] {
         refused_with(&mut own, method);
     }
@@ -16657,8 +16659,7 @@ fn as_main_conductor(fixture: &Fixture) -> Client {
 }
 
 /// A shell step that ends the phase with success.
-const PASSES: &str =
-    "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = \"true\"\n";
+const PASSES: &str = "name = \"Check\"\nstart = \"work\"\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = \"true\"\n";
 
 fn by_main_conductor(fixture: &Fixture, patch: &str, kind: &str) {
     let events = events_named(fixture, patch, kind);
@@ -16755,7 +16756,10 @@ fn the_main_conductors_actions_are_by_main_conductor() {
         path: "again.toml".to_string(),
         text: shell_flow("true"),
     };
-    or_panic(main.follow_up(&finished, Some(again), ""), "patch.follow_up");
+    or_panic(
+        main.follow_up(&finished, Some(again), ""),
+        "patch.follow_up",
+    );
     main.ask_of(&finished);
     or_panic(
         main.close(&finished, Resolution::Done, Cleanup::Keep, false),

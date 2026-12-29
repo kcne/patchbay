@@ -316,16 +316,23 @@ impl Session {
     fn by(&self) -> By {
         match self.conductor {
             Some(_) => By::Conductor,
+            None if self.main_conductor => By::MainConductor,
             None => By::Person,
         }
     }
 
     /// The surface it acts through; a Conductor's is always MCP.
     fn via(&self) -> Via {
-        match self.conductor {
-            Some(_) => Via::Mcp,
-            None => via(self.client.as_deref()),
+        match self.by() {
+            By::Person => via(self.client.as_deref()),
+            _ => Via::Mcp,
         }
+    }
+
+    /// Whether a close that would delete unfinished work goes on: the main
+    /// Conductor's never does (D56).
+    fn confirmed(&self, confirm: bool) -> bool {
+        confirm && !self.main_conductor
     }
 }
 
@@ -408,7 +415,7 @@ async fn call(
         Method::PatchStart(params) => {
             let (send, receive) = oneshot::channel();
             inbox
-                .send(Inbox::Start(params, send))
+                .send(Inbox::Start(params, session.by(), send))
                 .map_err(|_| internal())?;
             let patch = receive.await.map_err(|_| internal())??;
             Response::new(id, &PatchStarted { patch }).map_err(|_| internal())
@@ -450,7 +457,8 @@ async fn call(
             let asks = receive.await.map_err(|_| internal())?;
             Response::new(id, &AskList { asks }).map_err(|_| internal())
         }
-        Method::AskAnswer(params) => {
+        Method::AskAnswer(mut params) => {
+            params.confirm = session.confirmed(params.confirm);
             let (send, receive) = oneshot::channel();
             let answer = Answer {
                 params,
@@ -477,10 +485,12 @@ async fn call(
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
         Method::PatchPause { patch } => {
-            answer_row(inbox, id, |send| Inbox::Pause(patch, send)).await
+            answer_row(inbox, id, |send| Inbox::Pause(patch, session.by(), send)).await
         }
-        Method::PatchClose(params) => {
-            answer_row(inbox, id, |send| Inbox::Close(params, session.via(), send)).await
+        Method::PatchClose(mut params) => {
+            params.confirm = session.confirmed(params.confirm);
+            let actor = (session.by(), session.via());
+            answer_row(inbox, id, |send| Inbox::Close(params, actor, send)).await
         }
         Method::PatchContinue(params) => {
             let proceeding = Proceeding {
@@ -503,7 +513,7 @@ async fn call(
             proceed(inbox, id, params.patch, proceeding).await
         }
         Method::PatchReopen { patch } => {
-            answer_row(inbox, id, |send| Inbox::Reopen(patch, send)).await
+            answer_row(inbox, id, |send| Inbox::Reopen(patch, session.by(), send)).await
         }
         Method::PatchForget { patch } => {
             let (send, receive) = oneshot::channel();
@@ -514,7 +524,7 @@ async fn call(
             Response::new(id, &Empty {}).map_err(|_| internal())
         }
         Method::PatchResume { patch } => {
-            answer_row(inbox, id, |send| Inbox::Resume(patch, send)).await
+            answer_row(inbox, id, |send| Inbox::Resume(patch, session.by(), send)).await
         }
         Method::RunHook(params) => {
             let (send, receive) = oneshot::channel();

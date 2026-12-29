@@ -1687,6 +1687,7 @@ mod tests {
             },
             branch: branch(&name),
             autonomy: Autonomy::Manual,
+            by: pb_core::By::Person,
             now: crate::carry::Clock::now(&clock),
         };
         let ending = Ending::new();
