@@ -72,6 +72,7 @@ impl Fixture {
             .env("SHELL", "/bin/sh")
             .env_remove("PATCHBAY_SOCKET")
             .env_remove("PATCHBAY_CONDUCTOR")
+            .env_remove("PATCHBAY_MAIN_CONDUCTOR")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
             .env("PATCHBAY_KILL_AFTER_MS", "300")
             .env("PATCHBAY_CLAUDE", &self.claude)
@@ -470,6 +471,7 @@ fn restart_succeeds_when_another_client_starts_the_daemon_first() {
                         .env("HOME", root.join("login"))
                         .env_remove("PATCHBAY_SOCKET")
                         .env_remove("PATCHBAY_CONDUCTOR")
+                        .env_remove("PATCHBAY_MAIN_CONDUCTOR")
                         .stdin(Stdio::null())
                         .output();
                 }

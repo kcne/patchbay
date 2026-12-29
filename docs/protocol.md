@@ -32,6 +32,8 @@ Protocol version 0.14.0. JSON-RPC 2.0, one JSON object per line. Every connectio
 | `terminal.resize` | `TerminalResize` | Resizes a live interactive run's terminal; the last resize wins. Result: `Empty`. |
 | `terminal.open` | `TerminalOpen` | Opens a patch terminal of the patch (D54): a shell tab, `$SHELL` in its workdir. Only `kind: shell` is taken from a client. Result: `TerminalOpenedResult`. |
 | `terminal.close` | `TerminalClose` | Kills a shell tab. Result: `Empty`. |
+| `conductor.open` | none | Opens the main Conductor (D56), or returns the open one: the one harness session of the daemon's that belongs to no patch. Result: `TerminalOpenedResult`. |
+| `conductor.close` | none | Ends the main Conductor's session; the next open starts a fresh one. Closing a closed one changes nothing. Result: `Empty`. |
 | `run.hook` | `RunHookParams` | A harness's hook payload, forwarded as read; a worker method (D47). Result: `RunHookResult`. |
 
 ## Notifications

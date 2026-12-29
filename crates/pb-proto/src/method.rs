@@ -9,7 +9,7 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 25] = [
+pub(crate) const METHOD_NAMES: [&str; 27] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -34,11 +34,18 @@ pub(crate) const METHOD_NAMES: [&str; 25] = [
     "terminal.resize",
     "terminal.open",
     "terminal.close",
+    "conductor.open",
+    "conductor.close",
     "run.hook",
 ];
 
 /// The methods that take no params.
-pub(crate) const UNIT_METHODS: [&str; 2] = ["patch.list", "ask.list"];
+pub(crate) const UNIT_METHODS: [&str; 4] = [
+    "patch.list",
+    "ask.list",
+    "conductor.open",
+    "conductor.close",
+];
 
 /// A typed call, `{"method": "patch.get", "params": {...}}`.
 #[non_exhaustive]
@@ -132,6 +139,15 @@ pub enum Method {
     /// Kills a shell tab. Result: `Empty`.
     #[serde(rename = "terminal.close")]
     TerminalClose(TerminalClose),
+    /// Opens the main Conductor (D56), or returns the open one: the one
+    /// harness session of the daemon's that belongs to no patch. Result:
+    /// `TerminalOpenedResult`.
+    #[serde(rename = "conductor.open")]
+    ConductorOpen,
+    /// Ends the main Conductor's session; the next open starts a fresh one.
+    /// Closing a closed one changes nothing. Result: `Empty`.
+    #[serde(rename = "conductor.close")]
+    ConductorClose,
     /// A harness's hook payload, forwarded as read; a worker method (D47).
     /// Result: `RunHookResult`.
     #[serde(rename = "run.hook")]

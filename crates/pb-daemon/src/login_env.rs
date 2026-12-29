@@ -30,11 +30,13 @@ pub(crate) const TIMEOUT: Duration = Duration::from_secs(10);
 /// How often a read looks whether its patch was asked to end.
 const TICK: Duration = Duration::from_millis(50);
 
-/// The environment steps and agents get, read at the first one, once for the
-/// process: shell and agent runners share one.
+/// The environment steps and agents get, read at its first use and kept as long
+/// as this value lives: one per patch, which its shell and agent runners share,
+/// one per launch of the main Conductor, and one per start check.
 pub(crate) struct StepEnvironment {
     login_env: OnceCell<Vec<(OsString, OsString)>>,
-    /// The patch whose ending kills the login shell while it is read.
+    /// The ending (of a patch or the daemon) that kills the login shell while it
+    /// is read.
     ending: Ending,
 }
 

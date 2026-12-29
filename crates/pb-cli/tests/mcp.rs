@@ -115,7 +115,8 @@ impl Fixture {
             .env_remove("PATCHBAY_TOKEN")
             // These tests run inside Patchbay patches too.
             .env_remove("PATCHBAY_RUN")
-            .env_remove("PATCHBAY_CONDUCTOR");
+            .env_remove("PATCHBAY_CONDUCTOR")
+            .env_remove("PATCHBAY_MAIN_CONDUCTOR");
         command
     }
 
@@ -1137,4 +1138,58 @@ fn a_conductors_unknown_tool_answer_lists_title() {
     assert!(listed.ends_with(", title"), "{listed}");
     let text = error_text(&outside);
     assert!(!text.contains("title"), "{text}");
+}
+
+#[test]
+fn qa_the_main_conductor_reads_over_the_cli_and_acts_on_nothing() {
+    let fixture = Fixture::new();
+    fixture.waiting("check");
+    let run = |args: &[&str]| {
+        or_panic(
+            fixture
+                .command(args)
+                .env("PATCHBAY_MAIN_CONDUCTOR", "1")
+                .env("PATCHBAY_TOKEN", "a-token")
+                .stdin(Stdio::null())
+                .output(),
+            "patchbay",
+        )
+    };
+
+    let acts: [&[&str]; 7] = [
+        &["start", "do it"],
+        &["pause", "check"],
+        &["close", "check", "done", "keep"],
+        &["forget", "check"],
+        &["attach", "check"],
+        // Into itself: its output would feed its own terminal.
+        &["attach", "--conductor"],
+        &["daemon", "restart"],
+    ];
+    for args in acts {
+        let output = run(args);
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(error.contains("a Conductor acts"), "{args:?}: {error}");
+    }
+    for args in [&["status"], &["asks"]] {
+        let output = run(args);
+        assert!(output.status.success(), "{args:?}: {output:?}");
+    }
+}
+
+#[test]
+fn qa_attach_takes_a_patch_or_the_main_conductor_not_both_or_neither() {
+    let fixture = Fixture::new();
+    for args in [
+        &["attach"][..],
+        &["attach", "check", "--conductor"],
+        &["attach", "--conductor", "check", "p1/work#1"],
+    ] {
+        let output = or_panic(
+            fixture.command(args).stdin(Stdio::null()).output(),
+            "patchbay attach",
+        );
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
+    }
 }

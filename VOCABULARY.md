@@ -166,7 +166,7 @@ Code: `TerminalKind::Conductor`, `by = "conductor"` (`By::Conductor`), `[conduct
 
 **Main Conductor**
 The one harness session per daemon that belongs to no patch (D56): the chat for starting patches, seeing open asks and acting on any patch, only when the person asks. It edits nothing; the work happens in patches, each with its own Conductor. "Conductor" alone means a patch's.
-Code: `by = "main-conductor"` (`By::MainConductor`), `conductor.open`, `conductor.close`. _Avoid:_ global conductor, root conductor, dispatcher, orchestrator (that one answers on its own).
+Code: `by = "main-conductor"` (`By::MainConductor`), `conductor.open`, `conductor.close`, `ConductorClosed`, its events in `daemon.jsonl`. _Avoid:_ global conductor, root conductor, dispatcher, orchestrator (that one answers on its own).
 
 **Milestone note**
 A short line the daemon tells the Conductor when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. A hook of the Conductor's `claude` waits for them and wakes it: nothing is typed, and those that came together arrive together. A workflow's `[conductor]` table picks which it gets.

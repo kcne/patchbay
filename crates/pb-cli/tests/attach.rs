@@ -169,6 +169,7 @@ fn serve(
                                       "protocol_version": params["protocol_version"]})),
             "patch.list" => Ok(json!({"patches": [summary()]})),
             "patch.get" => Ok(view(runs)),
+            "conductor.open" => Ok(json!({"terminal": terminal(1)})),
             "terminal.input" | "terminal.resize" => refusal(runs, params),
             _ => Ok(json!({})),
         };
@@ -241,6 +242,9 @@ fn refusal(runs: &[Run], params: &Value) -> Result<Value, Value> {
     let typed = params["bytes"]
         .as_str()
         .is_some_and(|typed| !typed.is_empty());
+    if runs.is_empty() {
+        return Ok(json!({}));
+    }
     let (code, kind) = match kind_of(runs, params) {
         Some(Kind::Dying) if typed => {
             return Err(json!({"code": pb_proto::code::INTERNAL_ERROR, "message": IO_ERROR}));
@@ -298,8 +302,13 @@ struct Pty {
 
 impl Pty {
     fn attach(daemon: &Daemon, args: &str) -> Self {
+        Self::attach_to(daemon, &format!("fix {args}"))
+    }
+
+    /// `patchbay attach {args}`, the patch named or not.
+    fn attach_to(daemon: &Daemon, args: &str) -> Self {
         let line = format!(
-            "stty rows 30 cols 100; echo \"TTY=$(tty)\"; '{}' attach fix {args}; \
+            "stty rows 30 cols 100; echo \"TTY=$(tty)\"; '{}' attach {args}; \
              echo \"EXIT=$?\"; echo \"MODE=$(stty -a | tr '\\n' ' ')\"; echo END",
             env!("CARGO_BIN_EXE_patchbay")
         );
@@ -315,6 +324,7 @@ impl Pty {
             script
                 .env("PATCHBAY_HOME", daemon.home.path())
                 .env_remove("PATCHBAY_CONDUCTOR")
+                .env_remove("PATCHBAY_MAIN_CONDUCTOR")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -835,4 +845,25 @@ fn attached_to_the_conductor_a_turns_end_is_a_line_and_its_exit_the_end() {
     let (exit, _) = ending(&mut pty);
     assert_eq!(exit, "0", "{}", pty.seen());
     assert!(pty.seen().contains("ended: exit 0"), "{}", pty.seen());
+}
+
+#[test]
+fn attach_conductor_attaches_to_the_main_conductor() {
+    let daemon = Daemon::new(Vec::new(), &["main conductor\r\n"]);
+    let mut pty = Pty::attach_to(&daemon, "--conductor");
+    pty.wait_for("main conductor");
+
+    pty.press(b"hi\x1c");
+
+    let (exit, _) = ending(&mut pty);
+    assert_eq!(exit, "0", "{}", pty.seen());
+    assert!(pty.seen().contains("main Conductor"), "{}", pty.seen());
+    assert_eq!(daemon.calls("conductor.open").len(), 1);
+    assert_eq!(daemon.typed(), b"hi");
+    assert!(daemon.calls("patch.list").is_empty());
+    let subscribed = daemon.calls("subscribe");
+    assert_eq!(
+        subscribed[0]["topics"][0],
+        format!("terminal:{}", terminal(1))
+    );
 }

@@ -186,6 +186,7 @@ fn run_patchbay(repo: &Path, home: &Path, login: &Path, args: &[&str], stdin: &s
             .env("PATCHBAY_CLAUDE", claude)
             .env_remove("PATCHBAY_SOCKET")
             .env_remove("PATCHBAY_CONDUCTOR")
+            .env_remove("PATCHBAY_MAIN_CONDUCTOR")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
