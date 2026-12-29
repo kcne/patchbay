@@ -108,8 +108,6 @@ The full definitions are in `schema/protocol.json`.
 - `RunState`: Where a run is in its life.
 - `PatchStatus`: Where a patch stands, as its badge in the Patches view shows, computed from the patch's state.
 - `Stuck`: Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.
-- `PullRequest`: A patch's pull request.
-- `PrState`: Where a pull request is in its life.
 - `AskView`: An open ask in the queue.
 - `AskKind`: Why a patch asks a person for something.
 - `ReviewScope`: What a review looks at.

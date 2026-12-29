@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use pb_core::{Branch, CommitSha};
 
-pub use cli::{GitCli, branch_name_is_valid, common_dir, on_origin, remote_url, top_level};
+pub use cli::{GitCli, branch_name_is_valid, common_dir, remote_url, top_level};
 pub use error::GitError;
 #[cfg(feature = "fake")]
 pub use fake::{FakeGit, FakeRestorePoints, RestorePointCall};

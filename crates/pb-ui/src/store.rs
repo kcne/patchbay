@@ -356,18 +356,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_snapshot_keeps_a_patchs_remote_and_pull_request() {
-        let mut with_pr = patch(1, "running");
-        with_pr.remote_url = Some("git@github.com:me/app.git".to_string());
-        with_pr.pr = Some(pb_proto::PullRequest {
-            number: 7,
-            url: "https://github.com/me/app/pull/7".to_string(),
-            state: pb_proto::PrState::Open,
-        });
+    fn a_snapshot_keeps_a_patchs_remote() {
+        let mut remote = patch(1, "running");
+        remote.remote_url = Some("git@github.com:me/app.git".to_string());
 
-        let store = stored(vec![with_pr.clone()]);
+        let store = stored(vec![remote.clone()]);
 
-        assert_eq!(store.patches, [with_pr]);
+        assert_eq!(store.patches, [remote]);
     }
 
     #[test]

@@ -455,11 +455,7 @@ Code: `patchbay proxy`. _Avoid:_ server, remote, box, node, machine (for a host)
 
 **Final diff**
 Everything a patch changes against its base, uncommitted and untracked files included. On a branch it took over, the commits already there are not its own and are left out.
-Code: `patch.diff {base: true}`. _Avoid:_ total diff, patch diff, PR diff.
-
-**Pull request**
-The pull request of a patch's branch on its `origin`, as `gh` reports it. Patchbay reads it and never creates, pushes or merges one.
-Code: `PullRequest`, `PrState`. _Avoid:_ merge request.
+Code: `patch.diff {base: true}`. _Avoid:_ total diff, patch diff.
 
 **Views**
 - **Plan**: where work is prepared, the inbox of briefs and the workflow editor.

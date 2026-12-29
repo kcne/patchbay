@@ -1526,7 +1526,6 @@ fn sample(n: u128, name: &str, status: PatchStatus) -> PatchSummary {
         status_since: "2026-11-02T10:00:00Z".parse().unwrap_or_default(),
         stuck: None,
         remote_url: None,
-        pr: None,
     }
 }
 

@@ -59,7 +59,7 @@ pub(super) enum Inbox {
     /// A patch's actor recorded its workdir at this path.
     Workdir(PatchId, PathBuf, Option<CommitSha>),
     /// What the watcher found of a patch's remote.
-    Remote(PatchId, remote::Remote),
+    Remote(PatchId, Option<String>),
     /// The watcher asks which patches to look up.
     RemoteTargets(oneshot::Sender<Vec<remote::Target>>),
     /// An actor's reply gets what is known of the patch's remote.
@@ -490,10 +490,7 @@ pub(super) async fn keep(
         }
     }
     registry.publish();
-    let watcher = tokio::spawn(remote::watch(
-        registry.tools.inbox.clone(),
-        registry.checks_ending.clone(),
-    ));
+    let watcher = tokio::spawn(remote::watch(registry.tools.inbox.clone()));
     // A merge on the remote shows only after a fetch, so a finished patch is checked again
     // now and then; the actors run the check, the registry only says when.
     let period = stop::delay("PATCHBAY_LAND_CHECK_MS", LAND_CHECK);
@@ -516,10 +513,9 @@ pub(super) async fn keep(
                 registry.complete(&mut summary);
                 registry.patches.insert(summary.id.to_string(), summary);
             }
-            Inbox::Remote(patch, remote) => {
+            Inbox::Remote(patch, url) => {
                 if let Some(summary) = registry.patches.get_mut(&patch.to_string()) {
-                    summary.remote_url = remote.url;
-                    summary.pr = remote.pr;
+                    summary.remote_url = url;
                 }
             }
             Inbox::RemoteTargets(reply) => {
@@ -733,7 +729,6 @@ impl Registry {
     fn complete(&self, summary: &mut PatchSummary) {
         if let Some(known) = self.patches.get(&summary.id.to_string()) {
             summary.remote_url.clone_from(&known.remote_url);
-            summary.pr.clone_from(&known.pr);
         }
     }
 
@@ -745,8 +740,6 @@ impl Registry {
             .map(|summary| remote::Target {
                 patch: summary.id,
                 repo: PathBuf::from(&summary.repo),
-                branch: summary.branch.clone(),
-                open: summary.status != PatchStatus::Closed,
             })
             .collect()
     }
@@ -2054,7 +2047,6 @@ mod tests {
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
                     remote_url: None,
-                    pr: None,
                 },
             );
             registry.publish();
@@ -2266,7 +2258,6 @@ mod tests {
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
                     remote_url: None,
-                    pr: None,
                 },
             );
             registry.answering.insert(ask, Answering::default());
@@ -2311,7 +2302,6 @@ mod tests {
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
                     remote_url: None,
-                    pr: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2358,7 +2348,6 @@ mod tests {
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
                     remote_url: None,
-                    pr: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2428,7 +2417,6 @@ mod tests {
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
                     remote_url: None,
-                    pr: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2481,7 +2469,6 @@ mod tests {
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
                     remote_url: None,
-                    pr: None,
                 },
             );
             registry.workdirs.insert(patch, data.path().join("gone"));
@@ -2599,7 +2586,6 @@ mod tests {
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
                     remote_url: None,
-                    pr: None,
                 },
             );
             let (reply, mut paused) = oneshot::channel();

@@ -11,12 +11,12 @@ use pb_proto::{
     AnswerAction, AskAnswer, AskList, AskView, Cleanup, EdgeView, Empty, ErrorData, ErrorResponse,
     Event, EventBody, Frame, FrameKind, GraphView, InitializeParams, InitializeResult, Line,
     Method, Notification, PROTOCOL_VERSION, PatchClose, PatchContinue, PatchDiff, PatchFollowUp,
-    PatchInterrupt, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, PrState,
-    ProtocolVersion, PullRequest, Request, RequestId, Resolution, Response, ReviewAnswer, RpcError,
-    RunDoneSummary, RunHookParams, RunHookResult, RunState, RunView, StepView, Stuck, Subscribe,
-    TakenEdge, TerminalClose, TerminalInput, TerminalKind, TerminalOpen, TerminalOpenedResult,
-    TerminalResize, Topic, Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, check_version,
-    code, error_codes, from_line, protocol_schema, to_line,
+    PatchInterrupt, PatchList, PatchStart, PatchStarted, PatchSummary, PatchView, ProtocolVersion,
+    Request, RequestId, Resolution, Response, ReviewAnswer, RpcError, RunDoneSummary,
+    RunHookParams, RunHookResult, RunState, RunView, StepView, Stuck, Subscribe, TakenEdge,
+    TerminalClose, TerminalInput, TerminalKind, TerminalOpen, TerminalOpenedResult, TerminalResize,
+    Topic, Unsubscribe, WorkflowEntry, WorkflowList, WorkflowSource, check_version, code,
+    error_codes, from_line, protocol_schema, to_line,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -67,11 +67,6 @@ fn summary() -> PatchSummary {
             error: "workdir: permission denied".into(),
         }),
         remote_url: Some("https://github.com/me/app.git".into()),
-        pr: Some(PullRequest {
-            number: 7,
-            url: "https://github.com/me/app/pull/7".into(),
-            state: PrState::Draft,
-        }),
     }
 }
 
