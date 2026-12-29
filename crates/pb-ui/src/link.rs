@@ -1064,4 +1064,111 @@ mod tests {
         assert_eq!(diff, Ok(pb_proto::DiffView::unrecorded()));
         assert_eq!(handoff, (run_key, Err("no handoff".to_string())));
     }
+
+    /// A fake daemon that serves every connection, reports each request's line
+    /// and never answers `patch.start`.
+    fn daemon(listener: UnixListener, seen: mpsc::Sender<String>) {
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let seen = seen.clone();
+                std::thread::spawn(move || {
+                    serve_by(stream, &seen, |request| {
+                        if request["method"] == "patch.start" {
+                            loop {
+                                std::thread::park();
+                            }
+                        }
+                        Some(usual(request))
+                    });
+                });
+            }
+        });
+    }
+
+    /// The bytes of the next `terminal.input` the daemon reads.
+    fn next_input(seen: &mpsc::Receiver<String>) -> Vec<u8> {
+        loop {
+            let line = seen
+                .recv_timeout(LONG)
+                .expect("the input reaches the daemon");
+            let request: Value = serde_json::from_str(&line).expect("json");
+            if request["method"] == "terminal.input" {
+                let bytes = request["params"]["bytes_b64"].as_str().expect("bytes");
+                return base64::engine::general_purpose::STANDARD
+                    .decode(bytes)
+                    .expect("base64");
+            }
+        }
+    }
+
+    fn key(byte: u8) -> TerminalCall {
+        TerminalCall::Input {
+            terminal: terminal(),
+            bytes: vec![byte],
+        }
+    }
+
+    #[test]
+    fn typing_is_sent_while_the_daemon_is_quiet() {
+        const KEYS: u8 = 20;
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let (seen_tx, seen) = mpsc::channel();
+        daemon(UnixListener::bind(&socket).expect("bind"), seen_tx);
+        let (tell, heard) = mpsc::channel();
+        let (call, terminals) = mpsc::channel();
+        let sent = calls(mpsc::channel().1, mpsc::channel().1, terminals);
+        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        while !matches!(
+            heard.recv_timeout(LONG).expect("the link"),
+            Heard::Patches(_)
+        ) {}
+
+        // One key at a time: each is typed while the link waits for an event.
+        let typed = std::time::Instant::now();
+        for byte in 0..KEYS {
+            call.send(key(byte)).expect("type");
+            assert_eq!(next_input(&seen), [byte]);
+        }
+
+        let took = typed.elapsed();
+        assert!(
+            took < WAIT * u32::from(KEYS) / 2,
+            "{KEYS} keys took {took:?}: they waited for the event wait"
+        );
+        drop(heard);
+    }
+
+    #[test]
+    fn typing_is_sent_while_a_slow_call_is_out() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let (seen_tx, seen) = mpsc::channel();
+        daemon(UnixListener::bind(&socket).expect("bind"), seen_tx);
+        let (tell, heard) = mpsc::channel();
+        let (command, commands) = mpsc::channel();
+        let (call, terminals) = mpsc::channel();
+        let sent = Calls {
+            commands,
+            ..calls(mpsc::channel().1, mpsc::channel().1, terminals)
+        };
+        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        let start = serde_json::from_value(json!({"repo": "/work/patchbay", "brief": "fix it"}))
+            .expect("patch.start params");
+        command.send(Method::PatchStart(start)).expect("a command");
+        while !seen
+            .recv_timeout(LONG)
+            .expect("the start reaches the daemon")
+            .contains("patch.start")
+        {}
+
+        for byte in *b"abc" {
+            call.send(key(byte)).expect("type");
+        }
+
+        let got: Vec<u8> = (0..3).flat_map(|_| next_input(&seen)).collect();
+        assert_eq!(got, b"abc", "all of it, in the order typed");
+        drop(heard);
+    }
 }
