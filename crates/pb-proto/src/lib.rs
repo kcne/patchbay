@@ -25,8 +25,8 @@ pub use method::{
     TerminalOpenedResult, TerminalResize, WorkflowEntry, WorkflowList, WorkflowSource,
 };
 pub use pb_core::{
-    AskId, AskKind, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, ReviewScope, RunKey, StepId,
-    StepKind, TerminalId, TerminalKind,
+    AskId, AskKind, Autonomy, EdgeId, HarnessId, Outcome, PatchId, PatchStatus, ReviewScope,
+    RunKey, StepId, StepKind, TerminalId, TerminalKind,
 };
 pub use schema::protocol_schema;
 pub use subscribe::{
@@ -38,3 +38,17 @@ pub use view::{
     AskView, EdgeView, GraphView, PatchSummary, PatchTerminalView, PatchView, RunState, RunView,
     StepView, Stuck, TakenEdge,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `pb-ui` builds `patch.start` with this crate's types alone.
+    #[test]
+    fn a_client_names_the_autonomy_patch_start_takes() {
+        let start: PatchStart =
+            serde_json::from_str(r#"{"repo":"/r","brief":"b","autonomy":"auto"}"#).expect("params");
+
+        assert_eq!(start.autonomy, Some(Autonomy::Auto));
+    }
+}

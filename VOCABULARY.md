@@ -341,8 +341,12 @@ Code: `permissions = { allow = [...], ask = [...], deny = [...] }`, `Permissions
 ## App window
 
 **Toolbar**
-The strip across the top of the window, in the row of the traffic lights: the open patch's repo, title and branch, and Asks while no Asks widget is on screen (D55).
+The strip across the top of the window, in the row of the traffic lights: New patch, the open patch's repo, title and branch, and Asks while no Asks widget is on screen (D55).
 Code: `Toolbar`. _Avoid:_ title bar, header, status bar.
+
+**Composer**
+Where the person writes a new patch: repo, brief, driver and autonomy, with Start. It takes the patch page's place, and keeps its draft until the patch starts or the app quits.
+Code: `Composer`. _Avoid:_ new-patch dialog, wizard, form.
 
 **Dock**
 The app window under its toolbar: the widgets, resized and dragged beside, under and into each other, saved as `layout.json` (D55).
