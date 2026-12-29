@@ -490,3 +490,39 @@ fn the_arrows_do_not_move_the_pick_behind_a_handoff_modal(cx: &mut TestAppContex
     let picked = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).pick);
     assert_eq!(picked, Some(patch(1, "running").id));
 }
+
+#[gpui::test]
+fn a_pick_from_the_search_leaves_the_note_being_typed(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), two_permissions());
+    focus_draft(&rig, cx);
+    cx.simulate_input("hi");
+
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input("patch-2");
+    cx.simulate_keystrokes("enter");
+    cx.simulate_input("x");
+
+    let picked = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).pick);
+    assert_eq!(picked, Some(patch(2, "running").id));
+    assert_eq!(draft(&rig, cx), "hix");
+    assert_eq!(
+        crate::rail::tests::shown(&rig, cx),
+        Some(two_permissions()[0].id)
+    );
+}
+
+#[gpui::test]
+fn a_pick_turns_every_asks_widget_that_lists_all_patches(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), two_permissions());
+    let second = rig.shell.update_in(cx, |shell, window, cx| {
+        let id = shell.add_widget(Kind::Rail, window, cx);
+        shell.rail_of(&id, cx)
+    });
+    set_scope(&rig.shell, cx, "rail", Scope::All { repo: None });
+
+    pick(&rig, 2, cx);
+
+    let theirs = Some(two_permissions()[1].id);
+    assert_eq!(cx.update(|_, cx| second.read(cx).shown(cx)), theirs);
+    assert_eq!(crate::rail::tests::shown(&rig, cx), theirs);
+}
