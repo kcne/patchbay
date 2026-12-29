@@ -107,6 +107,61 @@ to = "check"
     assert_eq!((report.served, report.refused), (4, Vec::new()));
 }
 
+/// A reviewed run that gets `comments` as its Changes: how many terminals it
+/// took, by its log. One, where the real `claude` took them as they were typed.
+fn terminals_for_changes(comments: &str) -> usize {
+    let workflow = r#"name = "E2e"
+start = "write"
+max_runs = 1
+
+[[step]]
+id = "write"
+kind = "agent"
+harness = "claude-code"
+mode = "interactive"
+model = "sonnet"
+review = { by = "human" }
+prompt = "Write your handoff with `## What I did` and `## For the next step` sections."
+"#;
+    let e2e = E2e::start("reviewed.json");
+    e2e.start_patch(workflow);
+    let log = || {
+        let patches = ok(fs::read_dir(e2e.root.join("data/patches")));
+        patches
+            .filter_map(|patch| fs::read_to_string(patch.ok()?.path().join("log.jsonl")).ok())
+            .collect::<String>()
+    };
+    let logged = |kind: &str| log().matches(&format!("\"type\":\"{kind}\"")).count();
+    e2e.wait_until("the review", || logged("ReviewRequested") == 1);
+
+    let answered = e2e.patchbay(&["answer", "e2e", "changes", comments]);
+    assert!(answered.status.success(), "{answered:?}");
+    e2e.wait_until("the second review", || logged("ReviewRequested") == 2);
+
+    let terminals: std::collections::BTreeSet<String> = log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["type"] == "TerminalStarted")
+        .map(|event| event["terminal"].to_string())
+        .collect();
+    let approved = e2e.patchbay(&["answer", "e2e", "approve"]);
+    assert!(approved.status.success(), "{approved:?}");
+    e2e.wait_until("the patch finishes", || logged("RunDone") == 1);
+    terminals.len()
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_changes_typed_into_a_reviewed_run_are_taken_in_its_terminal() {
+    assert_eq!(terminals_for_changes("rename X"), 1);
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_changes_that_start_with_a_slash_are_taken_in_its_terminal() {
+    assert_eq!(terminals_for_changes("/usr/local is the wrong folder"), 1);
+}
+
 /// One mock, one daemon, and the temp dir they and the repo live in.
 struct E2e {
     mock: Mock,
@@ -207,8 +262,8 @@ impl E2e {
         e2e
     }
 
-    /// Starts a patch on `workflow` and waits for it to finish green.
-    fn finish_patch(&self, workflow: &str) {
+    /// Starts a patch on `workflow`.
+    fn start_patch(&self, workflow: &str) {
         let workflows = self.repo.join(".patchbay/workflows");
         ok(fs::create_dir_all(&workflows));
         ok(fs::write(workflows.join("e2e.toml"), workflow));
@@ -229,7 +284,11 @@ impl E2e {
             "start: {}",
             String::from_utf8_lossy(&started.stderr)
         );
+    }
 
+    /// Starts a patch on `workflow` and waits for it to finish green.
+    fn finish_patch(&self, workflow: &str) {
+        self.start_patch(workflow);
         self.wait_until("the patch finishes", || {
             let status = text(&self.patchbay(&["status", "--all"]));
             if status.contains(" needs-you") || status.contains(" closed") {

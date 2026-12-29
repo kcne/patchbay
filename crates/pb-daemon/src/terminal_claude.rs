@@ -3254,6 +3254,270 @@ mod tests {
         });
     }
 
+    // ── qa: comments that wait to be taken (#510) ────────────────────────
+
+    impl Playing<'_> {
+        /// Stops, then gets Changes whose comments Claude Code hasn't taken yet.
+        fn qa_comments_wait(&self) {
+            self.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(self.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&self.scene.host).len() >= 2);
+        }
+    }
+
+    // A turn of Claude Code's own (a background task ended) can ask while the
+    // comments' Enter was lost. Nothing else is due until it is answered, so
+    // only the queue can tell the person.
+    #[test]
+    #[ignore = "qa: a permission asked while comments wait opens no ask"]
+    fn qa_a_permission_asked_while_the_comments_wait_reaches_the_queue() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.qa_comments_wait();
+            run.takes("<task-notification>\n<task-id>b</task-id>");
+            let hook = run.scene.hook(
+                "permission-request",
+                json!({"session_id": "s", "tool_name": "Bash",
+                    "tool_input": {"command": "ls"}, "cwd": "/work",
+                    "permission_mode": "default"}),
+            );
+            run.a_moment();
+            let asked = run.desk.has_permission_ask();
+            drop(hook);
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            run.scene.exit(1);
+            assert!(asked, "claude waits on a permission nobody is told of");
+        });
+    }
+
+    // A client's interrupt, not a person's typing: nobody has to be at the
+    // terminal to send what is in its input box.
+    #[test]
+    #[ignore = "qa: an interrupt while comments wait leaves the run stuck"]
+    fn qa_an_interrupt_while_the_comments_wait_doesnt_strand_the_run() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(1);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.qa_comments_wait();
+            let told = wait_for(run.desk.interrupt(Some("p1/work#1"), Via::Cli));
+            assert!(told.is_ok(), "{told:?}");
+
+            thread::sleep(Duration::from_secs(5));
+
+            let moved = was_killed(&run.scene.host)
+                || run.logged("Interrupted") > 0
+                || enters(&run.scene.host) > 1
+                || run.logged("AskOpened") > 1;
+            if was_killed(&run.scene.host) {
+                run.dies_killed();
+                resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+            } else {
+                run.takes("rename X");
+                until("live again", || run.logged("TerminalStarted") == 2);
+                run.scene.exit(1);
+            }
+            assert!(moved, "shown running, with no ask, and nothing happens");
+        });
+    }
+
+    #[test]
+    fn qa_a_terminal_that_ends_while_the_comments_wait_resumes_with_them() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.qa_comments_wait();
+            run.scene.exit(1);
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::RunContinued { .. })),
+            1
+        );
+        assert_eq!(exits(&events), 1, "only the second terminal's");
+    }
+
+    #[test]
+    fn qa_comments_taken_as_the_program_exits_are_not_sent_twice() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.qa_comments_wait();
+            let _hook = run
+                .scene
+                .hook("user-prompt-submit", json!({"prompt": "rename X"}));
+            run.scene.exit(1);
+        });
+
+        let spawns = rig
+            .host
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::Spawn { .. }))
+            .count();
+        assert_eq!((spawns, exits(&events)), (1, 1), "{events:#?}");
+    }
+
+    #[test]
+    fn qa_a_stop_while_the_comments_wait_neither_takes_them_nor_asks_again() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.qa_comments_wait();
+            run.stops("The turn before.");
+            run.a_moment();
+            assert_eq!(run.logged("TerminalStarted"), 1, "not taken");
+            assert!(run.desk.review_ask().is_none());
+            assert!(!was_killed(&run.scene.host));
+
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            run.stops("Renamed.");
+            until("asked again", || run.desk.review_ask().is_some());
+            assert_eq!(run.desk.review(ReviewAnswer::Approve, None), Ok(()));
+            run.dies_killed();
+        });
+    }
+
+    #[test]
+    fn qa_a_draft_from_before_changes_doesnt_keep_the_comments_waiting() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(1);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            rig.typed.sent(run.scene.terminal, b"a draft");
+            run.qa_comments_wait();
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
+    #[test]
+    fn qa_a_permission_refused_in_the_terminal_lets_the_wait_go_on() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(1);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.qa_comments_wait();
+            let hook = run.scene.hook(
+                "permission-request",
+                json!({"session_id": "s", "tool_name": "Bash",
+                    "tool_input": {"command": "ls"}, "cwd": "/work",
+                    "permission_mode": "default"}),
+            );
+            run.a_moment();
+            drop(hook);
+            run.stops("Refused, so I stopped.");
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
+    #[test]
+    fn qa_messages_under_review_count_the_run_once() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.takes("before any review");
+            assert_eq!(running(), 1, "counted since its start");
+            run.stops("Done.");
+            until("idle", || running() == 0);
+            run.takes("one");
+            run.takes("two");
+            assert_eq!(running(), 1);
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            assert_eq!(running(), 1);
+            run.stops("Renamed.");
+            until("idle again", || running() == 0);
+            run.scene.exit(1);
+        });
+        assert_eq!(running(), 0);
+    }
+
+    /// Changes whose comments wait as the daemon stops, then the patch carried
+    /// again with `before` done first: what it launches, and the log.
+    fn qa_cut_while_the_comments_wait(before: Before) -> (Stopped, Vec<PatchEvent>) {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+        let desk = Desk::default();
+        let mut clients = desk.clone();
+        let mut after = Stopped::default();
+        let events = thread::scope(|scope| {
+            scope.spawn(|| {
+                let (id, spec) = spawned(&rig.host);
+                let scene = Scene {
+                    host: rig.host.clone(),
+                    terminal: id,
+                    calls: rig.calls.clone(),
+                };
+                let _ends = EndsOnPanic(&scene);
+                let run = Playing {
+                    scene: &scene,
+                    desk,
+                    dir: &dir,
+                    transcript: PathBuf::new(),
+                    handoff: handoff_of(&spec),
+                };
+                run.qa_comments_wait();
+                let _ = rig.ending.end();
+                run.dies_killed();
+            });
+            let rounds: Vec<(&mut dyn AgentRuns, Before)> =
+                vec![(&mut claude, Before::Nothing), (&mut after, before)];
+            carry_step_rounds(
+                &dir,
+                None,
+                (REVIEWED, &mut Passes),
+                rounds,
+                Some(&mut clients),
+            )
+            .0
+        });
+        (after, events)
+    }
+
+    #[test]
+    fn qa_a_restart_or_a_pause_while_the_comments_wait_resumes_with_them() {
+        for before in [Before::Nothing, Before::PauseResume] {
+            let (after, events) = qa_cut_while_the_comments_wait(before);
+
+            let relaunch = after.launched.first().expect("the session resumed");
+            let args = &relaunch.spec.args;
+            assert!(args.iter().any(|arg| arg == "--resume"), "{args:?}");
+            assert!(args.iter().any(|arg| arg.contains("rename X")), "{args:?}");
+            assert_eq!(exits(&events), 0, "{events:#?}");
+        }
+    }
+
     fn count(events: &[PatchEvent], is: impl Fn(&PatchEvent) -> bool) -> usize {
         events.iter().filter(|event| is(event)).count()
     }
