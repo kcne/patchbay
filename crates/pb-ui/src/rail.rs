@@ -616,6 +616,18 @@ impl AskRail {
                 .any(|one| one.id == patch && one.status != PatchStatus::Closed)
     }
 
+    /// The settings the inbox draws by.
+    #[cfg(test)]
+    pub(crate) fn settings(&self) -> &crate::settings::AsksSettings {
+        todo!()
+    }
+
+    /// The asks the inbox lists, oldest first.
+    #[cfg(test)]
+    pub(crate) fn listed(&self, _cx: &App) -> Vec<AskView> {
+        todo!()
+    }
+
     /// The rows of the Runs section of the picked patch, at the rail's clock.
     pub(crate) fn run_lines(&self, cx: &App) -> Vec<runs::RunLine> {
         let store = self.store.read(cx);

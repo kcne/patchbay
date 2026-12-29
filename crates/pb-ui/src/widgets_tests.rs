@@ -1,0 +1,251 @@
+//! The Asks and Handoffs widgets, through the window.
+
+use std::path::Path;
+use std::sync::mpsc;
+
+use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
+use pb_proto::{AskId, AskView, PatchSummary, PatchView};
+use serde_json::{Value, json};
+
+use crate::layout::{Kind, Scope};
+use crate::rail::AskRail;
+use crate::rail::tests::{Rig, base, open, pick, rail};
+use crate::review::ReviewCall;
+use crate::shell::{Shell, bind_keys};
+use crate::store::Heard;
+use crate::store::tests::{ask, ask_with, patch};
+
+type Cx<'a> = &'a mut VisualTestContext;
+
+fn two_patches() -> Vec<PatchSummary> {
+    vec![patch(1, "needs-you"), patch(2, "needs-you")]
+}
+
+fn three_asks() -> Vec<AskView> {
+    vec![
+        ask(1, 1, "permission"),
+        ask(2, 2, "question"),
+        ask_with(3, 2, "next", json!({"why": "failed(run)"})),
+    ]
+}
+
+fn listed(rig: &Rig, cx: Cx<'_>) -> Vec<AskId> {
+    let rail = rail(rig, cx);
+    cx.update(|_, cx| rail.read(cx).listed(cx))
+        .into_iter()
+        .map(|ask| ask.id)
+        .collect()
+}
+
+fn set_settings(shell: &Entity<Shell>, cx: Cx<'_>, id: &str, settings: Value) {
+    shell.update(cx, |shell, cx| shell.set_settings(id, settings, cx));
+    cx.run_until_parked();
+}
+
+fn set_scope(shell: &Entity<Shell>, cx: Cx<'_>, id: &str, scope: Scope) {
+    shell.update(cx, |shell, cx| shell.set_scope(id, scope, cx));
+    cx.run_until_parked();
+}
+
+fn drawn(cx: Cx<'_>, id: &'static str) -> bool {
+    cx.run_until_parked();
+    cx.debug_bounds(id).is_some()
+}
+
+fn click(cx: Cx<'_>, id: &'static str) {
+    cx.run_until_parked();
+    let bounds = cx
+        .debug_bounds(id)
+        .unwrap_or_else(|| panic!("{id} is drawn"));
+    cx.simulate_click(bounds.center(), Modifiers::default());
+    cx.run_until_parked();
+}
+
+/// A view of patch `n` whose `build` step ran once and wrote a handoff.
+fn view_with_handoff(n: u8) -> PatchView {
+    serde_json::from_value(json!({
+        "summary": patch(n, "running"),
+        "steps": [{
+            "id": "build",
+            "kind": "agent",
+            "max_runs": 3,
+            "runs": [{
+                "key": format!("p1/build#{n}"),
+                "state": "done",
+                "outcome": "success",
+                "runs_used": 1,
+                "terminal": null,
+                "handoff": true
+            }]
+        }],
+        "edges_taken": [],
+        "graph": {"edges": []},
+        "asks": []
+    }))
+    .expect("a patch view")
+}
+
+fn hear(rig: &Rig, item: Heard, cx: Cx<'_>) {
+    let _ = rig.tell.send(item);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(200));
+    cx.run_until_parked();
+}
+
+fn handoff_asked(rig: &Rig) -> Option<ReviewCall> {
+    rig.reviews.try_iter().last()
+}
+
+#[gpui::test]
+fn asks_lists_every_patchs_asks_with_a_count(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), three_asks());
+
+    pick(&rig, 1, cx);
+
+    let all: Vec<AskId> = three_asks().iter().map(|ask| ask.id).collect();
+    assert_eq!(listed(&rig, cx), all);
+    let count = cx.update(|_, cx| rig.shell.read(cx).asks_count("rail", cx));
+    assert_eq!(count, Some(3));
+    assert!(drawn(cx, "asks-row-1"));
+    assert!(drawn(cx, "asks-row-2"));
+}
+
+#[gpui::test]
+fn the_kinds_and_scope_settings_filter_asks(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), three_asks());
+    let [permission, question, failed] = [0, 1, 2].map(|at| three_asks()[at].id);
+    pick(&rig, 1, cx);
+
+    set_settings(&rig.shell, cx, "rail", json!({"hidden": ["failed"]}));
+    assert_eq!(listed(&rig, cx), [permission, question]);
+
+    set_settings(&rig.shell, cx, "rail", json!({"hidden": ["permission"]}));
+    assert_eq!(listed(&rig, cx), [question, failed]);
+
+    set_settings(&rig.shell, cx, "rail", Value::Null);
+    set_scope(&rig.shell, cx, "rail", Scope::Selected);
+    assert_eq!(listed(&rig, cx), [permission]);
+}
+
+#[gpui::test]
+fn a_quick_answer_answers_without_opening_the_patch(cx: &mut TestAppContext) {
+    let asks = vec![ask(1, 1, "question"), ask(2, 2, "permission")];
+    let (rig, cx) = open(cx, two_patches(), asks);
+    let before = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).pick);
+
+    click(cx, "asks-row-1-Allow");
+
+    let sent = rig.answers.try_recv().expect("an answer");
+    assert_eq!(
+        sent,
+        pb_proto::AskAnswer {
+            choice: Some("allow".into()),
+            ..base(ask(2, 2, "permission").id)
+        }
+    );
+    let after = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).pick);
+    assert_eq!(after, before);
+    assert_eq!(listed(&rig, cx), [ask(1, 1, "question").id]);
+}
+
+#[gpui::test]
+fn handoffs_follows_the_selected_patch(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), Vec::new());
+    for n in [1, 2] {
+        hear(&rig, Heard::Patch(Box::new(view_with_handoff(n))), cx);
+    }
+    let runs = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| rig.shell.read(cx).handoff_runs("handoffs", cx))
+            .into_iter()
+            .map(|run| run.to_string())
+            .collect::<Vec<_>>()
+    };
+
+    pick(&rig, 1, cx);
+    assert_eq!(runs(cx), ["p1/build#1"]);
+    pick(&rig, 2, cx);
+
+    assert_eq!(runs(cx), ["p1/build#2"]);
+    assert!(drawn(cx, "handoff-row-0"));
+}
+
+#[gpui::test]
+fn a_handoff_opens_as_markdown_where_the_setting_says(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), Vec::new());
+    hear(&rig, Heard::Patch(Box::new(view_with_handoff(1))), cx);
+    pick(&rig, 1, cx);
+    let patch = patch(1, "running").id;
+    let run: pb_proto::RunKey = view_with_handoff(1).steps[0].runs[0].key.clone();
+
+    for (setting, place) in [
+        ("modal", "handoff-modal"),
+        ("tab", "handoff-tab"),
+        ("panel", "handoff-panel"),
+    ] {
+        set_settings(&rig.shell, cx, "handoffs", json!({"open_as": setting}));
+        click(cx, "handoff-row-0");
+        assert_eq!(
+            handoff_asked(&rig),
+            Some(ReviewCall::Handoff {
+                patch,
+                run: run.clone()
+            })
+        );
+        hear(
+            &rig,
+            Heard::Handoff {
+                patch,
+                run: run.clone(),
+                result: Ok("## What I did\n\n- built it".into()),
+            },
+            cx,
+        );
+        assert!(drawn(cx, place), "{setting}");
+        assert!(drawn(cx, "handoff-markdown"), "{setting}");
+        click(cx, "handoff-close");
+        assert!(!drawn(cx, place), "{setting} closed");
+    }
+}
+
+fn open_at<'a>(cx: &'a mut TestAppContext, path: &Path) -> (Entity<Shell>, Cx<'a>) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::skin::set(cx, pb_theme::Appearance::Dark);
+        bind_keys(cx);
+    });
+    let (tell, heard) = mpsc::channel();
+    let _ = tell.send(Heard::Patches(two_patches()));
+    let path = Some(path.to_path_buf());
+    let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, path));
+    cx.run_until_parked();
+    (shell, cx)
+}
+
+#[gpui::test]
+fn the_widgets_settings_survive_a_restart(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    let path = dir.path().join("layout.json");
+    let asks = json!({"hidden": ["review"], "one_line": true, "quick": false});
+    let handoffs = json!({"open_as": "panel"});
+    let (shell, cx) = open_at(cx, &path);
+    set_settings(&shell, cx, "rail", asks.clone());
+    set_settings(&shell, cx, "handoffs", handoffs.clone());
+    set_scope(&shell, cx, "rail", Scope::Selected);
+    shell.update(cx, |shell, cx| shell.save_now(cx));
+
+    let (again, cx) = open_at(cx, &path);
+
+    let kept = cx.update(|_, cx| {
+        again
+            .read(cx)
+            .widgets()
+            .iter()
+            .filter(|widget| matches!(widget.kind, Kind::Rail | Kind::Handoffs))
+            .map(|widget| (widget.settings.clone(), widget.scope.clone()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(kept, [(asks, Scope::Selected), (handoffs, Scope::Selected)]);
+    let rail: Entity<AskRail> = cx.update(|_, cx| again.read(cx).rail.clone());
+    let settings = cx.update(|_, cx| rail.read(cx).settings().clone());
+    assert!(settings.one_line && !settings.quick);
+}

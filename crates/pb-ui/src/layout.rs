@@ -31,6 +31,7 @@ pub(crate) enum Kind {
     Patches,
     PatchPage,
     Rail,
+    Handoffs,
 }
 
 impl Kind {
@@ -39,6 +40,7 @@ impl Kind {
     /// The panel's name in the dock and the file. Never change one.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Kind::Handoffs => todo!(),
             Kind::Patches => "patches",
             Kind::PatchPage => "patch-page",
             Kind::Rail => "rail",
@@ -47,6 +49,7 @@ impl Kind {
 
     pub(crate) fn title(self) -> &'static str {
         match self {
+            Kind::Handoffs => todo!(),
             Kind::Patches => "Patches",
             Kind::PatchPage => "Patch page",
             Kind::Rail => "Rail",
@@ -56,6 +59,7 @@ impl Kind {
     /// Where a new instance opens.
     pub(crate) fn default_place(self) -> Place {
         match self {
+            Kind::Handoffs => todo!(),
             Kind::Patches => Place::Left,
             Kind::PatchPage => Place::Centre,
             Kind::Rail => Place::Right,
@@ -64,6 +68,7 @@ impl Kind {
 
     fn default_scope(self) -> Scope {
         match self {
+            Kind::Handoffs => todo!(),
             Kind::Patches => Scope::All { repo: None },
             Kind::PatchPage | Kind::Rail => Scope::Selected,
         }
@@ -73,6 +78,7 @@ impl Kind {
     /// none for one that takes the room left.
     pub(crate) fn size(self) -> Option<f32> {
         match self {
+            Kind::Handoffs => todo!(),
             Kind::Patches => Some(pb_theme::SIZE_PATCH_LIST),
             Kind::PatchPage => None,
             Kind::Rail => Some(pb_theme::SIZE_ASK_RAIL),

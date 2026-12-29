@@ -590,6 +590,7 @@ impl Shell {
         let follow = ("Follow the selected patch".to_string(), Scope::Selected);
         let all = ("All patches".to_string(), Scope::All { repo: None });
         let mut scopes = match widget.kind {
+            Kind::Handoffs => todo!(),
             Kind::Patches => {
                 let mut repos: Vec<&String> = store.patches.iter().map(|p| &p.repo).collect();
                 repos.sort();
@@ -750,6 +751,29 @@ impl Shell {
             .collect()
     }
 
+    /// Keeps the instance's settings, and makes it show them.
+    #[cfg_attr(not(test), expect(dead_code))]
+    pub(crate) fn set_settings(
+        &mut self,
+        _id: &str,
+        _settings: serde_json::Value,
+        _cx: &mut Context<'_, Self>,
+    ) {
+        todo!()
+    }
+
+    /// The count in the Asks instance `id`'s title.
+    #[cfg(test)]
+    pub(crate) fn asks_count(&self, _id: &str, _cx: &App) -> Option<usize> {
+        todo!()
+    }
+
+    /// The runs the Handoffs instance `id` lists, newest first.
+    #[cfg(test)]
+    pub(crate) fn handoff_runs(&self, _id: &str, _cx: &App) -> Vec<pb_proto::RunKey> {
+        todo!()
+    }
+
     pub(crate) fn set_scope(&mut self, id: &str, scope: Scope, cx: &mut Context<'_, Self>) {
         let Some(widget) = self.dock.widget_mut(id) else {
             return;
@@ -768,6 +792,7 @@ impl Shell {
             self.follow(patch);
         }
         match kind {
+            Kind::Handoffs => todo!(),
             Kind::Patches => {}
             Kind::PatchPage => self.sync_pane(cx),
             Kind::Rail => {
@@ -867,6 +892,7 @@ impl Shell {
             return div().into_any_element();
         };
         let (ground, content) = match widget.kind {
+            Kind::Handoffs => todo!(),
             Kind::Patches => (theme.bg_panel, self.patch_list(&widget.scope, &theme, cx)),
             Kind::PatchPage => {
                 let main = self.dock.main_page().is_some_and(|main| main.id == id);

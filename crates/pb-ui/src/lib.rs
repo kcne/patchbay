@@ -18,6 +18,7 @@ pub mod rail;
 pub(crate) mod review;
 pub(crate) mod search;
 pub(crate) mod session;
+pub(crate) mod settings;
 pub(crate) mod sheet;
 pub mod shell;
 #[cfg(target_os = "macos")]
@@ -27,4 +28,6 @@ pub mod store;
 mod tabs;
 pub(crate) mod toolbar;
 pub(crate) mod tree;
+#[cfg(test)]
+mod widgets_tests;
 pub mod window;
