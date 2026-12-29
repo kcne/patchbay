@@ -228,6 +228,9 @@ fn bind(socket: &Path) -> anyhow::Result<UnixListener> {
     })
 }
 
+/// How long a lock whose daemon is dead may stay taken.
+const LOCK_OUTLIVES: Duration = Duration::from_secs(5);
+
 /// The one-daemon lock: an exclusive lock on `patchbayd.lock`, holding the
 /// daemon's pid for the message of the daemon that finds it taken.
 struct DaemonLock {
@@ -243,17 +246,25 @@ impl DaemonLock {
             .truncate(false)
             .open(path)
             .with_context(|| format!("couldn't open {}", path.display()))?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                bail!(
-                    "patchbayd is already running (pid {}); lock {}",
-                    holder(path),
-                    path.display()
-                );
-            }
-            Err(TryLockError::Error(error)) => {
-                return Err(error).with_context(|| format!("couldn't lock {}", path.display()));
+        let deadline = Instant::now() + LOCK_OUTLIVES;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    let pid = holder(path);
+                    // A child that a killed daemon was just forking has its
+                    // lock until it runs its program.
+                    if !alive(&pid) && Instant::now() < deadline {
+                        continue;
+                    }
+                    bail!(
+                        "patchbayd is already running (pid {pid}); lock {}",
+                        path.display()
+                    );
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("couldn't lock {}", path.display()));
+                }
             }
         }
         file.set_len(0)?;
