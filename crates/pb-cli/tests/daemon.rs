@@ -315,8 +315,9 @@ fn restart_counts_only_open_patches() {
         "garbage log",
     );
     let done = fixture.start("done", "true");
+    // The queue, which `answer` reads: a patch's row can count the ask first.
     eventually("its ask is open", || {
-        (fixture.listed(&done)["open_asks"] == 1).then_some(())
+        fixture.ok(&["asks"]).contains("· done ·").then_some(())
     });
     fixture.ok(&["answer", "done", "close", "done", "keep", "--", "x"]);
     let patch = fixture.start("open", "sleep 60");
