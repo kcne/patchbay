@@ -11,8 +11,8 @@ use std::time::Duration;
 
 use anyhow::Context;
 use pb_core::{
-    AskId, Branch, By, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey, TerminalId,
-    TerminalKind, Via,
+    AskId, Branch, By, CommitSha, Decider, Patch, PatchError, PatchId, PatchStatus, RunKey,
+    TerminalId, TerminalKind, Via,
 };
 use pb_git::{Fetched, Git, GitCli, GitError, common_dir, remove_restore_points};
 use pb_proto::{
@@ -29,12 +29,13 @@ use uuid::Uuid;
 use super::actor::{self, Actors, Command, Rename, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::conductor;
+use super::main_conductor::{self, MainCommand, MainConductorHandle};
 use super::rows::Shape;
 use super::shell_tabs::TabCommand;
 use super::terminals::RunOf;
 use super::tokens::Caller;
 use super::tokens::Tokens;
-use super::{diff, opening, rows, terminals};
+use super::{diff, opening, remote, rows, terminals};
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
@@ -57,7 +58,13 @@ pub(super) enum Inbox {
     /// A patch's actor says which asks are open now.
     Asks(PatchId, Vec<AskView>),
     /// A patch's actor recorded its workdir at this path.
-    Workdir(PatchId, PathBuf),
+    Workdir(PatchId, PathBuf, Option<CommitSha>),
+    /// What the watcher found of a patch's remote.
+    Remote(PatchId, Option<String>),
+    /// The watcher asks which patches to look up.
+    RemoteTargets(oneshot::Sender<Vec<remote::Target>>),
+    /// An actor's reply gets what is known of the patch's remote.
+    Complete(Box<PatchSummary>, oneshot::Sender<PatchSummary>),
     /// A patch's actor couldn't carry it on.
     Stuck(PatchId, String),
     /// A patch's actor ended. When a command that raced its end left the
@@ -123,7 +130,7 @@ pub(super) enum Inbox {
     /// A client names a patch.
     Rename(PatchRename, By, Reply),
     /// A headless run's terminal started: its hooks go to `1`.
-    IssueToken(RunToken, Option<PatchId>, std::sync::mpsc::Sender<HookCall>),
+    IssueToken(RunToken, Caller, std::sync::mpsc::Sender<HookCall>),
     /// A terminal ended: its token stays known, its hooks are allowed.
     RetireToken(RunToken),
     /// A connection says it is a worker with this token: whether it is one of ours.
@@ -149,6 +156,10 @@ pub(super) enum Inbox {
     TerminalClose(TerminalClose, oneshot::Sender<Result<Empty, RpcError>>),
     /// A shell tab's program ended.
     ShellExited(PatchId, TerminalId),
+    /// A client opens or closes the main Conductor.
+    MainConductor(MainCommand),
+    /// The main Conductor opened terminal `0`, or closed it.
+    MainTerminal(TerminalId, RunOf),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -186,6 +197,7 @@ pub(super) struct Found {
     pub(super) shape: Shape,
     /// The workdir its log recorded, if one was made.
     pub(super) workdir: Option<PathBuf>,
+    pub(super) base: Option<CommitSha>,
     /// Whether its actor carries it: it is open and unpaused, or closed with
     /// its workdir removal still wanted, a removal a stop cut short.
     pub(super) carry: bool,
@@ -216,6 +228,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     asks,
                     shape,
                     workdir,
+                    base,
                     cleaned_up,
                     landed,
                 }) => Found {
@@ -231,6 +244,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                     asks,
                     shape,
                     workdir,
+                    base,
                 },
                 Err(error) => {
                     // A patch that was done with isn't stuck; its log is just
@@ -250,6 +264,7 @@ pub(super) fn scan(data: &Path) -> Vec<Found> {
                         asks: Vec::new(),
                         shape: Shape::default(),
                         workdir: None,
+                        base: None,
                         carry: false,
                         landed: false,
                         unreadable_closed: closed.then(|| format!("{error:#}")),
@@ -290,6 +305,7 @@ struct Folded {
     asks: Vec<AskView>,
     shape: Shape,
     workdir: Option<PathBuf>,
+    base: Option<CommitSha>,
     /// Closed, with nothing left to make true.
     cleaned_up: bool,
     landed: bool,
@@ -314,6 +330,7 @@ fn fold(data: &Path, patch: PatchId) -> anyhow::Result<Folded> {
         asks: carried.open_asks(),
         shape,
         workdir: carried.workdir(),
+        base: carried.base(),
         cleaned_up,
         landed,
     })
@@ -396,6 +413,8 @@ struct Registry {
     /// The workdir each patch's log recorded, from its actor's reports and
     /// the startup fold: a planned one that was never made has nothing to lose.
     workdirs: HashMap<PatchId, PathBuf>,
+    /// The commit each patch's branch was at when it opened, where its workdir has one.
+    bases: HashMap<PatchId, CommitSha>,
     /// Closed patches whose logs don't load, with the error: not listed, and
     /// not reopened.
     unreadable_closed: HashMap<PatchId, String>,
@@ -409,6 +428,10 @@ struct Registry {
     fetching: Option<Arc<AtomicBool>>,
     /// What the fetches found so far.
     fetches: Fetches,
+    /// The main Conductor's task, started when first asked for.
+    main_conductor: Option<MainConductorHandle>,
+    /// The terminals it has had, `Ended` once closed.
+    main_terminals: HashMap<TerminalId, RunOf>,
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
@@ -425,8 +448,10 @@ struct Registry {
 
 /// Owns the list until the daemon stops: it carries every patch `found`
 /// says to, and starts, pauses and resumes the others as clients ask.
+/// `main_terminals` are those the main Conductor had under earlier daemons.
 pub(super) async fn keep(
     found: Vec<Found>,
+    main_terminals: HashMap<TerminalId, RunOf>,
     mut inbox: mpsc::UnboundedReceiver<Inbox>,
     tools: Actors,
 ) {
@@ -437,11 +462,14 @@ pub(super) async fn keep(
         asks: HashMap::new(),
         shapes: HashMap::new(),
         workdirs: HashMap::new(),
+        bases: HashMap::new(),
         unreadable_closed: HashMap::new(),
         answering: HashMap::new(),
         landed: HashSet::new(),
         fetching: None,
         fetches: Fetches::default(),
+        main_conductor: None,
+        main_terminals,
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
@@ -464,6 +492,9 @@ pub(super) async fn keep(
         if let Some(workdir) = patch.workdir {
             registry.workdirs.insert(id, workdir);
         }
+        if let Some(base) = patch.base {
+            registry.bases.insert(id, base);
+        }
         if patch.carry {
             registry.spawn_actor(id, None, None);
         }
@@ -472,6 +503,7 @@ pub(super) async fn keep(
         }
     }
     registry.publish();
+    let watcher = tokio::spawn(remote::watch(registry.tools.inbox.clone()));
     // A merge on the remote shows only after a fetch, so a finished patch is checked again
     // now and then; the actors run the check, the registry only says when.
     let period = stop::delay("PATCHBAY_LAND_CHECK_MS", LAND_CHECK);
@@ -489,8 +521,22 @@ pub(super) async fn keep(
             }
         };
         match message {
-            Inbox::Summary(summary) => {
+            Inbox::Summary(mut summary) => {
+                // An actor's row says nothing of the remote: the watcher's stays.
+                registry.complete(&mut summary);
                 registry.patches.insert(summary.id.to_string(), summary);
+            }
+            Inbox::Remote(patch, url) => {
+                if let Some(summary) = registry.patches.get_mut(&patch.to_string()) {
+                    summary.remote_url = url;
+                }
+            }
+            Inbox::RemoteTargets(reply) => {
+                let _ = reply.send(registry.remote_targets());
+            }
+            Inbox::Complete(mut summary, reply) => {
+                registry.complete(&mut summary);
+                let _ = reply.send(*summary);
             }
             Inbox::Asks(patch, asks) => {
                 registry.asks.insert(patch, asks);
@@ -498,8 +544,11 @@ pub(super) async fn keep(
             Inbox::Shape(patch, shape) => {
                 registry.shapes.insert(patch, shape);
             }
-            Inbox::Workdir(patch, workdir) => {
+            Inbox::Workdir(patch, workdir, base) => {
                 registry.workdirs.insert(patch, workdir);
+                if let Some(base) = base {
+                    registry.bases.insert(patch, base);
+                }
             }
             Inbox::Stuck(patch, error) => {
                 if let Some(summary) = registry.patches.get_mut(&patch.to_string()) {
@@ -531,8 +580,8 @@ pub(super) async fn keep(
             }
             Inbox::Answer(answer, reply) => registry.answer(answer, reply),
             Inbox::Answered(ask, recorded) => registry.answered(ask, recorded),
-            Inbox::IssueToken(token, conductor, calls) => {
-                registry.tokens.issue(token, conductor, calls);
+            Inbox::IssueToken(token, caller, calls) => {
+                registry.tokens.issue(token, caller, calls);
             }
             Inbox::RetireToken(token) => registry.tokens.retire(&token),
             Inbox::Caller(token, reply) => {
@@ -568,7 +617,12 @@ pub(super) async fn keep(
             }
             Inbox::Forget(patch, reply) => registry.forget(patch, reply),
             Inbox::Proceed(patch, proceeding, reply) => registry.proceed(patch, proceeding, reply),
+            Inbox::MainConductor(command) => registry.main_conductor(command),
+            Inbox::MainTerminal(terminal, run) => {
+                registry.main_terminals.insert(terminal, run);
+            }
             Inbox::Shutdown(done) => {
+                watcher.abort();
                 registry.stop().await;
                 refuse_unread(&mut inbox);
                 let _ = done.send(());
@@ -686,6 +740,25 @@ impl Registry {
         self.shapes.insert(patch, shape);
         self.spawn_actor(patch, None, Some(log));
         Ok(patch)
+    }
+
+    /// Puts what is known of the patch's remote on a row that lacks it.
+    fn complete(&self, summary: &mut PatchSummary) {
+        if let Some(known) = self.patches.get(&summary.id.to_string()) {
+            summary.remote_url.clone_from(&known.remote_url);
+        }
+    }
+
+    /// The patches whose remote is looked up: every one the daemon can read.
+    fn remote_targets(&self) -> Vec<remote::Target> {
+        self.patches
+            .values()
+            .filter(|summary| !summary.repo.is_empty())
+            .map(|summary| remote::Target {
+                patch: summary.id,
+                repo: PathBuf::from(&summary.repo),
+            })
+            .collect()
     }
 
     fn row(&self, patch: PatchId) -> Result<PatchSummary, RpcError> {
@@ -982,6 +1055,7 @@ impl Registry {
         self.asks.remove(&patch);
         self.shapes.remove(&patch);
         self.workdirs.remove(&patch);
+        self.bases.remove(&patch);
     }
 
     /// Reopens `patch`; its actor, started if it has none, records it and
@@ -1069,6 +1143,16 @@ impl Registry {
         }
     }
 
+    /// Sends `command` to the main Conductor's task, started if it has none.
+    fn main_conductor(&mut self, command: MainCommand) {
+        if self.stopping {
+            return command.refuse(shutting_down());
+        }
+        self.main_conductor
+            .get_or_insert_with(|| main_conductor::start(&self.tools))
+            .send(command);
+    }
+
     /// Has `patch`'s actor open a shell tab; a client asks for no other kind.
     fn terminal_open(
         &mut self,
@@ -1107,6 +1191,10 @@ impl Registry {
                 .map(|tab| (*patch, tab.kind, tab.closed.is_some()))
         });
         let error = match found {
+            _ if self.main_terminals.contains_key(&terminal) => invalid(
+                "the main Conductor's terminal isn't closed by a client: use conductor.close"
+                    .to_string(),
+            ),
             Some((_, TerminalKind::Conductor, _)) => {
                 invalid("the Conductor's terminal isn't closed by a client".to_string())
             }
@@ -1166,6 +1254,9 @@ impl Registry {
 
     /// Which run has `terminal`: the host only knows live interactive ones.
     fn run_of(&self, terminal: TerminalId) -> RunOf {
+        if let Some(run) = self.main_terminals.get(&terminal) {
+            return *run;
+        }
         self.shapes
             .values()
             .map(|shape| shape.run_of(terminal))
@@ -1241,9 +1332,23 @@ impl Registry {
     /// A run's or the phase's diff, read off this task: git takes a while.
     fn diff(&self, params: PatchDiff, reply: oneshot::Sender<Result<DiffView, RpcError>>) {
         let span = self.row(params.patch).and_then(|row| {
+            let private = RepoRestorePoints::of_patch(&self.tools.data, params.patch);
+            if params.base {
+                if params.run.is_some() {
+                    return Err(RpcError {
+                        code: code::INVALID_PARAMS,
+                        message: "a final diff takes no run".to_string(),
+                        data: None,
+                    });
+                }
+                return Ok(diff::Span::final_diff(
+                    self.bases.get(&params.patch).cloned(),
+                    PathBuf::from(&row.workdir),
+                    private.private_git_dir,
+                ));
+            }
             let shape = self.shapes.get(&params.patch);
             let points = shape.map_or(&[][..], |shape| &shape.restore_points[..]);
-            let private = RepoRestorePoints::of_patch(&self.tools.data, params.patch);
             diff::Span::new(
                 points,
                 params.run.as_ref(),
@@ -1592,6 +1697,9 @@ impl Registry {
         }
         // `outlive` turns an actor's panic into its patch's stuck row.
         while self.actors.join_next().await.is_some() {}
+        if let Some(main_conductor) = self.main_conductor.take() {
+            main_conductor.stop().await;
+        }
         // Else the runtime drops a check's task, and its client's reply with it.
         self.checks_ending.end();
         while self.checks.join_next().await.is_some() {}
@@ -1608,6 +1716,7 @@ fn reap(tasks: &mut JoinSet<()>) {
 fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) {
     while let Ok(message) = inbox.try_recv() {
         match message {
+            Inbox::MainConductor(command) => command.refuse(shutting_down()),
             Inbox::CloseChecked(_, _, reply) => refuse(reply, shutting_down()),
             Inbox::Checked(_, reply) => drop(reply.send(Err(shutting_down()))),
             _ => {}
@@ -1802,9 +1911,12 @@ mod tests {
             landed: HashSet::new(),
             fetching: None,
             fetches: Fetches::default(),
+            main_conductor: None,
+            main_terminals: HashMap::new(),
             asks: HashMap::new(),
             shapes: HashMap::new(),
             workdirs: HashMap::new(),
+            bases: HashMap::new(),
             unreadable_closed: HashMap::new(),
             answering: HashMap::new(),
             actors: JoinSet::new(),
@@ -1974,6 +2086,7 @@ mod tests {
                     status: PatchStatus::NeedsYou,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
                 },
             );
             registry.publish();
@@ -2184,6 +2297,7 @@ mod tests {
                     status: PatchStatus::Paused,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
                 },
             );
             registry.answering.insert(ask, Answering::default());
@@ -2227,6 +2341,7 @@ mod tests {
                     status: PatchStatus::Paused,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2272,6 +2387,7 @@ mod tests {
                     status: PatchStatus::Paused,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2340,6 +2456,7 @@ mod tests {
                     status: PatchStatus::Paused,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
                 },
             );
             let (reply, _replied) = oneshot::channel();
@@ -2391,6 +2508,7 @@ mod tests {
                     status: PatchStatus::NeedsYou,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
                 },
             );
             registry.workdirs.insert(patch, data.path().join("gone"));
@@ -2507,6 +2625,7 @@ mod tests {
                     status: PatchStatus::Running,
                     stuck: None,
                     status_since: jiff::Timestamp::UNIX_EPOCH,
+                    remote_url: None,
                 },
             );
             let (reply, mut paused) = oneshot::channel();

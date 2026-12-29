@@ -13,6 +13,7 @@ actions!(
     [
         About,
         Quit,
+        NewPatch,
         ContinuePatch,
         FollowUpPatch,
         PausePatch,
@@ -123,10 +124,10 @@ pub(crate) fn menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Quit Patchbay", Quit),
         ]),
-        Menu::new("File").items([when(
-            state.close,
-            MenuItem::action("Close patch…", ClosePatch),
-        )]),
+        Menu::new("File").items([
+            MenuItem::action("New patch", NewPatch),
+            when(state.close, MenuItem::action("Close patch…", ClosePatch)),
+        ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
             MenuItem::os_action("Redo", Redo, OsAction::Redo),

@@ -38,8 +38,10 @@ mod conductor;
 mod connection;
 mod detach;
 mod diff;
+mod main_conductor;
 mod opening;
 mod registry;
+mod remote;
 mod rows;
 mod shell_tabs;
 mod terminals;
@@ -133,9 +135,15 @@ async fn daemon(
     let listener = bind(&socket)?;
     let (inbox, inbox_rx) = mpsc::unbounded_channel();
 
-    let found = {
+    let (found, main_terminals) = {
         let data = data.clone();
-        tokio::task::spawn_blocking(move || registry::scan(&data)).await?
+        tokio::task::spawn_blocking(move || {
+            (
+                registry::scan(&data),
+                main_conductor::ended_terminals(&data),
+            )
+        })
+        .await?
     };
     let recordings = Recordings::new(&data);
     let tools = Actors {
@@ -150,7 +158,7 @@ async fn daemon(
         typed: crate::terminal_claude::Typed::default(),
         notify: crate::notify::from_environment(),
     };
-    let registry = tokio::spawn(registry::keep(found, inbox_rx, tools));
+    let registry = tokio::spawn(registry::keep(found, main_terminals, inbox_rx, tools));
     // Each answer being made holds a `busy`, so the daemon can wait for them to be sent.
     let (busy, mut idle) = mpsc::channel::<()>(1);
     let accepting = tokio::spawn(accept(

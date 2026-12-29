@@ -738,6 +738,24 @@ fn without_parent_steps(path: &Path) -> PathBuf {
     resolved
 }
 
+/// The URL of `repo`'s `origin` remote; `None` without one.
+pub fn remote_url(repo: &Path) -> Option<String> {
+    let run = git(repo, &["remote", "get-url", "origin"]).ok()?;
+    // Git prints the remote's own name for one that is configured without a URL.
+    (run.success && run.stdout != "origin").then(|| without_credentials(&run.stdout))
+}
+
+/// `url` without the user or token of an `http(s)` one, which a client has no
+/// use for and might show.
+fn without_credentials(url: &str) -> String {
+    let Some((scheme @ ("http" | "https"), rest)) = url.split_once("://") else {
+        return url.to_owned();
+    };
+    let (host, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+    format!("{scheme}://{host}{path}")
+}
+
 /// What one `git` invocation printed.
 struct GitRun {
     success: bool,
@@ -1058,6 +1076,26 @@ fn used_by(stderr: &str) -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_urls_credentials_are_left_out() {
+        let urls = [
+            "https://me:token@github.com/me/app.git",
+            "https://github.com/me/app@v2",
+            "git@github.com:me/app.git",
+        ];
+
+        let kept = urls.map(super::without_credentials);
+
+        assert_eq!(
+            kept,
+            [
+                "https://github.com/me/app.git",
+                "https://github.com/me/app@v2",
+                "git@github.com:me/app.git",
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -208,6 +208,25 @@ fn a_handoff_opens_as_markdown_where_the_setting_says(cx: &mut TestAppContext) {
     }
 }
 
+#[gpui::test]
+fn a_handoff_opened_on_the_patch_page_leaves_the_composer(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), Vec::new());
+    hear(&rig, Heard::Patch(Box::new(view_with_handoff(1))), cx);
+    pick(&rig, 1, cx);
+
+    for (setting, place) in [("tab", "handoff-tab"), ("panel", "handoff-panel")] {
+        set_settings(&rig.shell, cx, "handoffs", json!({"open_as": setting}));
+        cx.simulate_keystrokes("cmd-n");
+        assert!(drawn(cx, "composer"), "{setting}");
+
+        click(cx, "handoff-row-0");
+
+        assert!(drawn(cx, place), "{setting}");
+        assert!(!drawn(cx, "composer"), "{setting}");
+        click(cx, "handoff-close");
+    }
+}
+
 fn open_at<'a>(cx: &'a mut TestAppContext, path: &Path) -> (Entity<Shell>, Cx<'a>) {
     cx.update(|cx| {
         gpui_component::init(cx);

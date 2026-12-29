@@ -1742,3 +1742,42 @@ fn an_opening_message_is_the_skill_then_the_prompt_then_the_brief() {
     assert_eq!(prompt, "closely\n\nfix it");
     assert_eq!(neither, "fix it");
 }
+
+#[test]
+fn the_main_conductor_starts_or_resumes_with_the_persons_own_model() {
+    let session = SessionId::new("s-1").expect("a session id");
+    let run = claude_code::MainConductorRun {
+        session: &session,
+        resume: false,
+        cwd: Path::new("/data/conductor"),
+        claude: Path::new("claude"),
+        settings: Path::new("/data/conductor/settings.json"),
+        socket: Path::new("/data/patchbayd.sock"),
+    };
+
+    let fresh = claude_code::main_conductor(&run);
+    let resumed = claude_code::main_conductor(&claude_code::MainConductorRun {
+        resume: true,
+        ..run
+    });
+
+    assert_eq!(fresh.args[..2], ["--session-id", "s-1"]);
+    assert_eq!(resumed.args[..2], ["--resume", "s-1"]);
+    assert_eq!(fresh.cwd, Path::new("/data/conductor"));
+    for absent in ["--model", "--permission-mode", "--mcp-config", "--"] {
+        assert!(!fresh.args.iter().any(|arg| arg == absent), "{absent}");
+    }
+}
+
+#[test]
+fn the_main_conductors_hooks_tell_its_session_and_never_wake_it() {
+    let settings = claude_code::main_conductor_settings(Some(Path::new("/bin/patchbay")));
+
+    assert_eq!(
+        settings["hooks"]["UserPromptSubmit"][0]["hooks"][0]["command"],
+        "/bin/patchbay hook user-prompt-submit"
+    );
+    let text = settings.to_string();
+    assert!(!text.contains("hook wake"), "{text}");
+    assert!(!text.contains("mcp__patchbay\""), "{text}");
+}

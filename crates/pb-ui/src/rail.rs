@@ -526,6 +526,12 @@ impl AskRail {
         self.queue(cx).len()
     }
 
+    /// Whether Esc does something in the card: it goes back a form, or closes
+    /// the notice.
+    pub(crate) fn takes_escape(&self) -> bool {
+        self.form != Form::Main || self.gone.is_some()
+    }
+
     /// The asks the card steps through: the filtered queue less the ones answered.
     fn queue(&self, cx: &App) -> Vec<AskView> {
         let store = self.store.read(cx);

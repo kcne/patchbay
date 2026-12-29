@@ -139,6 +139,7 @@ impl Shell {
             OpenAs::Modal => window.focus(&self.handoff_focus, cx),
             // The patch page shows it, so that has to be this patch's.
             OpenAs::Tab | OpenAs::Panel => {
+                self.leave_composer(cx);
                 if self.store.read(cx).pick != Some(patch) {
                     self.pick(patch, cx);
                 }

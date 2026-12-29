@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use pb_core::{Branch, CommitSha};
 
-pub use cli::{GitCli, branch_name_is_valid, common_dir, top_level};
+pub use cli::{GitCli, branch_name_is_valid, common_dir, remote_url, top_level};
 pub use error::GitError;
 #[cfg(feature = "fake")]
 pub use fake::{FakeGit, FakeRestorePoints, RestorePointCall};
@@ -177,6 +177,6 @@ pub struct Worktree {
     pub path: PathBuf,
     /// The branch it was created on.
     pub branch: Branch,
-    /// The commit the branch started from: the repo's HEAD at the time.
+    /// The commit the branch was at then: the repo's HEAD for a new one, else its tip.
     pub base: CommitSha,
 }
