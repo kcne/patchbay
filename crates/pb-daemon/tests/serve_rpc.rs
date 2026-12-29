@@ -10924,6 +10924,69 @@ fn pasted(fixture: &Fixture) -> Vec<String> {
         .collect()
 }
 
+/// How long a continued run gets to take a turn in the tests below.
+const RUN_TAKEN_WITHIN: Duration = Duration::from_millis(3000);
+
+/// A patch whose interactive run crashed and was continued, and now sits at its
+/// prompt with no turn; and that run's terminal.
+fn continued_at_its_prompt(fixture: &Fixture, client: &mut Client) -> (String, TerminalId) {
+    fixture.fake(
+        "if [ $n = 1 ]; then\n\
+         sid=; prev=\n\
+         for a in \"$@\"; do [ \"$prev\" = --session-id ] && sid=$a; prev=$a; done\n\
+         at=$HOME/.claude/projects/$(pwd | sed 's/[^a-zA-Z0-9]/-/g')\n\
+         mkdir -p \"$at\"; : > \"$at/$sid.jsonl\"\n\
+         exit 1\n\
+         fi\n\
+         printf '\\033]0;✳ Claude Code\\007at the prompt'\n\
+         exec cat > /dev/null",
+    );
+    let flow = AGENT.replace("headless", "interactive");
+    let patch = or_panic(
+        client.start(fixture.start_params(&flow, "work")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    let crashed = terminal_of(client, &patch);
+    or_panic(client.answer(ask.id, AnswerAction::Continue), "continue");
+    let terminal = eventually("the continued run has a terminal", || {
+        let view = or_panic(client.get(&patch), "patch.get");
+        let terminal = view.steps.first()?.runs.last()?.terminal?;
+        (terminal != crashed).then_some(terminal)
+    });
+    screen_with(fixture, terminal, "at the prompt");
+    (patch, terminal)
+}
+
+#[test]
+fn a_continued_run_that_sits_at_its_prompt_is_ended() {
+    let fixture = Fixture::new();
+    let within = RUN_TAKEN_WITHIN.as_millis().to_string();
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new(&within))]);
+    let mut client = fixture.connect();
+
+    let (patch, _) = continued_at_its_prompt(&fixture, &mut client);
+
+    let ask = client.ask_of(&patch);
+    let text = ask.text.unwrap_or_default();
+    assert!(text.contains("took no turn"), "{text}");
+}
+
+#[test]
+fn a_continued_run_a_client_typed_into_is_not_ended() {
+    let fixture = Fixture::new();
+    let within = RUN_TAKEN_WITHIN.as_millis().to_string();
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new(&within))]);
+    let mut client = fixture.connect();
+    let (patch, terminal) = continued_at_its_prompt(&fixture, &mut client);
+
+    or_panic(client.input(terminal, "half a mess"), "terminal.input");
+
+    thread::sleep(2 * RUN_TAKEN_WITHIN);
+    or_panic(client.input(terminal, "age"), "the terminal was ended");
+    assert_eq!(fixture.ask_kinds(&patch).len(), 1, "only the crash's ask");
+}
+
 #[test]
 fn a_message_left_in_the_box_is_sent_with_another_enter() {
     let fixture = Fixture::new();

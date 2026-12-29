@@ -98,6 +98,7 @@ impl PatchState {
                 // run's end closes the ask.
                 exited: !stop.can_block && self.harness_ask_of(key).is_some(),
                 exit: None,
+                reason: None,
             };
             return self.finish(key, run, &outcome, ending, ask, now);
         }

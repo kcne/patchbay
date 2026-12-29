@@ -1050,6 +1050,7 @@ impl CarriedPatch {
         let restore_point = self.review_point(&key).flatten();
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key.clone(),
             terminal,
@@ -1418,6 +1419,7 @@ impl CarriedPatch {
             log,
             world,
             PatchCommand::TerminalExited {
+                reason: None,
                 exit: None,
                 key: key.clone(),
                 terminal,

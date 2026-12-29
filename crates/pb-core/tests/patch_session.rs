@@ -112,6 +112,7 @@ fn turn_ended(key: RunKey, t: u128) -> PatchCommand {
 
 fn exited(key: RunKey, t: u128, outcome: Outcome) -> PatchCommand {
     PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key,
         terminal: terminal(t),
@@ -701,6 +702,7 @@ fn a_session_run_that_exited_starts_again_in_the_same_conductor() {
         open_conductor(),
         started(run.clone(), 90),
         PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: run.clone(),
             terminal: conductor_terminal(),
@@ -746,6 +748,7 @@ fn a_session_run_that_exited_starts_again_in_the_same_conductor() {
 fn qa_an_exit_told_twice_doesnt_end_the_session_runs_next_turn() {
     let run = key("session", 1);
     let exited = |n, second| PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: run.clone(),
         terminal: conductor_terminal(),
@@ -944,6 +947,7 @@ fn the_conductor_never_answers_its_own_session_runs_ask() {
         now: at(3),
     };
     let exited = PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key: run.clone(),
         terminal: conductor_terminal(),

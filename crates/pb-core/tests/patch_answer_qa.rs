@@ -142,6 +142,7 @@ fn bound(key: RunKey, s: u32) -> PatchCommand {
 
 fn exited(key: RunKey, t: u128, outcome: Option<Outcome>, a: u128) -> PatchCommand {
     PatchCommand::TerminalExited {
+        reason: None,
         exit: None,
         key,
         terminal: terminal(t),
@@ -542,6 +543,7 @@ proptest! {
                         bound(key, u32::try_from(counter).unwrap_or(0))
                     }
                     Some(t) => PatchCommand::TerminalExited {
+                        reason: None,
                         exit: None,
                         handoff: None,
                         outcome: match pick % 4 {

@@ -57,9 +57,9 @@ fn conductor_folder(tools: &ConductorTools<'_>) -> PathBuf {
 /// row leaves the patch stuck.
 const QUICK_END: Duration = Duration::from_secs(10);
 
-/// How long the Conductor gets to take a message: one that resumes a long
+/// How long a `claude` gets to take a message: one that resumes a long
 /// session is slow to start.
-const TAKEN_WITHIN: Duration = Duration::from_secs(30);
+pub(super) const TAKEN_WITHIN: Duration = Duration::from_secs(30);
 
 /// What a run's environment says, which the Conductor's never does.
 const RUN_VARIABLES: [&str; 4] = [
