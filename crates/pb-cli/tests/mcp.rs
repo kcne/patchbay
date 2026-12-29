@@ -1282,7 +1282,6 @@ fn the_cli_refuses_to_act_inside_the_main_conductor() {
     let fixture = Fixture::new();
     let patch = fixture.waiting("check");
     let log = fixture.home.join("patches").join(&patch).join("log.jsonl");
-    let before = or_panic(fs::read_to_string(&log), "log.jsonl");
 
     for args in [
         &["answer", "check", "rerun"][..],
@@ -1302,5 +1301,9 @@ fn the_cli_refuses_to_act_inside_the_main_conductor() {
         assert!(error.contains("MCP tools"), "{args:?}: {error}");
     }
 
-    assert_eq!(or_panic(fs::read_to_string(&log), "log.jsonl"), before);
+    // The log goes on by itself: its Conductor opens and closes.
+    let log = or_panic(fs::read_to_string(&log), "log.jsonl");
+    for acted in ["Answered", "PatchTitled", "PatchResumed"] {
+        assert!(!log.contains(acted), "{acted}: {log}");
+    }
 }
