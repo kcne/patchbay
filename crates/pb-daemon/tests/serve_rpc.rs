@@ -11595,6 +11595,8 @@ fn nothing_is_typed_into_a_reopened_conductor_that_waits_on_a_screen() {
     let ask = client.ask_of(&patch);
     let text = ask.text.clone().unwrap_or_default();
     assert!(text.contains("look at its terminal"), "{text}");
+    // It has had turns before: what it lacks is its session.
+    assert!(text.contains("hasn't reached its session"), "{text}");
     // An Enter would have answered the screen for the person.
     assert!(!got.exists());
     unreached(&mut client, &patch);
