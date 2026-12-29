@@ -182,6 +182,64 @@ const BLOCKS_ONCE: &str = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","comm
 /// One that lets every stop go, and gives the step's first more to go on with.
 const GIVES_MORE_ONCE: &str = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"[ -n \"$PATCHBAY_HANDOFF\" ] || exit 0; sleep 1; [ -e \"$CLAUDE_PROJECT_DIR/sent-on\" ] || { touch \"$CLAUDE_PROJECT_DIR/sent-on\"; echo '{\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"run the tests too\"}}'; }"}]}]}}"#;
 
+/// A skill that runs in a forked context, as `qa` and `inspect` do.
+const FORKED_SKILL: &str = "---\nname: e2e-fork\ndescription: Reviews in a context of its own.\ncontext: fork\n---\nWrite your handoff with `## What I did` and `## For the next step` sections.\n";
+
+/// A fork runs in the foreground for some accounts: its turn then ends with no
+/// reply of the main session's, so no line says that its `Stop` hooks ran.
+const FORKS_WAIT: &str = r#"{"env":{"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS":"1"}}"#;
+
+fn one_forked_step() -> String {
+    let step = INTERACTIVE_STEP.replace("prompt =", "skill = \"project:e2e-fork\"\nprompt =");
+    format!("name = \"E2e\"\nstart = \"review\"\nmax_runs = 1\n{step}")
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn a_step_run_as_a_forked_skill_ends() {
+    let e2e = E2e::start("forked.json");
+    e2e.commit_settings(FORKS_WAIT);
+    e2e.commit_skill("e2e-fork", FORKED_SKILL);
+
+    e2e.finish_patch(&one_forked_step());
+
+    e2e.assert_only_the_conductor_is_left();
+    let report = e2e.report();
+    assert_eq!((report.served, report.refused), (2, Vec::new()));
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn a_forked_step_the_repos_stop_hook_sends_on_takes_its_next_turn_then_ends() {
+    let e2e = E2e::start("forked-sent-on.json");
+    let forks: serde_json::Value = ok(serde_json::from_str(FORKS_WAIT));
+    let mut settings: serde_json::Value = ok(serde_json::from_str(BLOCKS_ONCE));
+    settings["env"] = forks["env"].clone();
+    e2e.commit_settings(&settings.to_string());
+    e2e.commit_skill("e2e-fork", FORKED_SKILL);
+
+    e2e.finish_patch(&one_forked_step());
+
+    let report = e2e.report();
+    assert_eq!((report.served, report.refused), (3, Vec::new()));
+}
+
+/// A `Stop` hook that takes longer than a session gets to sit still, and then
+/// sends the step's first stop on.
+const BLOCKS_LATE: &str = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"[ -n \"$PATCHBAY_HANDOFF\" ] || exit 0; [ -e \"$CLAUDE_PROJECT_DIR/sent-on\" ] || { sleep 15; touch \"$CLAUDE_PROJECT_DIR/sent-on\"; echo run the tests too >&2; exit 2; }"}]}]}}"#;
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn a_step_keeps_its_terminal_while_a_slow_stop_hook_runs() {
+    let e2e = E2e::start_with("sent-on.json", &[("PATCHBAY_TAKEN_WITHIN_MS", "6000")]);
+    e2e.commit_settings(BLOCKS_LATE);
+
+    e2e.finish_patch(&one_interactive_step());
+
+    let report = e2e.report();
+    assert_eq!((report.served, report.refused), (3, Vec::new()));
+}
+
 fn one_interactive_step() -> String {
     format!(
         r#"name = "E2e"
@@ -272,6 +330,11 @@ struct Mock {
 
 impl E2e {
     fn start(script: &str) -> Self {
+        Self::start_with(script, &[])
+    }
+
+    /// [`E2e::start`] with `more` in the daemon's environment.
+    fn start_with(script: &str, more: &[(&'static str, &str)]) -> Self {
         let claude = PathBuf::from(some(
             std::env::var_os("PATCHBAY_E2E_CLAUDE"),
             "PATCHBAY_E2E_CLAUDE is not set: run `just e2e`",
@@ -315,7 +378,7 @@ impl E2e {
         let claude_dir = some(claude.parent(), "claude's folder")
             .display()
             .to_string();
-        let env = vec![
+        let mut env = vec![
             ("PATH", format!("{claude_dir}:/usr/bin:/bin")),
             ("HOME", home.display().to_string()),
             ("SHELL", "/bin/sh".to_string()),
@@ -331,6 +394,7 @@ impl E2e {
             ("PATCHBAY_NOTIFY", "0".to_string()),
             ("PATCHBAY_EXIT_WITH", std::process::id().to_string()),
         ];
+        env.extend(more.iter().map(|(name, value)| (*name, value.to_string())));
         let log = ok(File::create(root.join("patchbayd.log")));
         let daemon = ok(command(&binary("patchbayd"), &env)
             .arg("serve")
@@ -358,6 +422,15 @@ impl E2e {
         ok(fs::write(folder.join("settings.json"), settings));
         git(&self.repo, &["add", ".claude"]);
         git(&self.repo, &["commit", "-q", "-m", "a Stop hook"]);
+    }
+
+    /// Gives the repo a skill of its own, committed.
+    fn commit_skill(&self, name: &str, skill: &str) {
+        let folder = self.repo.join(".claude/skills").join(name);
+        ok(fs::create_dir_all(&folder));
+        ok(fs::write(folder.join("SKILL.md"), skill));
+        git(&self.repo, &["add", ".claude"]);
+        git(&self.repo, &["commit", "-q", "-m", "a skill"]);
     }
 
     /// Starts a patch on `workflow`.

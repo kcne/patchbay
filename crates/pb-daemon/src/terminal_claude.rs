@@ -1876,6 +1876,16 @@ mod tests {
 
     /// Carries the one interactive step while `script` plays its terminal.
     fn carry_playing(dir: &Path, rig: &Rig, script: impl FnOnce(&Scene) + Send) -> Vec<PatchEvent> {
+        carry_playing_within(dir, rig, conductor::TAKEN_WITHIN, script)
+    }
+
+    /// [`carry_playing`] with a session that has `within` to sit still.
+    fn carry_playing_within(
+        dir: &Path,
+        rig: &Rig,
+        within: Duration,
+        script: impl FnOnce(&Scene) + Send,
+    ) -> Vec<PatchEvent> {
         let environment = StepEnvironment::fixed(Vec::new());
         let hooks = Hooks {
             socket: dir.join("patchbayd.sock"),
@@ -1887,7 +1897,8 @@ mod tests {
             &environment,
             &rig.ending,
             hooks,
-        );
+        )
+        .with_taken_within(within);
         thread::scope(|scope| {
             scope.spawn(|| {
                 let (id, _) = spawned(&rig.host);
@@ -2060,6 +2071,92 @@ mod tests {
 
             assert!(!was_killed(&rig.host), "{sent_on:#?}\n{events:#?}");
         }
+    }
+
+    /// What a forked skill leaves the main transcript: no summary of its
+    /// `Stop` hooks and no duration.
+    fn forked_output() -> Vec<Value> {
+        vec![
+            json!({"type": "user", "isMeta": true,
+                   "message": {"role": "user", "content": "<local-command-caveat>"}}),
+            json!({"type": "user",
+                   "message": {"role": "user", "content": "<command-name>/inspect</command-name>"}}),
+            json!({"type": "system", "subtype": "local_command",
+                   "content": "<local-command-stdout>Done.</local-command-stdout>"}),
+        ]
+    }
+
+    /// Plays the step's run, with `within` to sit still, after its valid stop.
+    fn after_a_stop(within: Duration, script: impl FnOnce(&Stops<'_>) + Send) -> bool {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        carry_playing_within(&dir, &rig, within, |scene| {
+            let run = Stops::new(scene, &dir);
+            assert_eq!(run.hook("stop"), None);
+            script(&run);
+        });
+
+        was_killed(&rig.host)
+    }
+
+    #[test]
+    fn a_step_whose_turn_was_a_forked_command_ends() {
+        let ended = after_a_stop(conductor::TAKEN_WITHIN, |run| {
+            run.tells(&forked_output());
+            run.loses_its_terminal();
+        });
+
+        assert!(ended);
+    }
+
+    #[test]
+    fn a_step_a_hook_blocks_after_a_forked_command_keeps_its_terminal() {
+        let ended = after_a_stop(conductor::TAKEN_WITHIN, |run| {
+            let mut told = forked_output();
+            told.push(hook_blocked());
+            run.tells(&told);
+            run.keeps_its_terminal();
+            run.scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!ended);
+    }
+
+    const STILL: Duration = Duration::from_millis(600);
+
+    #[test]
+    fn a_step_ends_when_its_stopped_session_sits_idle() {
+        let ended = after_a_stop(STILL, |run| {
+            run.scene.print("\x1b]0;\u{2733} inspect\x07");
+            run.loses_its_terminal();
+        });
+
+        assert!(ended);
+    }
+
+    #[test]
+    fn a_step_keeps_its_terminal_while_a_stop_hook_runs() {
+        let ended = after_a_stop(STILL, |run| {
+            run.scene.print("\x1b]0;\u{25d0} inspect\x07");
+            thread::sleep(STILL * 3);
+            run.scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!ended);
+    }
+
+    #[test]
+    fn a_step_that_went_on_is_not_ended_for_sitting_idle() {
+        let ended = after_a_stop(STILL, |run| {
+            run.tells(&[hook_blocked(), stops_ran(), replied()]);
+            run.scene.print("\x1b]0;\u{2733} inspect\x07");
+            thread::sleep(STILL * 3);
+            run.scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!ended);
     }
 
     #[test]

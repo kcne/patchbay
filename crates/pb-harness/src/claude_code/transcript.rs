@@ -446,6 +446,23 @@ mod tests {
     // The lines 2.1.358 writes around the end of a turn.
 
     #[test]
+    fn a_commands_output_is_a_step_of_the_turn() {
+        for content in [
+            "<local-command-stdout>Done.</local-command-stdout>",
+            "<local-command-stderr>No.</local-command-stderr>",
+        ] {
+            assert_eq!(
+                step(json!({"type": "system", "subtype": "local_command", "content": content})),
+                Some(TurnStep::CommandOutput)
+            );
+        }
+        // The line that names the command says nothing of its end.
+        let named = json!({"type": "system", "subtype": "local_command",
+            "content": "<command-name>/cost</command-name>"});
+        assert_eq!(step(named), None);
+    }
+
+    #[test]
     fn a_transcript_tells_whether_the_stop_hooks_let_the_turn_end() {
         let summary = |errors: Value, context: Value, prevented: bool| {
             step(
