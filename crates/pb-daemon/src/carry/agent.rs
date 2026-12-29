@@ -826,9 +826,10 @@ impl CarriedPatch {
     /// per run (D23). An allowed stop records nothing here: the exit that
     /// follows is the gate's one recorded pass. A reviewed run's terminal
     /// stays open instead (D46): given `end`, its stop records the review.
-    /// A valid stop of any other run passes the gate,
-    /// which ends an interactive run's terminal (D14); a session's stop is
-    /// never gated, so a session never ends on its own (D38).
+    /// A valid stop of any other run passes the gate, and an interactive run's
+    /// terminal ends once that stop's turn is over (D14): another `Stop` hook
+    /// can still send the agent on. A session's stop is never gated, so a
+    /// session never ends on its own (D38).
     fn hook(
         &mut self,
         log: &mut PatchLog,

@@ -237,8 +237,8 @@ pub(crate) struct LiveInterrupt {
 
 /// The run is over for its terminal: the turn of a valid stop ended, a
 /// review's answer ended the run, or its comments couldn't be typed. The carry
-/// sets it, and what it made of the latest stop; the terminal the run is in
-/// reads both and ends.
+/// sets it for a review, and says what it made of the latest stop; the terminal
+/// the run is in sets it once a valid stop's turn is over, and then ends.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GatePassed {
     over: Arc<AtomicBool>,
