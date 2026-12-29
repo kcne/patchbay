@@ -2077,6 +2077,106 @@ mod tests {
         assert!(!was_killed(&rig.host));
     }
 
+    /// A reply of the model's, which only a turn that goes on has.
+    fn replied() -> Value {
+        json!({"type": "assistant", "message": {"id": "msg_1", "model": "claude-opus-4-1",
+               "content": [{"type": "text", "text": "On it."}],
+               "usage": {"input_tokens": 1, "output_tokens": 1}}})
+    }
+
+    /// A reply an API error stands in for.
+    fn api_failed() -> Value {
+        json!({"type": "assistant", "isApiErrorMessage": true,
+               "message": {"id": "msg_2", "model": "<synthetic>",
+                           "content": [{"type": "text", "text": "API Error"}]}})
+    }
+
+    /// Claude Code 2.1.358 doesn't write a `stop_hook_summary` for every
+    /// blocked stop: a first turn that waited for the network has none.
+    #[test]
+    #[ignore = "qa: a block with no stop_hook_summary makes the next clean stop look blocked, so the run never ends"]
+    fn qa_a_block_with_no_summary_says_nothing_of_the_next_stop() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            // Patchbay's own gate refuses the first stop.
+            let handoff = fs::read(&run.handoff).expect("read");
+            fs::remove_file(&run.handoff).expect("removed");
+            assert!(run.hook("stop").is_some());
+            run.tells(&[hook_blocked(), replied()]);
+            run.keeps_its_terminal();
+
+            fs::write(&run.handoff, handoff).expect("handoff");
+            assert_eq!(run.hook("stop"), None);
+            run.tells(&[stops_ran()]);
+            run.loses_its_terminal();
+        });
+
+        assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+    }
+
+    #[test]
+    fn qa_a_stop_that_passes_after_a_refused_one_ends_only_once_its_own_hooks_ran() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            let handoff = fs::read(&run.handoff).expect("read");
+            fs::remove_file(&run.handoff).expect("removed");
+            assert!(run.hook("stop").is_some());
+            // Written, and not read yet when the next stop comes.
+            run.tells(&[hook_blocked(), stops_ran(), replied()]);
+            fs::write(&run.handoff, handoff).expect("handoff");
+            assert_eq!(run.hook("stop"), None);
+            run.keeps_its_terminal();
+
+            run.tells(&[stops_ran()]);
+            run.loses_its_terminal();
+        });
+
+        assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+    }
+
+    #[test]
+    fn qa_a_sent_on_turn_that_is_cut_off_ends_with_the_next_clean_stop() {
+        let interrupted: Value = serde_json::from_str(include_str!(
+            "../../pb-harness/tests/fixtures/claude-code/2.1.296/transcript-interrupted.json"
+        ))
+        .expect("a JSON fixture");
+        // Before the hooks all ran, and in the turn that went on.
+        for cut_off in [
+            vec![hook_blocked(), interrupted.clone()],
+            vec![hook_blocked(), api_failed()],
+            vec![hook_blocked(), stops_ran(), replied(), interrupted],
+            vec![hook_blocked(), stops_ran(), api_failed()],
+        ] {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let dir = tmp.path().canonicalize().expect("canonical");
+            let rig = Rig::new();
+
+            let events = carry_playing(&dir, &rig, |scene| {
+                let run = Stops::new(scene, &dir);
+                assert_eq!(run.hook("stop"), None);
+                run.tells(&cut_off);
+                run.keeps_its_terminal();
+
+                // The person sends it on.
+                run.tells(&[replied()]);
+                assert_eq!(run.hook("stop"), None);
+                run.keeps_its_terminal();
+                run.tells(&[stops_ran()]);
+                run.loses_its_terminal();
+            });
+
+            assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+        }
+    }
+
     #[test]
     fn a_refused_stop_leaves_the_terminal_running() {
         let tmp = tempfile::tempdir().expect("temp dir");
