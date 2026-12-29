@@ -142,7 +142,11 @@ prompt = "Write your handoff with `## What I did` and `## For the next step` sec
             .collect::<String>()
     };
     let logged = |kind: &str| log().matches(&format!("\"type\":\"{kind}\"")).count();
-    e2e.wait_until("the review", || logged("ReviewRequested") == 1);
+    // The log has the review before the queue has its ask, which is answered.
+    let reviews = |times| {
+        logged("ReviewRequested") == times && text(&e2e.patchbay(&["asks"])).contains("review")
+    };
+    e2e.wait_until("the review", || reviews(1));
 
     if !draft.is_empty() {
         let started = log()
@@ -153,7 +157,7 @@ prompt = "Write your handoff with `## What I did` and `## For the next step` sec
     }
     let answered = e2e.patchbay(&["answer", "e2e", "changes", comments]);
     assert!(answered.status.success(), "{answered:?}");
-    e2e.wait_until("the second review", || logged("ReviewRequested") == 2);
+    e2e.wait_until("the second review", || reviews(2));
 
     let terminals: std::collections::BTreeSet<String> = log()
         .lines()
