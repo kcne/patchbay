@@ -1588,6 +1588,25 @@ fn the_main_conductor_is_told_to_resume_a_finished_patch_that_is_paused() {
 }
 
 #[test]
+fn the_main_conductor_is_told_a_patch_paused_mid_run_takes_a_message_once_finished() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+    let patch = fixture.start_running("busy", "sleep 30");
+    done(&host.tool_result("pause", json!({"patch": patch})));
+    until_status(&mut host, &patch, "paused");
+
+    for tool in ["continue", "follow_up"] {
+        let text = error_text(&host.tool_result(tool, json!({"patch": patch, "text": "more"})));
+        assert!(text.contains("paused"), "{tool}: {text}");
+        assert!(text.contains("`resume`"), "{tool}: {text}");
+        assert!(
+            text.contains("once its phase has finished"),
+            "{tool}: {text}"
+        );
+    }
+}
+
+#[test]
 fn a_refused_close_of_a_paused_patch_is_not_told_to_resume() {
     let fixture = Fixture::new();
     fixture.start_running("check", "echo x > unfinished.txt");

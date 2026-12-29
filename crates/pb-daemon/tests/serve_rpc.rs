@@ -17091,6 +17091,36 @@ fn qa_the_main_conductor_closes_a_patch_it_paused_at_its_ask() {
 }
 
 #[test]
+fn a_message_to_a_closed_patch_is_refused_as_closed() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    let id = patch_id(&patch);
+
+    let calls = [
+        Method::PatchContinue(pb_proto::PatchContinue {
+            patch: id,
+            text: "go".to_string(),
+        }),
+        Method::PatchFollowUp(pb_proto::PatchFollowUp {
+            patch: id,
+            workflow: None,
+            text: "go".to_string(),
+        }),
+    ];
+    for call in calls {
+        let error = client.refusal_of(call.clone());
+
+        assert!(error.message.contains("closed"), "{call:?}: {error:?}");
+    }
+}
+
+#[test]
 fn qa_the_main_conductor_closes_a_patch_it_paused_mid_run() {
     let fixture = Fixture::new();
     noting_the_main_token(&fixture);
