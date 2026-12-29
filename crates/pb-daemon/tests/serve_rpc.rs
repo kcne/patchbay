@@ -14832,6 +14832,10 @@ fn qa_the_main_conductor_opens_once_claude_is_on_the_path() {
         "it says what to do: {error:?}"
     );
     assert!(
+        !error.message.contains("agent steps"),
+        "nobody opening a chat started a step: {error:?}"
+    );
+    assert!(
         daemon_events(&fixture).is_empty(),
         "nothing was opened: {:?}",
         daemon_events(&fixture)
