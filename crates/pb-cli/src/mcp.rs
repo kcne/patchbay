@@ -1,6 +1,7 @@
 //! `patchbay mcp`: the operator's tools over MCP on stdio (D47): reads, and the
 //! actions an owner takes (refused for an agent in a patch, except its
-//! Conductor, which acts on its own patch: D53). Each tool is one daemon call; the result is the daemon's JSON beside a short
+//! Conductor, which acts on its own patch: D53, and the main Conductor, which
+//! acts on any: D56). Each tool is one daemon call; the result is the daemon's JSON beside a short
 //! text Claude can quote, and that JSON again as text for a host that forwards
 //! only `content`.
 
@@ -187,14 +188,15 @@ pub(crate) fn run() -> Result<(), String> {
 }
 
 struct Tools {
-    /// Set when a patch's Conductor runs this server.
+    /// Set when a Conductor runs this server.
     conductor: Option<Conductor>,
 }
 
-/// The Conductor this server runs in (D53), from its environment.
+/// The Conductor this server runs in, from its environment.
 #[derive(Clone)]
 struct Conductor {
-    patch: String,
+    /// The patch it is the Conductor of (D53); none for the main one (D56).
+    patch: Option<String>,
     token: String,
     socket: PathBuf,
 }
@@ -206,8 +208,12 @@ impl Conductor {
         if !inside_a_conductor() {
             return None;
         }
+        let patch = match set("PATCHBAY_MAIN_CONDUCTOR") {
+            Some(_) => None,
+            None => set("PATCHBAY_CONDUCTOR"),
+        };
         Some(Self {
-            patch: set("PATCHBAY_CONDUCTOR")?,
+            patch,
             token: set("PATCHBAY_TOKEN")?,
             socket: PathBuf::from(set("PATCHBAY_SOCKET")?),
         })
@@ -231,7 +237,7 @@ impl ServerHandler for Tools {
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
         Ok(ListToolsResult::with_all_items(tool_list(
-            self.conductor.is_some(),
+            self.conductor.as_ref(),
         )))
     }
 
@@ -268,9 +274,9 @@ impl ServerHandler for Tools {
     }
 }
 
-/// The tools, `title` only for a Conductor. Elsewhere a tool that takes a
-/// patch must be told which.
-fn tool_list(conductor: bool) -> Vec<Tool> {
+/// The tools, `title` only for a patch's Conductor. Elsewhere a tool that takes
+/// a patch must be told which, and the main Conductor's `start` which repo.
+fn tool_list(conductor: Option<&Conductor>) -> Vec<Tool> {
     let mut tools = vec![
         Tool::new(
             "patches",
@@ -340,31 +346,38 @@ fn tool_list(conductor: bool) -> Vec<Tool> {
             schema_for_type::<FollowUpInput>(),
         ),
     ];
-    if conductor {
+    if conductor.is_some_and(|conductor| conductor.patch.is_some()) {
         tools.push(Tool::new(
             "title",
             "Titles your patch in 3 to 6 words.",
             schema_for_type::<TitleInput>(),
         ));
-    } else {
-        tools.iter_mut().for_each(require_patch);
+        return tools;
+    }
+    tools.iter_mut().for_each(|tool| require(tool, "patch"));
+    // Its own directory is in Patchbay's data folder, never a repo.
+    if conductor.is_some() {
+        tools
+            .iter_mut()
+            .filter(|tool| tool.name == "start")
+            .for_each(|tool| require(tool, "repo"));
     }
     tools
 }
 
-/// Adds `patch`, if the tool takes one, to what its input requires.
-fn require_patch(tool: &mut Tool) {
+/// Adds `field`, if the tool takes one, to what its input requires.
+fn require(tool: &mut Tool, field: &str) {
     let mut schema = (*tool.input_schema).clone();
     if schema
         .get("properties")
-        .and_then(|properties| properties.get("patch"))
+        .and_then(|properties| properties.get(field))
         .is_none()
     {
         return;
     }
     let required = schema.entry("required").or_insert_with(|| json!([]));
     if let Some(required) = required.as_array_mut() {
-        required.push(json!("patch"));
+        required.push(json!(field));
     }
     tool.input_schema = schema.into();
 }
@@ -390,7 +403,9 @@ fn call(
             "`{name}` is refused: an agent in a patch can't act as the owner"
         ));
     }
-    if name == "start" && conductor.is_some() {
+    // A Conductor that names no patch means its own; the main one has none.
+    let own = conductor.and_then(|conductor| conductor.patch.as_deref());
+    if name == "start" && own.is_some() {
         return Err(
             "`start` opens a new patch, which stays the person's; to run a workflow \
              on your own patch use `follow_up`"
@@ -398,8 +413,6 @@ fn call(
         );
     }
     let arguments = Value::Object(arguments);
-    // A Conductor that names no patch means its own.
-    let own = conductor.map(|conductor| conductor.patch.as_str());
     let patch_id = |client: &mut Client, word: Option<String>| {
         let word = word
             .as_deref()
@@ -420,7 +433,13 @@ fn call(
             let id = patch_id(client, input.patch)?;
             handoff(client, id, &input.run)
         }
-        "start" => start(client, read(arguments)?),
+        "start" => {
+            let input: StartInput = read(arguments)?;
+            if conductor.is_some() && input.repo.is_none() {
+                return Err("bad arguments: missing field `repo`".to_string());
+            }
+            start(client, input)
+        }
         "continue" => {
             let input: ContinueInput = read(arguments)?;
             let id = patch_id(client, input.patch)?;
@@ -490,7 +509,7 @@ fn call(
         }
         other => Err(format!(
             "no tool `{other}`; tools: patches, patch, asks, handoff, start, continue, answer, pause, resume, close, reopen, diff, recording, interrupt, follow_up{}",
-            if conductor.is_some() { ", title" } else { "" }
+            if own.is_some() { ", title" } else { "" }
         )),
     }
 }
@@ -828,7 +847,8 @@ fn refusal(error: CallError, subject: impl std::fmt::Display) -> String {
             tip,
             locked,
         }) if error.code == code::UNFINISHED_WORK => format!(
-            "{}\nnothing changed; to delete anyway, call again with `confirm`: true",
+            "{}\nnothing changed; to delete anyway, call again with `confirm`: true \
+             (the main Conductor can't: the person deletes it)",
             answer::lost_text(&changed, commits, tip.as_deref(), locked.as_deref())
         ),
         _ => error.message,

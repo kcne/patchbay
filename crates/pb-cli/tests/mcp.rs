@@ -1202,10 +1202,7 @@ impl Fixture {
         // Any call starts the daemon.
         self.ok(&["status"]);
         let socket = self.home.join("patchbayd.sock");
-        let mut client = or_panic(
-            pb_client::Client::connect_to(&socket, "test"),
-            "the daemon",
-        );
+        let mut client = or_panic(pb_client::Client::connect_to(&socket, "test"), "the daemon");
         or_panic(
             client.call::<pb_proto::TerminalOpenedResult>(pb_proto::Method::ConductorOpen),
             "conductor.open",
@@ -1262,7 +1259,10 @@ fn mcp_in_the_main_conductor_lists_no_title_and_asks_which_patch() {
     let listed = host.call("tools/list", json!({}));
 
     let tools = listed["tools"].as_array().cloned().unwrap_or_default();
-    assert!(!tools.iter().any(|tool| tool["name"] == "title"), "{listed}");
+    assert!(
+        !tools.iter().any(|tool| tool["name"] == "title"),
+        "{listed}"
+    );
     let close = tools
         .iter()
         .find(|tool| tool["name"] == "close")
@@ -1270,7 +1270,9 @@ fn mcp_in_the_main_conductor_lists_no_title_and_asks_which_patch() {
         .unwrap_or_default();
     let required = &close["inputSchema"]["required"];
     assert!(
-        required.as_array().is_some_and(|all| all.contains(&json!("patch"))),
+        required
+            .as_array()
+            .is_some_and(|all| all.contains(&json!("patch"))),
         "{close}"
     );
 }
