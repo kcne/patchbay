@@ -4,8 +4,8 @@ use pb_term as _;
 
 pub(crate) mod card;
 pub mod components;
-mod conductor;
 pub(crate) mod composer;
+mod conductor;
 pub(crate) mod dock;
 pub mod gallery;
 pub(crate) mod graph;

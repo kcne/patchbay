@@ -201,6 +201,10 @@ impl SessionPane {
             terminal.tick(Instant::now());
             cx.notify();
         });
+        if matches!(frame.kind, Some(FrameKind::Exit { .. })) {
+            self.closed = Some("exited".to_string());
+            self.hide_cursor_if_read_only(cx);
+        }
         // What the screen answered was asked of a terminal. A replay's questions were
         // answered (or timed out) long ago, so only a live frame's reply goes back, and
         // only from the pane the person is looking at: another view's reply would be late,

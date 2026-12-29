@@ -1,10 +1,261 @@
 //! The main Conductor (D56): a row pinned above every patch, and its terminal
 //! in the middle pane.
 
+use gpui::prelude::FluentBuilder as _;
+use gpui::{
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    StatefulInteractiveElement, Styled, Window, div, px, svg,
+};
+use pb_proto::{Method, TerminalId};
+use pb_theme::{SPACE_1, SPACE_2, SPACE_3, Theme};
+
+use crate::session::Picked;
+use crate::shell::Shell;
+use crate::skin::{tokens, typeset};
+use crate::store::Link;
+
+type Click = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// The main Conductor as the window holds it: view state only.
+#[derive(Default)]
+pub(crate) struct MainConductor {
+    /// It is in the middle pane, in the patch page's place.
+    pub(crate) shown: bool,
+    terminal: Option<TerminalId>,
+    /// A call is on its way: a second click sends nothing.
+    asking: bool,
+    /// Why the daemon refused the last call.
+    refused: Option<String>,
+}
+
 /// The row pinned above every patch.
-#[allow(dead_code)]
-fn conductor_row() {
-    todo!()
+#[derive(IntoElement)]
+pub(crate) struct ConductorRow {
+    picked: bool,
+    on_click: Option<Click>,
+    on_new_session: Option<Click>,
+    theme: Option<Theme>,
+}
+
+impl ConductorRow {
+    pub(crate) fn new() -> Self {
+        Self {
+            picked: false,
+            on_click: None,
+            on_new_session: None,
+            theme: None,
+        }
+    }
+
+    pub(crate) fn picked(mut self, picked: bool) -> Self {
+        self.picked = picked;
+        self
+    }
+
+    pub(crate) fn on_click(mut self, click: impl Fn(&mut Window, &mut App) + 'static) -> Self {
+        self.on_click = Some(Box::new(click));
+        self
+    }
+
+    pub(crate) fn on_new_session(
+        mut self,
+        click: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_new_session = Some(Box::new(click));
+        self
+    }
+
+    pub(crate) fn theme(mut self, theme: Theme) -> Self {
+        self.theme = Some(theme);
+        self
+    }
+}
+
+impl RenderOnce for ConductorRow {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let theme = self.theme.unwrap_or_else(|| tokens(cx));
+        let (hover, picked) = (theme.bg_hover, self.picked);
+        let new_session = typeset(div(), pb_theme::SMALL)
+            .id("conductor-new-session")
+            .debug_selector(|| "conductor-new-session".to_string())
+            .flex_none()
+            .px(px(SPACE_1))
+            .rounded(px(pb_theme::RADIUS_1))
+            .border_1()
+            .border_color(theme.line_strong)
+            .text_color(theme.text_2)
+            .hover(|key| key.bg(theme.bg_raised))
+            // Out of the way until the row is picked or pointed at.
+            .when(!picked, |key| {
+                key.opacity(0.0)
+                    .group_hover("conductor-row", |key| key.opacity(1.0))
+            })
+            .when_some(self.on_new_session, |key, click| {
+                key.on_click(move |_, window, cx| {
+                    // The row under the key is not clicked.
+                    cx.stop_propagation();
+                    click(window, cx);
+                })
+            })
+            .child("New session");
+        typeset(div(), pb_theme::BODY)
+            .id("conductor-row")
+            .group("conductor-row")
+            .debug_selector(|| "conductor-row".to_string())
+            .h(px(pb_theme::SIZE_ROW))
+            .flex_none()
+            .px(px(SPACE_3))
+            .flex()
+            .items_center()
+            .gap(px(SPACE_2))
+            .rounded(px(pb_theme::RADIUS_1))
+            .when(picked, |row| row.bg(theme.bg_selected))
+            .hover(|row| row.bg(hover))
+            .text_color(if picked { theme.text_1 } else { theme.text_2 })
+            .when_some(self.on_click, |row, click| {
+                row.on_click(move |_, window, cx| click(window, cx))
+            })
+            .child(
+                svg()
+                    .path("icons/chat.svg")
+                    .size(px(pb_theme::BODY.size))
+                    .flex_none()
+                    .text_color(theme.text_2),
+            )
+            .child(div().flex_1().child("Conductor"))
+            .child(new_session)
+    }
+}
+
+impl Shell {
+    pub(crate) fn conductor_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> ConductorRow {
+        let (picking, renewing) = (cx.weak_entity(), cx.weak_entity());
+        ConductorRow::new()
+            .picked(self.conductor.shown)
+            .on_click(move |window, cx| {
+                let _ = picking.update(cx, |shell, cx| {
+                    window.focus(&shell.focus, cx);
+                    shell.show_conductor(cx);
+                    shell.open_conductor(cx);
+                });
+            })
+            .on_new_session(move |window, cx| {
+                let _ = renewing.update(cx, |shell, cx| {
+                    window.focus(&shell.focus, cx);
+                    shell.show_conductor(cx);
+                    shell.new_conductor_session(cx);
+                });
+            })
+            .theme(theme.clone())
+    }
+
+    /// Puts the Conductor in the middle pane, with no patch picked.
+    fn show_conductor(&mut self, cx: &mut Context<'_, Self>) {
+        self.go_home(cx);
+        self.conductor.shown = true;
+        self.sync_pane(cx);
+    }
+
+    /// Whether a call can be sent now. One made while the daemon is away would
+    /// wait in the link and open a Conductor nobody is waiting for.
+    fn can_ask_for_conductor(&self, cx: &App) -> bool {
+        !self.conductor.asking && self.store.read(cx).link == Link::Connected
+    }
+
+    /// Asks for the open Conductor, or a new one: the daemon answers with the
+    /// terminal it has, so asking again is safe.
+    fn open_conductor(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.can_ask_for_conductor(cx) {
+            return;
+        }
+        self.conductor.refused = None;
+        self.conductor.asking = true;
+        self.command(Method::ConductorOpen);
+        cx.notify();
+    }
+
+    /// Closes the session; the fresh one is opened once the daemon says so.
+    fn new_conductor_session(&mut self, cx: &mut Context<'_, Self>) {
+        if !self.can_ask_for_conductor(cx) {
+            return;
+        }
+        self.conductor.refused = None;
+        self.conductor.asking = true;
+        self.conductor.terminal = None;
+        self.command(Method::ConductorClose);
+        self.sync_pane(cx);
+    }
+
+    pub(crate) fn conductor_opened(&mut self, terminal: TerminalId, cx: &mut Context<'_, Self>) {
+        self.conductor.asking = false;
+        self.conductor.refused = None;
+        self.conductor.terminal = Some(terminal);
+        self.sync_pane(cx);
+    }
+
+    pub(crate) fn conductor_closed(&mut self, cx: &mut Context<'_, Self>) {
+        self.conductor.asking = false;
+        self.open_conductor(cx);
+    }
+
+    pub(crate) fn conductor_refused(&mut self, why: String, cx: &mut Context<'_, Self>) {
+        self.conductor.asking = false;
+        self.conductor.refused = Some(why);
+        cx.notify();
+    }
+
+    /// The Conductor's terminal, with a pane of its own.
+    pub(crate) fn sync_conductor_pane(&mut self, cx: &mut Context<'_, Self>) -> Option<TerminalId> {
+        let terminal = self.conductor.terminal?;
+        let picked = Picked {
+            run: None,
+            terminal,
+            state: pb_proto::RunState::Live,
+            ended: None,
+        };
+        self.pane_for(picked, cx);
+        Some(terminal)
+    }
+
+    /// The middle pane while the Conductor is picked: its terminal and nothing
+    /// else, or why there is none.
+    pub(crate) fn conductor_page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        let conductor = &self.conductor;
+        let away = match &self.store.read(cx).link {
+            Link::Connected => None,
+            Link::Connecting { why } => Some(why.clone().unwrap_or_default()),
+            Link::Reconnecting { why } => Some(why.clone()),
+        };
+        let note = if let Some(why) = away {
+            Some((format!("The daemon is away: {why}"), ""))
+        } else if let Some(why) = &conductor.refused {
+            Some((why.clone(), "Pick Conductor again to retry."))
+        } else if conductor.asking {
+            Some(("Opening the Conductor…".to_string(), ""))
+        } else if conductor.terminal.is_none() {
+            Some(("Pick Conductor to open it.".to_string(), ""))
+        } else {
+            None
+        };
+        let body = match note {
+            Some((why, then)) => {
+                let selector = format!("conductor-note-{why}");
+                typeset(div(), pb_theme::SMALL)
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(SPACE_1))
+                    .text_color(theme.text_3)
+                    .child(div().debug_selector(|| selector).child(why))
+                    .when(!then.is_empty(), |note| note.child(then))
+                    .into_any_element()
+            }
+            None => self.terminal_body(theme, cx),
+        };
+        div().size_full().child(body).into_any_element()
+    }
 }
 
 #[cfg(test)]

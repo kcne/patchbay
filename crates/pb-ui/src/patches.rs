@@ -680,6 +680,7 @@ impl Shell {
             .flex()
             .flex_col()
             .pt(px(SPACE_2))
+            .child(self.conductor_row(theme, cx))
             .child(self.filter_bar(&patches, &asks, theme, cx))
             .child(self.home_row(theme, cx))
             .child(list)
@@ -690,7 +691,7 @@ impl Shell {
     fn home_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
         let store = self.store.read(cx);
         let total = store.open_total();
-        let at_home = store.pick.is_none();
+        let at_home = store.pick.is_none() && !self.conductor.shown;
         let (hover, wash) = (theme.bg_hover, theme.bg_selected);
         typeset(div(), pb_theme::BODY)
             .id("home-row")

@@ -18,6 +18,7 @@ use pb_proto::{
 use pb_theme::{Appearance, Theme};
 
 use crate::composer::Composer;
+use crate::conductor::MainConductor;
 use crate::dock::Docked;
 use crate::graph::page_graph;
 use crate::handoffs::Opened;
@@ -154,6 +155,7 @@ pub struct Shell {
     composer: Option<Entity<Composer>>,
     /// The composer is in the patch page's place.
     composing: bool,
+    pub(crate) conductor: MainConductor,
     /// Where the keyboard focus was before the composer opened.
     composer_back: Option<FocusHandle>,
     /// The repo the composer last started a patch in.
@@ -297,6 +299,14 @@ impl Shell {
                                 shell.patch_started(patch, cx);
                                 return;
                             }
+                            Heard::ConductorOpened { terminal } => {
+                                shell.conductor_opened(terminal, cx);
+                                return;
+                            }
+                            Heard::ConductorClosed => {
+                                shell.conductor_closed(cx);
+                                return;
+                            }
                             Heard::ShellOpened { patch, terminal } => {
                                 shell.shell_opened(patch, terminal, cx);
                                 return;
@@ -306,6 +316,11 @@ impl Shell {
                                     shell.forget_shell(open.patch);
                                     shell.shell_refused = Some((open.patch, why.why));
                                     cx.notify();
+                                    return;
+                                }
+                                if matches!(&*call, Method::ConductorOpen | Method::ConductorClose)
+                                {
+                                    shell.conductor_refused(why.why, cx);
                                     return;
                                 }
                                 if matches!(
@@ -406,6 +421,7 @@ impl Shell {
             turning: None,
             composer: None,
             composing: false,
+            conductor: MainConductor::default(),
             composer_back: None,
             last_repo: None,
             panes: HashMap::new(),
@@ -507,7 +523,11 @@ impl Shell {
     }
 
     fn show_picked_pane(&mut self, cx: &mut Context<'_, Self>) {
-        self.shown = self.sync_tabs(None, cx);
+        self.shown = if self.conductor.shown {
+            self.sync_conductor_pane(cx)
+        } else {
+            self.sync_tabs(None, cx)
+        };
         cx.notify();
     }
 
@@ -530,7 +550,11 @@ impl Shell {
     }
 
     /// The session pane of `picked`'s terminal: the one the page has, else a new one.
-    fn pane_for(&mut self, picked: Picked, cx: &mut Context<'_, Self>) -> Entity<SessionPane> {
+    pub(crate) fn pane_for(
+        &mut self,
+        picked: Picked,
+        cx: &mut Context<'_, Self>,
+    ) -> Entity<SessionPane> {
         let terminal = picked.terminal;
         if let Some(pane) = self.panes.get(&terminal) {
             pane.update(cx, |pane, cx| pane.set_picked(picked, cx));
@@ -880,6 +904,7 @@ impl Shell {
     /// Home: no patch picked, the rail shows the queue of every patch.
     pub(crate) fn go_home(&mut self, cx: &mut Context<'_, Self>) {
         self.leave_composer(cx);
+        self.conductor.shown = false;
         self.store.update(cx, |store, cx| {
             store.pick = None;
             cx.notify();
@@ -913,6 +938,7 @@ impl Shell {
     /// The page follows the picked patch: the link subscribes to it, the
     /// step outline starts over, and its graph opens fitted from its start.
     fn pick_moved(&mut self, cx: &mut Context<'_, Self>) {
+        self.conductor.shown = false;
         self.close_review(cx);
         self.picked_step = None;
         self.forget_defaults();
@@ -955,6 +981,9 @@ impl Shell {
         if let Some(review) = &self.review {
             return review.clone().into_any_element();
         }
+        if self.conductor.shown {
+            return self.conductor_page(theme, cx);
+        }
         let store = self.store.read(cx);
         let Some(summary) = store
             .pick
@@ -983,20 +1012,7 @@ impl Shell {
             Some(open) if open.at == OpenAs::Tab && self.handoff_tab_selected(patch) => {
                 self.handoff_view(open, "handoff-tab", theme, cx)
             }
-            _ => div()
-                .size_full()
-                .track_focus(&self.terminal_focus)
-                // A click anywhere else takes the keys back to the app.
-                .on_mouse_down_out(cx.listener(|this, _, window, cx| {
-                    if this.terminal_focus.contains_focused(window, cx) {
-                        this.leave_terminal(window, cx);
-                    }
-                }))
-                .child(match self.session_pane() {
-                    Some(pane) => div().size_full().child(pane).into_any_element(),
-                    None => empty(theme, "The terminal opens here."),
-                })
-                .into_any_element(),
+            _ => self.terminal_body(theme, cx),
         };
         let panel = open.filter(|open| open.at == OpenAs::Panel).map(|open| {
             div()
@@ -1016,6 +1032,26 @@ impl Shell {
         )
         .children(self.shell_refusal(patch, theme))
         .into_any_element()
+    }
+}
+
+impl Shell {
+    /// The window's own terminal, which takes the keys on a click or ⏎.
+    pub(crate) fn terminal_body(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        div()
+            .size_full()
+            .track_focus(&self.terminal_focus)
+            // A click anywhere else takes the keys back to the app.
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                if this.terminal_focus.contains_focused(window, cx) {
+                    this.leave_terminal(window, cx);
+                }
+            }))
+            .child(match self.session_pane() {
+                Some(pane) => div().size_full().child(pane).into_any_element(),
+                None => empty(theme, "The terminal opens here."),
+            })
+            .into_any_element()
     }
 }
 
@@ -1075,7 +1111,7 @@ impl Shell {
         store.patches.iter().find(|patch| patch.id == pick).cloned()
     }
 
-    fn command(&self, call: Method) {
+    pub(crate) fn command(&self, call: Method) {
         if let Some(commands) = &self.commands {
             let _ = commands.send(call);
         }
