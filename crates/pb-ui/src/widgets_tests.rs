@@ -526,3 +526,89 @@ fn a_pick_turns_every_asks_widget_that_lists_all_patches(cx: &mut TestAppContext
     assert_eq!(cx.update(|_, cx| second.read(cx).shown(cx)), theirs);
     assert_eq!(crate::rail::tests::shown(&rig, cx), theirs);
 }
+
+/// Picks patch `n` through the patch search.
+fn search_for(n: u8, cx: Cx<'_>) {
+    cx.simulate_keystrokes("cmd-p");
+    cx.simulate_input(&format!("patch-{n}"));
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_card_with_the_focus_gives_it_up_when_the_picked_patch_has_no_ask(cx: &mut TestAppContext) {
+    let asks = vec![ask(1, 1, "permission"), ask(2, 1, "permission")];
+    let (rig, cx) = open(cx, two_patches(), asks.clone());
+    click(cx, "asks-row-1");
+
+    search_for(2, cx);
+    cx.simulate_keystrokes("d");
+    assert!(rig.answers.try_recv().is_err());
+    click(cx, "asks-row-0");
+    cx.simulate_keystrokes("d");
+
+    let sent = rig.answers.try_recv().expect("a click gives the keys back");
+    assert_eq!(sent.ask, asks[0].id);
+}
+
+#[gpui::test]
+fn a_card_with_the_focus_keeps_it_when_a_pick_turns_it(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), three_asks());
+    click(cx, "asks-row-1");
+    click(cx, "asks-row-0");
+
+    search_for(2, cx);
+
+    let rail = rail(&rig, cx);
+    assert!(cx.update(|window, cx| rail.read(cx).has_focus(window, cx)));
+    assert_eq!(
+        crate::rail::tests::shown(&rig, cx),
+        Some(three_asks()[1].id)
+    );
+}
+
+#[gpui::test]
+fn a_refused_key_turns_the_card_to_the_picked_patchs_new_ask(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), vec![ask(1, 1, "permission")]);
+    pick(&rig, 2, cx);
+    hear(&rig, Heard::Asks(two_permissions()), cx);
+    let shown = |cx: Cx<'_>| crate::rail::tests::shown(&rig, cx);
+    assert_eq!(shown(cx), Some(two_permissions()[0].id));
+
+    cx.simulate_keystrokes("d");
+    assert!(rig.answers.try_recv().is_err());
+    assert_eq!(shown(cx), Some(two_permissions()[1].id));
+    cx.simulate_keystrokes("d");
+
+    let sent = rig.answers.try_recv().expect("the second press answers");
+    assert_eq!(sent.ask, two_permissions()[1].id);
+}
+
+#[gpui::test]
+fn after_an_answer_the_card_goes_to_the_picked_patchs_next_ask(cx: &mut TestAppContext) {
+    let asks: Vec<_> = [(1, 1), (2, 2), (3, 1), (4, 2)]
+        .map(|(n, of)| ask(n, of, "permission"))
+        .into();
+    let (rig, cx) = open(cx, two_patches(), asks.clone());
+
+    pick(&rig, 2, cx);
+    cx.simulate_keystrokes("d d");
+
+    let sent: Vec<AskId> = rig.answers.try_iter().map(|sent| sent.ask).collect();
+    assert_eq!(sent, [asks[1].id, asks[3].id]);
+}
+
+#[gpui::test]
+fn after_an_answer_a_card_with_the_focus_goes_to_the_next_ask_in_order(cx: &mut TestAppContext) {
+    let asks: Vec<_> = [(1, 2), (2, 1), (3, 2)]
+        .map(|(n, of)| ask(n, of, "permission"))
+        .into();
+    let (rig, cx) = open(cx, two_patches(), asks.clone());
+    pick(&rig, 2, cx);
+    let rail = rail(&rig, cx);
+    rail.update_in(cx, |rail, window, cx| rail.focus_card(window, cx));
+
+    cx.simulate_keystrokes("d");
+
+    assert_eq!(crate::rail::tests::shown(&rig, cx), Some(asks[1].id));
+}
