@@ -236,7 +236,7 @@ pub(crate) struct LiveInterrupt {
 }
 
 /// The run is over for its terminal: the turn of a valid stop ended, a
-/// review's answer ended the run, or its comments couldn't be typed. The carry
+/// review's answer ended the run, or Claude never took its comments. The carry
 /// sets it for a review, and says what it made of the latest stop; the terminal
 /// the run is in sets it once a valid stop's turn is over, and then ends.
 #[derive(Clone, Debug, Default)]
@@ -284,7 +284,7 @@ pub(crate) enum AgentSignal {
     Hook(HookCall),
     /// Something went wrong that doesn't end the run.
     Warned(String),
-    /// A message asked for was typed into the terminal, or why it wasn't.
+    /// Claude took the message asked to be typed into the terminal, or why not.
     Typed(Result<(), String>),
     /// The interrupt asked for was sent to the process, or why not.
     InterruptSent(Result<(), NotSent>),

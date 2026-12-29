@@ -14841,7 +14841,7 @@ fn qa_reviewed_run(fixture: &Fixture, client: &mut Client) -> (String, AskView) 
          line=$(printf '%s' \"$line\" | tr -d '\\033' | sed 's/\\[20[01]~//g')\n\
          [ \"$line\" ] || continue\n\
          printf '%s\\n' \"$line\" >> {typed}\n\
-         work\ndone",
+         submits \"$line\"; work\ndone",
         pids = fixture.root.join("calls").join("pid").display(),
         typed = typed.display(),
     ));

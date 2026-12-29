@@ -461,6 +461,34 @@ fn a_user_prompt_submit_hook_goes_to_the_daemon_as_run_hook() {
     assert_eq!(seen[1]["params"]["payload"], payload);
 }
 
+/// A run's typed comments count once this hook tells of them (#510): they
+/// arrive whole, and a daemon that is away never holds them back.
+#[test]
+fn a_runs_message_is_passed_on_whole_and_never_held_back() {
+    let comments = "/usr/local is the wrong folder\n\n- rename \"X\"\n- čuvaj ćirilicu: Ж";
+    let payload = json!({"hook_event_name": "UserPromptSubmit", "session_id": "s1",
+                         "prompt": comments});
+    let submit = |socket: &PathBuf| {
+        let stdin = payload.to_string();
+        hook("user-prompt-submit", &stdin, Some(socket), Some(TOKEN))
+    };
+
+    let daemon = daemon(OnHello::Accept, OnHook::Reply(json!({"reply": null})));
+    let heard = submit(&daemon.socket);
+    assert_eq!(heard.status.code(), Some(0), "{}", text(&heard.stderr));
+    let seen = seen_after(daemon);
+    assert_eq!(seen[1]["params"]["payload"]["prompt"], comments);
+
+    let (_tmp, away) = nothing_listens();
+    let unheard = submit(&away);
+    assert_eq!(
+        unheard.status.code(),
+        Some(0),
+        "claude takes it all the same"
+    );
+    assert_eq!(text(&unheard.stdout), "");
+}
+
 /// An API error ended the Conductor's turn (#450).
 #[test]
 fn a_stop_failure_hook_goes_to_the_daemon_as_run_hook() {

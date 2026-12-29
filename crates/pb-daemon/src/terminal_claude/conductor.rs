@@ -29,6 +29,7 @@ use tokio::sync::oneshot;
 
 pub(crate) use self::talk::Escapes;
 use self::talk::{Drawn, Heard, Moment, Talk};
+pub(super) use self::turn::ENTER_AGAIN;
 pub(crate) use self::turn::type_in;
 use super::{START_SIZE, Tail, claude_version, has_transcript, signal_number, transcript_path};
 use crate::carry::agent::{patchbay_binary, run_jobs};

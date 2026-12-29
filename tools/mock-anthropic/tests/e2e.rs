@@ -7,6 +7,8 @@
 //! here name the same steps in the same order.
 
 use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -107,6 +109,71 @@ to = "check"
     assert_eq!((report.served, report.refused), (4, Vec::new()));
 }
 
+/// What a reviewed run made of its Changes.
+struct Changed {
+    /// By its log. One, where the real `claude` took them as they were typed.
+    terminals: usize,
+    /// The messages Claude Code took, by its transcript, oldest first.
+    messages: Vec<String>,
+}
+
+/// A reviewed run that gets `comments` as its Changes, with `draft` typed into
+/// its terminal before them and not sent.
+fn changes(draft: &str, comments: &str) -> Changed {
+    let workflow = r#"name = "E2e"
+start = "write"
+max_runs = 1
+
+[[step]]
+id = "write"
+kind = "agent"
+harness = "claude-code"
+mode = "interactive"
+model = "sonnet"
+review = { by = "human" }
+prompt = "Write your handoff with `## What I did` and `## For the next step` sections."
+"#;
+    let e2e = E2e::start("reviewed.json");
+    e2e.start_patch(workflow);
+    let log = || {
+        let patches = ok(fs::read_dir(e2e.root.join("data/patches")));
+        patches
+            .filter_map(|patch| fs::read_to_string(patch.ok()?.path().join("log.jsonl")).ok())
+            .collect::<String>()
+    };
+    let logged = |kind: &str| log().matches(&format!("\"type\":\"{kind}\"")).count();
+    // The log has the review before the queue has its ask, which is answered.
+    let reviews = |times| {
+        logged("ReviewRequested") == times && text(&e2e.patchbay(&["asks"])).contains("review")
+    };
+    e2e.wait_until("the review", || reviews(1));
+
+    if !draft.is_empty() {
+        let started = log()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["type"] == "TerminalStarted");
+        e2e.type_into(&some(started, "a terminal")["terminal"], draft);
+    }
+    let answered = e2e.patchbay(&["answer", "e2e", "changes", comments]);
+    assert!(answered.status.success(), "{answered:?}");
+    e2e.wait_until("the second review", || reviews(2));
+
+    let terminals: std::collections::BTreeSet<String> = log()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["type"] == "TerminalStarted")
+        .map(|event| event["terminal"].to_string())
+        .collect();
+    let approved = e2e.patchbay(&["answer", "e2e", "approve"]);
+    assert!(approved.status.success(), "{approved:?}");
+    e2e.wait_until("the patch finishes", || logged("RunDone") == 1);
+    Changed {
+        terminals: terminals.len(),
+        messages: e2e.messages(),
+    }
+}
+
 /// The repo's own `Stop` hook: it blocks the step's first stop, slower than
 /// Patchbay's, and lets every later one go. The Conductor, which has no
 /// handoff to write, is let go at once.
@@ -126,6 +193,12 @@ max_runs = 1
 
 #[test]
 #[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_changes_typed_into_a_reviewed_run_are_taken_in_its_terminal() {
+    assert_eq!(changes("", "rename X").terminals, 1);
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
 fn qa_e2e_a_step_the_repos_stop_hook_sends_on_takes_its_next_turn_then_ends() {
     let e2e = E2e::start("sent-on.json");
     e2e.commit_settings(BLOCKS_ONCE);
@@ -139,6 +212,12 @@ fn qa_e2e_a_step_the_repos_stop_hook_sends_on_takes_its_next_turn_then_ends() {
 
 #[test]
 #[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_changes_that_start_with_a_slash_are_taken_in_its_terminal() {
+    assert_eq!(changes("", "/usr/local is the wrong folder").terminals, 1);
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
 fn e2e_a_step_the_repos_stop_hook_gives_more_takes_its_next_turn_then_ends() {
     let e2e = E2e::start("sent-on.json");
     e2e.commit_settings(GIVES_MORE_ONCE);
@@ -148,6 +227,16 @@ fn e2e_a_step_the_repos_stop_hook_gives_more_takes_its_next_turn_then_ends() {
     e2e.assert_only_the_conductor_is_left();
     let report = e2e.report();
     assert_eq!((report.served, report.refused), (3, Vec::new()));
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_changes_go_with_the_draft_in_the_input_box() {
+    let changed = changes("mind the tests. ", "rename X");
+
+    assert_eq!(changed.terminals, 1);
+    let sent = "mind the tests. rename X".to_string();
+    assert!(changed.messages.contains(&sent), "{:?}", changed.messages);
 }
 
 #[test]
@@ -271,8 +360,8 @@ impl E2e {
         git(&self.repo, &["commit", "-q", "-m", "a Stop hook"]);
     }
 
-    /// Starts a patch on `workflow` and waits for it to finish green.
-    fn finish_patch(&self, workflow: &str) {
+    /// Starts a patch on `workflow`.
+    fn start_patch(&self, workflow: &str) {
         let workflows = self.repo.join(".patchbay/workflows");
         ok(fs::create_dir_all(&workflows));
         ok(fs::write(workflows.join("e2e.toml"), workflow));
@@ -293,7 +382,11 @@ impl E2e {
             "start: {}",
             String::from_utf8_lossy(&started.stderr)
         );
+    }
 
+    /// Starts a patch on `workflow` and waits for it to finish green.
+    fn finish_patch(&self, workflow: &str) {
+        self.start_patch(workflow);
         self.wait_until("the patch finishes", || {
             let status = text(&self.patchbay(&["status", "--all"]));
             if status.contains(" needs-you") || status.contains(" closed") {
@@ -336,6 +429,48 @@ impl E2e {
         ok(self.mock.runtime.block_on(some(served, "the mock")))
     }
 
+    /// Types `text` into `terminal`, as an attached client.
+    fn type_into(&self, terminal: &serde_json::Value, text: &str) {
+        let mut stream = ok(UnixStream::connect(self.root.join("data/patchbayd.sock")));
+        let mut replies = BufReader::new(ok(stream.try_clone()));
+        let bytes = base64::engine::general_purpose::STANDARD.encode(text);
+        for (id, method, params) in [
+            (
+                1,
+                "initialize",
+                serde_json::json!({"client": "e2e", "protocol_version": protocol_version()}),
+            ),
+            (
+                2,
+                "terminal.input",
+                serde_json::json!({"terminal": terminal, "bytes": bytes}),
+            ),
+        ] {
+            let call = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method,
+                "params": params});
+            ok(writeln!(stream, "{call}"));
+            let mut reply = String::new();
+            ok(replies.read_line(&mut reply));
+            assert!(reply.contains("\"result\""), "{method}: {reply}");
+        }
+    }
+
+    /// The messages in Claude Code's transcripts.
+    fn messages(&self) -> Vec<String> {
+        let projects = ok(fs::read_dir(self.root.join("home/.claude/projects")));
+        projects
+            .flat_map(|project| ok(fs::read_dir(ok(project).path())))
+            .filter_map(|file| fs::read_to_string(ok(file).path()).ok())
+            .flat_map(|text| {
+                text.lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter(|line| line["type"] == "user")
+                    .filter_map(|line| Some(line["message"]["content"].as_str()?.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     fn patchbay(&self, args: &[&str]) -> Output {
         ok(command(&binary("patchbay"), &self.env).args(args).output())
     }
@@ -376,6 +511,14 @@ impl Drop for E2e {
             .status();
         let _ = self.daemon.wait();
     }
+}
+
+/// The version the daemon speaks, as its generated reference gives it.
+fn protocol_version() -> &'static str {
+    let reference = include_str!("../../../docs/protocol.md");
+    let after = reference.split("Protocol version ").nth(1);
+    let version = after.and_then(|rest| rest.split(". ").next());
+    some(version, "a version in docs/protocol.md")
 }
 
 /// The `.claude.json` that skips onboarding, the theme picker, the API key

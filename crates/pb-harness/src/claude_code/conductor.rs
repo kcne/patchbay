@@ -180,8 +180,9 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
 /// still fits a 32-bit timer.
 const WAKE_TIMEOUT_SECONDS: u32 = 2_000_000;
 
-/// An interactive run's settings plus the hooks that tell the daemon a turn
-/// started, and that an API error ended one: that fires no `Stop`. A `wake`
+/// An interactive run's settings, which already tell the daemon that a turn
+/// started, plus the hook that tells it an API error ended one: that fires no
+/// `Stop`. A `wake`
 /// hook waits beside them for milestone notes, and wakes an idle Conductor with
 /// them (D53).
 pub fn conductor_settings(input: &RunSettings<'_>) -> Value {
@@ -192,15 +193,10 @@ pub fn conductor_settings(input: &RunSettings<'_>) -> Value {
     }
     if let Some(patchbay) = input.patchbay {
         let pb = super::run_settings::shell_quoted(&patchbay.to_string_lossy());
-        for (event, name) in [
-            ("UserPromptSubmit", "user-prompt-submit"),
-            ("StopFailure", "stop-failure"),
-        ] {
-            file["hooks"][event] = json!([{"hooks": [{
-                "type": "command",
-                "command": format!("{pb} hook {name}"),
-            }]}]);
-        }
+        file["hooks"]["StopFailure"] = json!([{"hooks": [{
+            "type": "command",
+            "command": format!("{pb} hook stop-failure"),
+        }]}]);
         let wake = json!({
             "type": "command",
             "command": format!("{pb} hook wake"),

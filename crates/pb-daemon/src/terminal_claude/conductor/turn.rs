@@ -27,7 +27,7 @@ const BEFORE_ENTER: Duration = Duration::from_millis(100);
 
 /// How long after an Enter that sent nothing, as while `claude` starts,
 /// another is sent.
-const ENTER_AGAIN: Duration = Duration::from_secs(2);
+pub(crate) const ENTER_AGAIN: Duration = Duration::from_secs(2);
 
 /// How long after a turn's end its status line, with the turn's cost, may come.
 const COST_WITHIN: Duration = Duration::from_secs(1);
