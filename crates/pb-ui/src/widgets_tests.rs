@@ -647,3 +647,45 @@ fn a_notice_dismissed_after_a_pick_brings_up_the_picked_patchs_ask(cx: &mut Test
     assert_eq!(cx.update(|_, cx| rail.read(cx).notice()), None);
     assert_eq!(crate::rail::tests::shown(&rig, cx), Some(asks[2].id));
 }
+
+#[gpui::test]
+fn a_card_with_the_focus_stays_put_when_the_picked_patch_closes(cx: &mut TestAppContext) {
+    let patches: Vec<_> = [1, 2, 3].map(|n| patch(n, "needs-you")).into();
+    let asks: Vec<_> = [(1, 1), (2, 1), (3, 3)]
+        .map(|(n, of)| ask(n, of, "permission"))
+        .into();
+    let (rig, cx) = open(cx, patches.clone(), asks.clone());
+    pick(&rig, 2, cx);
+    click(cx, "asks-row-1");
+    click(cx, "asks-row-0");
+
+    hear(
+        &rig,
+        Heard::Patches(vec![patches[0].clone(), patches[2].clone()]),
+        cx,
+    );
+    let picked = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).pick);
+    assert_eq!(picked, Some(patches[2].id), "the list moved the pick");
+    cx.simulate_keystrokes("d");
+
+    let sent = rig.answers.try_recv().expect("the card keeps the keys");
+    assert_eq!(sent.ask, asks[0].id);
+}
+
+#[gpui::test]
+fn a_notice_keeps_the_focus_when_its_own_patch_is_picked(cx: &mut TestAppContext) {
+    let asks: Vec<_> = [(1, 1), (2, 1), (3, 2)]
+        .map(|(n, of)| ask(n, of, "permission"))
+        .into();
+    let (rig, cx) = open(cx, two_patches(), asks.clone());
+    pick(&rig, 2, cx);
+    click(cx, "asks-row-1");
+    click(cx, "asks-row-0");
+    hear(&rig, Heard::Asks(asks[1..].to_vec()), cx);
+    let rail = rail(&rig, cx);
+    assert!(cx.update(|_, cx| rail.read(cx).notice()).is_some());
+
+    search_for(1, cx);
+
+    assert!(cx.update(|window, cx| rail.read(cx).has_focus(window, cx)));
+}
