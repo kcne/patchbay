@@ -1,5 +1,7 @@
 //! The settings a widget instance keeps in `layout.json`, per kind (D55).
 
+use pb_proto::{AskKind, AskView};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 /// The kinds of ask the Asks widget's filter names.
@@ -13,6 +15,54 @@ pub(crate) enum AskGroup {
     Limit,
     /// A `next` ask that stands for something that failed.
     Failed,
+}
+
+impl AskGroup {
+    pub(crate) const ALL: [AskGroup; 6] = [
+        AskGroup::Permission,
+        AskGroup::Question,
+        AskGroup::Review,
+        AskGroup::Next,
+        AskGroup::Limit,
+        AskGroup::Failed,
+    ];
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            AskGroup::Permission => "permission",
+            AskGroup::Question => "question",
+            AskGroup::Review => "review",
+            AskGroup::Next => "next",
+            AskGroup::Limit => "limit",
+            AskGroup::Failed => "failed",
+        }
+    }
+
+    /// The group of `ask`; none for a kind the filter doesn't name, which
+    /// always shows.
+    pub(crate) fn of(ask: &AskView) -> Option<AskGroup> {
+        let why = ask.why.as_deref().unwrap_or_default();
+        Some(match ask.kind {
+            AskKind::Permission => AskGroup::Permission,
+            AskKind::Question => AskGroup::Question,
+            AskKind::Review => AskGroup::Review,
+            AskKind::Limit => AskGroup::Limit,
+            AskKind::Next if why.starts_with("limit") => AskGroup::Limit,
+            AskKind::Next
+                if why.starts_with("failed(") || why == "ended(fail)" || why == "exited" =>
+            {
+                AskGroup::Failed
+            }
+            AskKind::Next => AskGroup::Next,
+            _ => return None,
+        })
+    }
+}
+
+/// A kind's settings as `layout.json` holds them; the defaults for none, or
+/// for ones this build can't read.
+pub(crate) fn read<T: DeserializeOwned + Default>(value: &serde_json::Value) -> T {
+    T::deserialize(value).unwrap_or_default()
 }
 
 /// The Asks widget's settings.

@@ -249,3 +249,82 @@ fn the_widgets_settings_survive_a_restart(cx: &mut TestAppContext) {
     let settings = cx.update(|_, cx| rail.read(cx).settings().clone());
     assert!(settings.one_line && !settings.quick);
 }
+
+/// Opens the handoff of patch 1's run where `setting` says.
+fn open_handoff<'a>(
+    cx: &'a mut TestAppContext,
+    setting: &str,
+    asks: Vec<AskView>,
+) -> (Rig, Cx<'a>) {
+    let (rig, cx) = open(cx, two_patches(), asks);
+    hear(&rig, Heard::Patch(Box::new(view_with_handoff(1))), cx);
+    pick(&rig, 1, cx);
+    set_settings(&rig.shell, cx, "handoffs", json!({"open_as": setting}));
+    click(cx, "handoff-row-0");
+    (rig, cx)
+}
+
+#[gpui::test]
+fn escape_closes_a_handoff_modal_and_no_key_answers_behind_it(cx: &mut TestAppContext) {
+    let (rig, cx) = open_handoff(cx, "modal", vec![ask(1, 1, "permission")]);
+
+    cx.simulate_keystrokes("enter d cmd-k");
+    assert!(drawn(cx, "handoff-modal"));
+    cx.simulate_keystrokes("escape");
+
+    assert!(!drawn(cx, "handoff-modal"));
+    assert!(rig.answers.try_recv().is_err());
+}
+
+#[gpui::test]
+fn closing_a_handoff_tab_takes_it_off_the_bar(cx: &mut TestAppContext) {
+    let (rig, cx) = open_handoff(cx, "tab", Vec::new());
+    let tabs = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| rig.shell.read(cx).tab_list(cx))
+            .0
+            .into_iter()
+            .map(|tab| tab.label)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(tabs(cx), ["handoff build#1"]);
+
+    click(cx, "tab-close");
+
+    assert!(tabs(cx).is_empty());
+    assert!(!drawn(cx, "handoff-tab"));
+}
+
+#[gpui::test]
+fn a_handoff_panel_stays_with_its_patch(cx: &mut TestAppContext) {
+    let (rig, cx) = open_handoff(cx, "panel", Vec::new());
+
+    pick(&rig, 2, cx);
+    assert!(!drawn(cx, "handoff-panel"));
+    pick(&rig, 1, cx);
+
+    assert!(drawn(cx, "handoff-panel"));
+}
+
+#[gpui::test]
+fn rows_have_no_answers_with_quick_answers_off(cx: &mut TestAppContext) {
+    let asks = vec![ask(1, 1, "question"), ask(2, 2, "permission")];
+    let (rig, cx) = open(cx, two_patches(), asks);
+
+    set_settings(&rig.shell, cx, "rail", json!({"quick": false}));
+
+    assert!(drawn(cx, "asks-row-1"));
+    assert!(!drawn(cx, "asks-row-1-Allow"));
+}
+
+#[gpui::test]
+fn a_click_on_a_row_puts_the_card_on_its_ask(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), three_asks());
+
+    click(cx, "asks-row-2");
+
+    assert_eq!(
+        crate::rail::tests::shown(&rig, cx),
+        Some(three_asks()[2].id)
+    );
+    assert!(rig.answers.try_recv().is_err());
+}

@@ -34,13 +34,16 @@ pub(crate) enum TabKind {
     Shell,
     /// The preview of a run that is over.
     Preview,
+    /// A run's handoff, opened from the Handoffs widget.
+    Handoff,
 }
 
 /// One tab of the bar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Tab {
     pub kind: TabKind,
-    pub terminal: TerminalId,
+    /// None for a handoff's tab.
+    pub terminal: Option<TerminalId>,
     /// The run a run or preview tab is of.
     pub run: Option<RunKey>,
     pub label: String,
@@ -57,6 +60,7 @@ pub(crate) enum Selected {
         terminal: TerminalId,
     },
     Preview,
+    Handoff,
 }
 
 /// One page's tabs for one patch, kept since the app started.
@@ -67,6 +71,8 @@ pub(crate) struct PageTabs {
     pub by_hand: bool,
     /// The one run that is over, opened from the graph or the Runs list.
     pub preview: Option<(RunKey, TerminalId)>,
+    /// The run whose handoff has a tab.
+    pub handoff: Option<RunKey>,
     pub scroll: ScrollHandle,
     /// The tab last scrolled into view.
     pub scrolled_to: Option<TerminalId>,
@@ -76,15 +82,16 @@ impl PageTabs {
     /// The person picked `tab`.
     pub(crate) fn pick(&mut self, tab: &Tab) {
         self.by_hand = true;
-        self.selected = Some(match (&tab.kind, &tab.run) {
-            (TabKind::Conductor, _) => Selected::Conductor,
-            (TabKind::Run { .. }, Some(key)) => Selected::Run {
+        self.selected = match (&tab.kind, &tab.run, tab.terminal) {
+            (TabKind::Conductor, ..) => Some(Selected::Conductor),
+            (TabKind::Preview, ..) => Some(Selected::Preview),
+            (TabKind::Handoff, ..) => Some(Selected::Handoff),
+            (TabKind::Run { .. }, Some(key), Some(terminal)) => Some(Selected::Run {
                 key: key.clone(),
-                terminal: tab.terminal,
-            },
-            (TabKind::Preview, _) => Selected::Preview,
-            (TabKind::Shell | TabKind::Run { .. }, _) => Selected::Shell(tab.terminal),
-        });
+                terminal,
+            }),
+            (TabKind::Shell | TabKind::Run { .. }, _, terminal) => terminal.map(Selected::Shell),
+        };
     }
 
     /// Opens the run `key`: its own tab while it is live, the Conductor's for
@@ -127,6 +134,7 @@ impl PageTabs {
             }
             Some(Selected::Run { .. }) => !closed,
             Some(Selected::Preview) => self.preview.is_some(),
+            Some(Selected::Handoff) => self.handoff.is_some(),
         };
         if stands {
             return;
@@ -183,6 +191,7 @@ impl PageTabs {
                     .unwrap_or(*terminal),
             ),
             Selected::Preview => self.preview.as_ref().map(|(_, terminal)| *terminal),
+            Selected::Handoff => None,
         }
     }
 
@@ -198,7 +207,7 @@ impl PageTabs {
         let mut tabs: Vec<Tab> = conductor_tab(view, selected)
             .map(|conductor| Tab {
                 kind: TabKind::Conductor,
-                terminal: conductor.terminal,
+                terminal: Some(conductor.terminal),
                 run: None,
                 label: "Conductor".to_string(),
             })
@@ -211,9 +220,17 @@ impl PageTabs {
         if let Some((key, terminal)) = &self.preview {
             tabs.push(Tab {
                 kind: TabKind::Preview,
-                terminal: *terminal,
+                terminal: Some(*terminal),
                 run: Some(key.clone()),
                 label: run_label(key),
+            });
+        }
+        if let Some(key) = &self.handoff {
+            tabs.push(Tab {
+                kind: TabKind::Handoff,
+                terminal: None,
+                run: Some(key.clone()),
+                label: format!("handoff {}", run_label(key)),
             });
         }
         tabs
@@ -221,7 +238,10 @@ impl PageTabs {
 
     /// Where the selected tab is in `tabs`.
     pub(crate) fn position(&self, view: &PatchView, tabs: &[Tab]) -> Option<usize> {
-        let terminal = self.terminal(view)?;
+        if self.selected == Some(Selected::Handoff) {
+            return tabs.iter().position(|tab| tab.kind == TabKind::Handoff);
+        }
+        let terminal = Some(self.terminal(view)?);
         let preview = self.selected == Some(Selected::Preview);
         tabs.iter()
             .position(|tab| tab.terminal == terminal && (tab.kind == TabKind::Preview) == preview)
@@ -254,7 +274,7 @@ impl PageTabs {
                         ended: run.state != RunState::Live,
                         asking: asks.iter().any(|ask| ask.run.as_ref() == Some(&run.key)),
                     },
-                    terminal: run.terminal?,
+                    terminal: Some(run.terminal?),
                     run: Some(run.key.clone()),
                     label: run_label(&run.key),
                 })
@@ -271,7 +291,7 @@ impl PageTabs {
                         ended: true,
                         asking: false,
                     },
-                    terminal,
+                    terminal: Some(terminal),
                     run: Some(key.clone()),
                     label: run_label(key),
                 },
@@ -302,7 +322,7 @@ impl PageTabs {
             .into_iter()
             .map(|terminal| Tab {
                 kind: TabKind::Shell,
-                terminal,
+                terminal: Some(terminal),
                 run: None,
                 label: title(terminal).unwrap_or_else(|| "shell".to_string()),
             })
@@ -464,14 +484,16 @@ impl TabBar {
         };
         // Run keys are machine text; the preview's is in the system font, the
         // only one of the two with an italic.
-        let font = if tab.run.is_some() && tab.kind != TabKind::Preview {
+        let font = if tab.run.is_some() && !matches!(tab.kind, TabKind::Preview | TabKind::Handoff)
+        {
             pb_theme::MONO_XS
         } else {
             pb_theme::SMALL
         };
         let hover = theme.bg_hover;
         // Closing the only tab would open the same run again at once.
-        let close = (tab.kind == TabKind::Preview && self.tabs.len() > 1)
+        let close = (tab.kind == TabKind::Handoff
+            || (tab.kind == TabKind::Preview && self.tabs.len() > 1))
             .then(|| self.on_close.clone())
             .flatten()
             .map(|on_close| {

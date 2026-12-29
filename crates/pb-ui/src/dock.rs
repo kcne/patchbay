@@ -22,6 +22,7 @@ use pb_proto::PatchId;
 
 use crate::layout::{self, Kind, Layout, Place, Scope, Widget};
 use crate::rail::AskRail;
+use crate::settings::{self, AskGroup, AsksSettings, HandoffsSettings, OpenAs};
 use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
 
@@ -99,9 +100,21 @@ impl BasePanel for WidgetPanel {
 
 impl Panel for WidgetPanel {
     fn title(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
-        typeset(div(), pb_theme::LABEL)
+        let count = self
+            .shell
+            .upgrade()
+            .filter(|_| self.kind == Kind::Rail)
+            .and_then(|shell| shell.read(cx).asks_count(&self.id, cx));
+        let title = typeset(div(), pb_theme::LABEL)
+            .flex()
+            .gap(px(pb_theme::SPACE_2))
             .text_color(tokens(cx).text_2)
-            .child(self.kind.title())
+            .child(self.kind.title());
+        title.children(count.filter(|count| *count > 0).map(|count| {
+            typeset(div(), pb_theme::MONO_XS)
+                .debug_selector(|| "asks-count".to_string())
+                .child(count.to_string())
+        }))
     }
 
     fn zoom_control(&self, _: &App) -> Option<PanelControl> {
@@ -134,6 +147,21 @@ impl Panel for WidgetPanel {
                     }),
             );
         }
+        let items = shell.read(cx).setting_items(&self.id);
+        if !items.is_empty() {
+            menu = menu.separator();
+        }
+        for (label, settings, on) in items {
+            let (shell, id) = (self.shell.clone(), self.id.clone());
+            menu = menu.item(
+                PopupMenuItem::new(label)
+                    .checked(on)
+                    .on_click(move |_, _, cx| {
+                        let settings = settings.clone();
+                        let _ = shell.update(cx, |shell, cx| shell.set_settings(&id, settings, cx));
+                    }),
+            );
+        }
         menu = menu.separator();
         for (label, place) in [
             ("Move to the centre", Place::Centre),
@@ -152,6 +180,58 @@ impl Panel for WidgetPanel {
                 let _ = shell.update(cx, |shell, cx| shell.remove_widget(&id, window, cx));
             }))
     }
+}
+
+/// The field of the Asks settings a menu item turns on and off.
+type Toggle = fn(&mut AsksSettings) -> &mut bool;
+
+fn asks_items(now: &AsksSettings) -> Vec<(String, serde_json::Value, bool)> {
+    let item = |label: String, next: AsksSettings, on: bool| {
+        (label, serde_json::to_value(next).unwrap_or_default(), on)
+    };
+    let mut items: Vec<_> = AskGroup::ALL
+        .into_iter()
+        .map(|group| {
+            let mut next = now.clone();
+            let on = !now.hidden.contains(&group);
+            if on {
+                next.hidden.push(group);
+            } else {
+                next.hidden.retain(|hidden| *hidden != group);
+            }
+            item(format!("Show {} asks", group.name()), next, on)
+        })
+        .collect();
+    let toggles: [(&str, Toggle); 6] = [
+        ("One-line rows", |s| &mut s.one_line),
+        ("Patch title", |s| &mut s.title),
+        ("Tool call or question", |s| &mut s.text),
+        ("Run", |s| &mut s.run),
+        ("Age", |s| &mut s.age),
+        ("Quick answers", |s| &mut s.quick),
+    ];
+    for (label, field) in toggles {
+        let mut next = now.clone();
+        let value = field(&mut next);
+        let on = *value;
+        *value = !on;
+        items.push(item(label.to_string(), next, on));
+    }
+    items
+}
+
+fn handoffs_items(now: &HandoffsSettings) -> Vec<(String, serde_json::Value, bool)> {
+    [
+        ("Open in a modal", OpenAs::Modal),
+        ("Open in a tab", OpenAs::Tab),
+        ("Open in a side panel", OpenAs::Panel),
+    ]
+    .into_iter()
+    .map(|(label, open_as)| {
+        let next = serde_json::to_value(HandoffsSettings { open_as }).unwrap_or_default();
+        (label.to_string(), next, now.open_as == open_as)
+    })
+    .collect()
 }
 
 /// The shell's dock: the library's area, the instances in it, and their file.
@@ -589,21 +669,20 @@ impl Shell {
         let store = self.store.read(cx);
         let follow = ("Follow the selected patch".to_string(), Scope::Selected);
         let all = ("All patches".to_string(), Scope::All { repo: None });
+        let only = || {
+            let mut repos: Vec<&String> = store.patches.iter().map(|p| &p.repo).collect();
+            repos.sort();
+            repos.dedup();
+            repos.into_iter().map(|repo| {
+                let name = crate::tree::repo_name(repo);
+                let repo = Some(repo.clone());
+                (format!("Only {name}"), Scope::All { repo })
+            })
+        };
         let mut scopes = match widget.kind {
-            Kind::Handoffs => todo!(),
-            Kind::Patches => {
-                let mut repos: Vec<&String> = store.patches.iter().map(|p| &p.repo).collect();
-                repos.sort();
-                repos.dedup();
-                let only = repos.into_iter().map(|repo| {
-                    let name = crate::tree::repo_name(repo);
-                    let repo = Some(repo.clone());
-                    (format!("Only {name}"), Scope::All { repo })
-                });
-                std::iter::once(all).chain(only).collect()
-            }
-            Kind::PatchPage => vec![follow],
-            Kind::Rail => vec![follow, all],
+            Kind::Patches => std::iter::once(all).chain(only()).collect(),
+            Kind::PatchPage | Kind::Handoffs => vec![follow],
+            Kind::Rail => [follow, all].into_iter().chain(only()).collect::<Vec<_>>(),
         };
         if widget.kind != Kind::Patches {
             let pinned = match widget.scope {
@@ -752,26 +831,49 @@ impl Shell {
     }
 
     /// Keeps the instance's settings, and makes it show them.
-    #[cfg_attr(not(test), expect(dead_code))]
     pub(crate) fn set_settings(
         &mut self,
-        _id: &str,
-        _settings: serde_json::Value,
-        _cx: &mut Context<'_, Self>,
+        id: &str,
+        settings: serde_json::Value,
+        cx: &mut Context<'_, Self>,
     ) {
-        todo!()
+        let Some(widget) = self.dock.widget_mut(id) else {
+            return;
+        };
+        widget.settings = settings;
+        self.apply_scope(id, cx);
+        self.changed(cx);
     }
 
-    /// The count in the Asks instance `id`'s title.
-    #[cfg(test)]
-    pub(crate) fn asks_count(&self, _id: &str, _cx: &App) -> Option<usize> {
-        todo!()
+    /// The settings the ⋯ of the instance `id` offers: each with its label,
+    /// what picking it saves, and whether it is on.
+    pub(crate) fn setting_items(&self, id: &str) -> Vec<(String, serde_json::Value, bool)> {
+        let Some(widget) = self.dock.widget(id) else {
+            return Vec::new();
+        };
+        match widget.kind {
+            Kind::Rail => asks_items(&settings::read(&widget.settings)),
+            Kind::Handoffs => handoffs_items(&settings::read(&widget.settings)),
+            Kind::Patches | Kind::PatchPage => Vec::new(),
+        }
     }
 
-    /// The runs the Handoffs instance `id` lists, newest first.
-    #[cfg(test)]
-    pub(crate) fn handoff_runs(&self, _id: &str, _cx: &App) -> Vec<pb_proto::RunKey> {
-        todo!()
+    /// How many asks the Asks instance `id` lists.
+    pub(crate) fn asks_count(&self, id: &str, cx: &App) -> Option<usize> {
+        let rail = if id == Kind::Rail.name() {
+            &self.rail
+        } else {
+            self.dock.rails.get(id)?
+        };
+        Some(rail.read(cx).count(cx))
+    }
+
+    pub(crate) fn widgets_of(&self, kind: Kind) -> impl Iterator<Item = &Widget> {
+        self.dock.widgets.iter().filter(move |w| w.kind == kind)
+    }
+
+    pub(crate) fn main_page_id(&self) -> Option<String> {
+        self.dock.main_page().map(|page| page.id.clone())
     }
 
     pub(crate) fn set_scope(&mut self, id: &str, scope: Scope, cx: &mut Context<'_, Self>) {
@@ -792,17 +894,25 @@ impl Shell {
             self.follow(patch);
         }
         match kind {
-            Kind::Handoffs => todo!(),
-            Kind::Patches => {}
+            Kind::Patches | Kind::Handoffs => {}
             Kind::PatchPage => self.sync_pane(cx),
             Kind::Rail => {
-                let pin = match scope {
-                    Scope::Selected => None,
-                    Scope::All { .. } => Some(None),
-                    Scope::Pinned { patch } => Some(Some(patch)),
+                let (pin, repo) = match scope {
+                    Scope::Selected => (None, None),
+                    Scope::All { repo } => (Some(None), repo),
+                    Scope::Pinned { patch } => (Some(Some(patch)), None),
                 };
+                let settings = self
+                    .dock
+                    .widget(id)
+                    .map(|widget| settings::read(&widget.settings))
+                    .unwrap_or_default();
                 let rail = self.rail_of(id, cx);
-                rail.update(cx, |rail, cx| rail.set_pin(pin, cx));
+                rail.update(cx, |rail, cx| {
+                    rail.set_pin(pin, cx);
+                    rail.set_repo(repo, cx);
+                    rail.set_settings(settings, cx);
+                });
             }
         }
     }
@@ -892,7 +1002,7 @@ impl Shell {
             return div().into_any_element();
         };
         let (ground, content) = match widget.kind {
-            Kind::Handoffs => todo!(),
+            Kind::Handoffs => (theme.bg_panel, self.handoff_list(id, &theme, cx)),
             Kind::Patches => (theme.bg_panel, self.patch_list(&widget.scope, &theme, cx)),
             Kind::PatchPage => {
                 let main = self.dock.main_page().is_some_and(|main| main.id == id);
@@ -1081,7 +1191,7 @@ mod tests {
         assert_default(cx);
         assert_eq!(bounds(cx, "widget-patches-2"), None);
         do_in(&shell, cx, |shell, _, cx| shell.save_now(cx));
-        assert_eq!(saved(&path)["widgets"].as_array().map(Vec::len), Some(3));
+        assert_eq!(saved(&path)["widgets"].as_array().map(Vec::len), Some(4));
     }
 
     #[gpui::test]
@@ -1155,6 +1265,9 @@ mod tests {
     fn a_widget_scoped_to_the_selected_patch_follows_the_selection(cx: &mut TestAppContext) {
         let (shell, cx) = open(cx, None, patches());
 
+        do_in(&shell, cx, |shell, _, cx| {
+            shell.set_scope("rail", Scope::Selected, cx)
+        });
         pick(&shell, cx, 1);
         assert_eq!(shown(&shell, cx, "rail"), Some(patch(1, "running").id));
         pick(&shell, cx, 2);
@@ -1977,12 +2090,13 @@ mod tests {
             let two = patch(2, "running").id;
             shell.set_scope(&id, Scope::Pinned { patch: two }, cx);
         });
-        say(&tell, Heard::Asks(vec![permission(2, 2)]), cx);
+        let both = vec![permission(1, 1), permission(2, 2)];
+        say(&tell, Heard::Asks(both), cx);
         type_in(&shell, cx, "rail-2");
 
         cx.dispatch_action(crate::menus::ResetLayout);
         cx.run_until_parked();
-        say(&tell, Heard::Asks(Vec::new()), cx);
+        say(&tell, Heard::Asks(vec![permission(1, 1)]), cx);
 
         assert_eq!(draft(&shell, cx, 2, 2), "");
     }
@@ -2500,6 +2614,9 @@ mod tests {
     #[gpui::test]
     fn the_rail_moves_with_the_pick_while_the_old_patch_is_listed(cx: &mut TestAppContext) {
         let (shell, tell, cx) = open_told(cx, None, patches());
+        do_in(&shell, cx, |shell, _, cx| {
+            shell.set_scope("rail", Scope::Selected, cx)
+        });
         say(
             &tell,
             Heard::Asks(vec![permission(1, 1), permission(2, 2)]),
@@ -2607,6 +2724,9 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let (shell, tell, cx) = open_told(cx, None, patches());
+        do_in(&shell, cx, |shell, _, cx| {
+            shell.set_scope("rail", Scope::Selected, cx)
+        });
         let answers = answers_of(&shell, cx);
         let next = crate::store::tests::ask(1, 1, "next");
         say(&tell, Heard::Asks(vec![next.clone(), permission(2, 2)]), cx);
