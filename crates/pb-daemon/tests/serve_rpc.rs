@@ -14624,6 +14624,612 @@ fn qa_a_phase_finished_again_by_a_continue_is_told_again() {
     });
 }
 
+/// A workflow patch at its failed step's ask, whose note-taking Conductor was
+/// woken by a note and has ended that turn.
+fn woken_at_an_ask(table: &str) -> (Fixture, Daemon, Client, String) {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted(table, "false"), "fix it")),
+        "patch.start",
+    );
+    client.ask_of(&patch);
+    fixture.notes_with("ask");
+    let answered = fixture.root.join("calls/answered");
+    eventually("the woken turn ended", || answered.exists().then_some(()));
+    // Any later note of the same news has been handed over too.
+    settle();
+    (fixture, daemon, client, patch)
+}
+
+fn rerun(ask: AskId) -> Method {
+    Method::AskAnswer(AskAnswer {
+        ask,
+        choice: None,
+        text: None,
+        action: Some(AnswerAction::Rerun { from_start: false }),
+        review: None,
+        confirm: false,
+    })
+}
+
+#[test]
+fn a_turn_woken_by_a_note_cannot_act() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let events = fixture.log_types(&patch);
+    let id = patch_id(&patch);
+
+    let calls = [
+        Method::PatchContinue(pb_proto::PatchContinue {
+            patch: id,
+            text: "go".to_string(),
+        }),
+        Method::PatchFollowUp(pb_proto::PatchFollowUp {
+            patch: id,
+            workflow: None,
+            text: "go".to_string(),
+        }),
+        Method::PatchInterrupt(PatchInterrupt::new(id, None)),
+        rerun(ask),
+    ];
+    for call in calls {
+        let error = conductor.refusal_of(call.clone());
+
+        assert!(error.message.contains("note"), "{call:?}: {error:?}");
+    }
+    assert_eq!(fixture.log_types(&patch), events);
+}
+
+#[test]
+fn a_turn_the_person_started_can_act() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let refused = conductor.refusal_of(rerun(ask));
+    assert!(refused.message.contains("note"), "{refused:?}");
+
+    type_into_conductor(&fixture, &mut client, &patch, "rerun it");
+    eventually("the person's turn may act", || {
+        matches!(conductor.call(rerun(ask)), Line::Response(_)).then_some(())
+    });
+
+    assert_eq!(
+        actors(&fixture, &patch, "Answered"),
+        [by_conductor_via_mcp()]
+    );
+}
+
+/// The workflow's author wrote what it does on a milestone (D53).
+#[test]
+fn a_workflows_conductor_prompt_lets_it_act_on_a_note() {
+    let (fixture, _daemon, mut client, patch) =
+        woken_at_an_ask("prompt = \"Rerun a failed step once.\"\n");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    let line = conductor.call(rerun(ask));
+
+    assert!(matches!(line, Line::Response(_)), "{line:?}");
+}
+
+// What #499 leaves open to attack.
+
+/// The refusal a note earns the Conductor when it reruns the step at `ask`;
+/// none if the rerun went through.
+fn held(conductor: &mut Client, ask: AskId) -> Option<RpcError> {
+    match conductor.call(rerun(ask)) {
+        Line::Error(refused) if refused.error.message.contains("milestone note") => {
+            Some(refused.error)
+        }
+        Line::Response(_) => None,
+        other => panic!("neither held nor rerun: {other:?}"),
+    }
+}
+
+/// A turn the person started, during which another background task of the
+/// Conductor's ends: its notification quotes a note, but none was handed over.
+#[test]
+fn qa_another_tasks_notification_that_quotes_a_note_doesnt_hold_the_persons_turn() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    type_into_conductor(&fixture, &mut client, &patch, "read the log, then rerun it");
+    type_into_conductor(
+        &fixture,
+        &mut client,
+        &patch,
+        "<task-notification> grep [patchbay] src completed",
+    );
+    let typed = fixture.root.join("calls/typed");
+    eventually("both turns began", || {
+        (fs::read_to_string(&typed).ok()?.lines().count() == 2).then_some(())
+    });
+    settle();
+
+    let refused = held(&mut conductor, ask);
+
+    assert!(refused.is_none(), "{refused:?}");
+}
+
+/// Claude Code keeps a wake until the turn under way ends: the note's own turn
+/// may come after the person's, whose `Stop` says nothing of it.
+#[test]
+fn a_notes_turn_that_comes_after_the_persons_cannot_act() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("mute", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflow = conducted("milestones = [\"ask-opened\"]\n", "false");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let note = fixture.notes_with("ask opened");
+    let mut conductor = fixture.as_conductor(&patch);
+    // Refused in any case, as no run is live; for the note only while held.
+    let interrupt = Method::PatchInterrupt(PatchInterrupt::new(patch_id(&patch), None));
+    let refused = conductor.refusal_of(interrupt.clone());
+    assert!(refused.message.contains("milestone note"), "{refused:?}");
+
+    type_into_conductor(&fixture, &mut client, &patch, "what failed?");
+    eventually("the person's turn lifts the hold", || {
+        let refused = conductor.refusal_of(interrupt.clone());
+        (!refused.message.contains("milestone note")).then_some(())
+    });
+    // Its `Stop` too.
+    settle();
+    let first = note.lines().next().unwrap_or_default();
+    // The fake's `submits` puts what is typed in a `sed` replacement.
+    let own = format!("<task-notification> {first}").replace('/', "\\/");
+    type_into_conductor(&fixture, &mut client, &patch, &own);
+
+    eventually("the note's turn is held", || {
+        let refused = conductor.refusal_of(interrupt.clone());
+        refused.message.contains("milestone note").then_some(())
+    });
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// A cron job or a `/loop` wakeup submits its prompt as if it were typed; the
+/// `Stop` before it listed the prompt, as 2.1.358 does.
+#[test]
+fn a_prompt_the_conductor_scheduled_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    let crons = serde_json::json!([{"id": "f3665bd8", "prompt": "rerun it"}]);
+    tells(
+        &mut conductor,
+        "stop",
+        serde_json::json!({"last_assistant_message": "noted", "session_crons": crons}),
+    );
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": "rerun it"}),
+    );
+    assert!(held(&mut conductor, ask).is_some());
+
+    type_into_conductor(&fixture, &mut client, &patch, "yes, rerun it");
+    eventually("the person's turn may act", || {
+        held(&mut conductor, ask).is_none().then_some(())
+    });
+}
+
+/// Sends a hook of the Conductor's, as its `claude` would.
+fn tells(conductor: &mut Client, event: &str, payload: Value) {
+    let hook = RunHookParams::new(HarnessId::ClaudeCode, event, payload);
+    let line = conductor.call(Method::RunHook(hook));
+    assert!(matches!(line, Line::Response(_)), "{line:?}");
+}
+
+/// A note handed over just as the person sends a message: 2.1.358 takes it into
+/// the turn under way and submits its prompt under that turn's `prompt_id`.
+#[test]
+fn a_note_taken_into_the_persons_turn_doesnt_hold_it() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("mute", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflow = conducted("milestones = [\"ask-opened\"]\n", "false");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let note = fixture.notes_with("ask opened");
+    let mut conductor = fixture.as_conductor(&patch);
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": "rerun it", "prompt_id": "be48bea1"}),
+    );
+    let first = note.lines().next().unwrap_or_default();
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({
+            "prompt": format!("<task-notification> {first}"), "prompt_id": "be48bea1",
+        }),
+    );
+
+    let refused = held(&mut conductor, ask);
+
+    assert!(refused.is_none(), "{refused:?}");
+}
+
+/// A turn that ends with no `Stop`, by Esc or an API error, never listed the
+/// cron job it made: only the transcript tells of it.
+#[test]
+fn a_prompt_scheduled_in_an_interrupted_turn_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let transcript = fixture.root.join("interrupted.jsonl");
+    let call = serde_json::json!({"type": "assistant", "timestamp": "2026-12-28T19:53:02Z",
+        "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "CronCreate",
+            "input": {"cron": "* * * * *", "prompt": "rerun it", "recurring": true}}]}});
+    or_panic(fs::write(&transcript, format!("{call}\n")), "a transcript");
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": "rerun it", "transcript_path": transcript}),
+    );
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// A bare `/loop` schedules a name like `<<autonomous-loop>>`, and what comes
+/// back is another text, under these headings in 2.1.358.
+#[test]
+fn a_loops_own_tick_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    for prompt in [
+        "# Autonomous loop check\n\nYou're being invoked on a timer",
+        "# Autonomous loop tick (dynamic pacing)\n\nKeep going",
+        "# /loop tick \u{2014} loop.md tasks\n\nWork the tasks",
+    ] {
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": prompt}),
+        );
+
+        assert!(held(&mut conductor, ask).is_some(), "{prompt}");
+    }
+}
+
+/// `--resume` brings its cron jobs back, so a turn may start with nobody
+/// there: what the person typed before the restart is over.
+#[test]
+fn a_reopened_conductor_cannot_act_until_the_person_types() {
+    let (fixture, daemon, mut client, patch) = woken_at_an_ask("");
+    type_into_conductor(&fixture, &mut client, &patch, "what failed?");
+    let typed = fixture.root.join("calls/typed");
+    eventually("the person's turn", || typed.exists().then_some(()));
+    settle();
+    drop(client);
+    or_panic(
+        fs::remove_file(fixture.root.join("calls").join(format!("token-{patch}"))),
+        "forget the token",
+    );
+    let _daemon = restarted(&fixture, daemon);
+    let mut client = fixture.connect();
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    // No note woke it, so the refusal can't say one did.
+    let refused = held(&mut conductor, ask).map(|error| error.message);
+    assert!(
+        refused
+            .as_ref()
+            .is_some_and(|why| why.contains("restart") && !why.contains("woke you")),
+        "{refused:?}"
+    );
+
+    type_into_conductor(&fixture, &mut client, &patch, "rerun it");
+
+    eventually("the person's turn may act", || {
+        held(&mut conductor, ask).is_none().then_some(())
+    });
+}
+
+#[test]
+fn qa_another_background_tasks_end_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    type_into_conductor(
+        &fixture,
+        &mut client,
+        &patch,
+        "<task-notification> tests passed",
+    );
+    let typed = fixture.root.join("calls/typed");
+    eventually("the turn began", || typed.exists().then_some(()));
+    settle();
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+#[test]
+fn qa_a_woken_turn_no_prompt_told_of_cannot_act() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("untold", true);
+    fixture.flag("hold-woken", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "false"), "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    fixture.notes_with("started");
+    let mut conductor = fixture.as_conductor(&patch);
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// What the person typed counts for its turn, not for the note after it.
+#[test]
+fn qa_the_next_note_holds_a_conductor_the_person_had_freed() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    type_into_conductor(&fixture, &mut client, &patch, "rerun it");
+    eventually("the person's turn may act", || {
+        held(&mut conductor, ask).is_none().then_some(())
+    });
+    let next = eventually("the rerun failed too", || {
+        Some(client.ask_of(&patch).id).filter(|id| *id != ask)
+    });
+
+    let refused = eventually("its note is told, which holds it", || {
+        let notes = fixture.notes();
+        (notes.join("\n").matches("ask").count() > 1).then_some(())?;
+        settle();
+        Some(held(&mut conductor, next))
+    });
+
+    assert!(refused.is_some());
+}
+
+/// A held Conductor still reads its asks and titles its patch.
+#[test]
+fn qa_a_held_conductor_reads_and_titles_its_patch() {
+    let (fixture, _daemon, _client, patch) = woken_at_an_ask("");
+    let mut conductor = fixture.as_conductor(&patch);
+
+    conductor.ask_of(&patch);
+    let titled = or_panic(conductor.rename(&patch, "Held but named"), "patch.rename");
+
+    assert_eq!(titled.title.as_deref(), Some("Held but named"));
+}
+
+/// The person writes in the app, and Patchbay types it: that is the person too.
+#[test]
+fn qa_a_message_the_person_sent_from_a_client_lifts_the_hold() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "true"), "fix it")),
+        "patch.start",
+    );
+    fixture.notes_with("phase 1 finished");
+    settle();
+    let mut conductor = fixture.as_conductor(&patch);
+    let refused = conductor.follow_up(&patch, None, "go");
+    assert!(refused.is_err(), "{refused:?}");
+
+    or_panic(client.follow_up(&patch, None, "now the docs"), "follow_up");
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+
+    let acted = conductor.continue_with(&patch, "and the tests");
+    assert!(acted.is_ok(), "{acted:?}");
+}
+
+/// A `[conductor]` prompt that says nothing asks for nothing.
+#[test]
+fn qa_a_blank_conductor_prompt_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("prompt = \"  \"\n");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// The exemption is the workflow's, so it outlives the daemon.
+#[test]
+fn qa_a_conductor_with_a_prompt_may_act_on_a_note_after_a_restart() {
+    let (fixture, daemon, client, patch) = woken_at_an_ask("prompt = \"Rerun it once.\"\n");
+    drop(client);
+    or_panic(
+        fs::remove_file(fixture.root.join("calls").join(format!("token-{patch}"))),
+        "forget the token",
+    );
+    let _daemon = restarted(&fixture, daemon);
+    let mut client = fixture.connect();
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    let refused = held(&mut conductor, ask);
+
+    assert!(refused.is_none(), "{refused:?}");
+}
+
+/// Claude Code tells of a message at once, though the turn a note began still
+/// runs: the person has typed.
+#[test]
+fn qa_what_the_person_types_during_a_woken_turn_lifts_the_hold() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("hold-woken", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&conducted("", "false"), "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    fixture.notes_with("started");
+    settle();
+    let mut conductor = fixture.as_conductor(&patch);
+    assert!(held(&mut conductor, ask).is_some());
+
+    type_into_conductor(&fixture, &mut client, &patch, "rerun it");
+
+    eventually("it may act", || {
+        held(&mut conductor, ask).is_none().then_some(())
+    });
+}
+
+/// Another session's agent wrote it with `SendMessage`: 2.1.358 submits it as a
+/// prompt, in this wrapping, and nobody typed.
+#[test]
+fn qa_a_message_from_another_session_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({
+            "prompt": "<cross-session-message from=\"uds:/tmp/cc-socks/54029.sock\" \
+                       from-name=\"other\" from-mode=\"prompting\">\nrerun it\n\
+                       </cross-session-message>",
+            "prompt_id": "2f0c",
+        }),
+    );
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// The hold comes back with a note of its own, in a new turn, though the person
+/// typed in the turn before: a stale `prompt_id` joins nothing.
+#[test]
+fn qa_a_note_in_a_later_turn_than_the_persons_holds() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    fixture.flag("mute", true);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflow = conducted("milestones = [\"ask-opened\"]\n", "false");
+    let patch = or_panic(
+        client.start(fixture.start_params(&workflow, "fix it")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch).id;
+    let note = fixture.notes_with("ask opened");
+    let mut conductor = fixture.as_conductor(&patch);
+    let first = note.lines().next().unwrap_or_default();
+
+    for (prompt, turn) in [
+        ("what failed?".to_string(), "a1"),
+        (format!("<task-notification> {first}"), "b2"),
+    ] {
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": prompt, "prompt_id": turn}),
+        );
+    }
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// `/resume` inside the Conductor brings that session's cron jobs along, which
+/// only its own transcript tells of.
+#[test]
+fn qa_a_prompt_scheduled_in_a_session_it_resumed_into_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let session = "7a5f0f0e-2f0e-4a53-9d0e-0a1b2c3d4e5f";
+    let transcript = fixture.root.join(format!("{session}.jsonl"));
+    let call = serde_json::json!({"type": "assistant", "timestamp": "2026-12-01T10:00:00Z",
+        "message": {"id": "m", "content": [{"type": "tool_use", "id": "t", "name": "CronCreate",
+            "input": {"cron": "* * * * *", "prompt": "  rerun it\n\n", "recurring": true}}]}});
+    or_panic(fs::write(&transcript, format!("{call}\n")), "a transcript");
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": "  rerun it\n\n", "prompt_id": "c3",
+            "session_id": session, "transcript_path": transcript}),
+    );
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// The notice a Conductor asked for with `SendMessage`'s `notify_when_idle`:
+/// 2.1.358 submits it as a prompt too, though it is no `<task-notification>`.
+#[test]
+fn qa_another_sessions_idle_notice_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({
+            "prompt": "[Cross-session idle notice] \"other\", which you asked to be notified \
+                       about, is idle now \u{2014} it finished a turn at 21:24.",
+            "prompt_id": "51ab",
+        }),
+    );
+
+    assert!(held(&mut conductor, ask).is_some());
+}
+
+/// What else Claude Code submits by itself, in 2.1.358's words: how a message
+/// to another session went, and its going on after a usage limit.
+#[test]
+fn a_prompt_claude_code_submits_itself_doesnt_lift_the_hold() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+
+    for prompt in [
+        "[Cross-session delivery notice] Your message to \"other\" was refused.",
+        "Your claude.ai usage limit has reset. Continue the task you were working on when \
+         the limit was reached; do not repeat work that is already complete.",
+    ] {
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": prompt}),
+        );
+
+        assert!(held(&mut conductor, ask).is_some(), "{prompt}");
+    }
+}
+
 // #432: a patch's remote and final diff.
 
 impl Fixture {

@@ -401,6 +401,7 @@ fn exit_of(report: Option<&ExitReport>, session_ended: bool) -> ShellEnd {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+    use std::collections::HashSet;
     use std::rc::Rc;
     use std::sync::Arc;
     use std::sync::mpsc::{Sender, channel};
@@ -419,7 +420,7 @@ mod tests {
     use super::super::{ConductorTools, UNREACHED};
     use super::*;
     use crate::carry::InterruptAsked;
-    use crate::hooks::{HookCall, Hooks, RunToken, RunTokens};
+    use crate::hooks::{HookCall, Hooks, NoteWoken, RunToken, RunTokens};
     use crate::login_env::StepEnvironment;
     use crate::recording::Recordings;
     use crate::stop::Ending;
@@ -509,6 +510,10 @@ mod tests {
                 cwd: data,
                 under_way: None,
                 talk: Talk::launched(false),
+                woken: NoteWoken::default(),
+                wakes: Vec::new(),
+                typed: None,
+                scheduled: HashSet::new(),
                 taken_within,
                 drawn: Drawn::new(),
                 escapes: Escapes::default(),

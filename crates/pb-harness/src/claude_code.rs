@@ -23,9 +23,10 @@ pub use question::{
     question_text,
 };
 pub use transcript::{
-    QueueStep, Queued, TranscriptInterrupt, TranscriptUsage, TurnLine, TurnStep, is_notification,
-    is_slash_command, transcript_began_turn, transcript_interrupts, transcript_refusal,
-    transcript_turns, transcript_usage,
+    QueueStep, Queued, TranscriptInterrupt, TranscriptUsage, TurnLine, TurnStep, is_loop_tick,
+    is_notification, is_sent_by_no_person, is_slash_command, transcript_began_turn,
+    transcript_interrupts, transcript_refusal, transcript_scheduled, transcript_turns,
+    transcript_usage,
 };
 
 pub use run_settings::{

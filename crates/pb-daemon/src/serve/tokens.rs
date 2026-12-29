@@ -10,15 +10,15 @@ use pb_proto::{ErrorData, RpcError, RunHookParams, RunHookResult, code};
 use tokio::sync::{mpsc, oneshot};
 
 use super::registry::Inbox;
-use crate::hooks::{HookCall, RunToken, RunTokens};
+use crate::hooks::{HookCall, NoteWoken, RunToken, RunTokens};
 
 /// Whose token a connection said hello with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) enum Caller {
     /// A run's terminal: a worker.
     Run,
     /// The Conductor of this patch.
-    Conductor(PatchId),
+    Conductor(PatchId, NoteWoken),
     /// The main Conductor (D56).
     MainConductor,
 }
@@ -33,7 +33,7 @@ pub(super) struct Tokens {
 
 impl Tokens {
     pub(super) fn issue(&mut self, token: RunToken, caller: Caller, calls: Sender<HookCall>) {
-        if caller != Caller::Run {
+        if !matches!(caller, Caller::Run) {
             self.conductors.insert(token.clone(), caller);
         }
         self.issued.insert(token, Some(calls));
@@ -49,7 +49,7 @@ impl Tokens {
     /// daemon never issued it.
     pub(super) fn caller(&self, token: &RunToken) -> Option<Caller> {
         if let Some(caller) = self.conductors.get(token) {
-            return Some(*caller);
+            return Some(caller.clone());
         }
         self.issued.contains_key(token).then_some(Caller::Run)
     }
@@ -106,8 +106,13 @@ impl RunTokens for InboxTokens {
         self.send(Caller::Run, calls)
     }
 
-    fn issue_conductor(&self, patch: PatchId, calls: Sender<HookCall>) -> RunToken {
-        self.send(Caller::Conductor(patch), calls)
+    fn issue_conductor(
+        &self,
+        patch: PatchId,
+        woken: NoteWoken,
+        calls: Sender<HookCall>,
+    ) -> RunToken {
+        self.send(Caller::Conductor(patch, woken), calls)
     }
 
     fn retire(&self, token: &RunToken) {

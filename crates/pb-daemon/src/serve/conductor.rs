@@ -1,15 +1,32 @@
 //! What a Conductor's connection may ask (D53): every read, and the actions a
 //! person takes on a patch, on its own patch only. Closing, pausing and
-//! starting stay the person's.
+//! starting stay the person's. A milestone note that woke it is not the
+//! person, nor is a restart, so until they type it only reads and names its
+//! patch.
 
 use pb_core::PatchId;
 use pb_proto::{AnswerAction, ErrorData, Method, RpcError, code};
 
 use super::asks::refused;
 
-/// Whether the Conductor of `own` may ask `method`. An `ask.answer` names no
-/// patch: the registry, which knows the ask's, checks that.
-pub(super) fn permit(method: &Method, own: PatchId) -> Result<(), RpcError> {
+/// Whether the Conductor of `own` may ask `method`; `woken` when the person
+/// hasn't typed since a note woke it or it was reopened. An `ask.answer` names
+/// no patch: the registry, which knows the ask's, checks that.
+pub(super) fn permit(method: &Method, own: PatchId, woken: bool) -> Result<(), RpcError> {
+    let acts = matches!(
+        method,
+        Method::PatchContinue(_)
+            | Method::PatchFollowUp(_)
+            | Method::PatchInterrupt(_)
+            | Method::AskAnswer(_)
+    );
+    if woken && acts {
+        return Err(refused(
+            "the person hasn't typed here since a milestone note or a restart, and neither \
+             is a reason to act: tell them what you would do, and do it once they type here"
+                .to_string(),
+        ));
+    }
     match method {
         Method::Initialize(_)
         | Method::PatchList

@@ -148,8 +148,15 @@ impl Conductor<'_> {
         if hook.reply.is_closed() {
             return;
         }
-        let text = Value::String(self.notes.hand());
-        if hook.reply.send(Ok(RunHookResult::new(Some(text)))).is_err() {
+        let text = self.notes.hand();
+        let first = text.lines().next().unwrap_or_default().to_string();
+        // Before the reply, so its turn can't act first; and it holds even if
+        // no `UserPromptSubmit` tells of that turn.
+        open.woken.set(true);
+        let result = RunHookResult::new(Some(Value::String(text)));
+        if hook.reply.send(Ok(result)).is_ok() {
+            open.wakes.push(first);
+        } else {
             self.notes.requeue();
         }
     }
@@ -173,6 +180,16 @@ impl Open {
         if let Some(older) = self.waiter.replace(newer) {
             let _ = older.reply.send(Ok(RunHookResult::new(None)));
         }
+    }
+
+    /// Whether `prompt`, a task's notification, is that of a wake handed to it,
+    /// which is then taken. One handed over before it has no prompt to come.
+    pub(super) fn wakes_on(&mut self, prompt: &str) -> bool {
+        let taken = self.wakes.iter().position(|first| prompt.contains(first));
+        if let Some(at) = taken {
+            self.wakes.drain(..=at);
+        }
+        taken.is_some()
     }
 
     /// Whether it is in no turn and waits for no run's.
