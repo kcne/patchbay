@@ -811,3 +811,14 @@ fn a_frame_says_live_only_when_it_was_sent_live() {
     assert_eq!(live["live"], serde_json::json!(true));
     assert!(replayed.get("live").is_none(), "{replayed}");
 }
+
+#[test]
+fn the_main_conductors_methods_are_read_off_the_wire() {
+    for method in ["conductor.open", "conductor.close"] {
+        let text = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"{method}"}}"#);
+
+        let line = pb_proto::from_line(&text).unwrap();
+
+        assert!(to_line(&line).unwrap().contains(method));
+    }
+}
