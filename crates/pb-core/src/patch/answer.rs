@@ -182,7 +182,10 @@ impl PatchState {
         if !self.opened {
             return Err(PatchError::NotOpened);
         }
-        if self.paused && reply.by != By::Person {
+        // A Close carries nothing on, so the main Conductor may (D56).
+        let closes =
+            reply.by == By::MainConductor && matches!(reply.action, Some(Action::Close { .. }));
+        if self.paused && reply.by != By::Person && !closes {
             return Err(PatchError::Paused);
         }
         let open = self
