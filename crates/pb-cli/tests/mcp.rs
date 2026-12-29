@@ -1642,3 +1642,94 @@ fn the_main_conductors_continue_on_a_waiting_patch_is_pointed_at_answer() {
     assert_eq!(answered["action"]["kind"], "continue", "{answered}");
     assert_eq!(answered["text"], "more", "{answered}");
 }
+
+#[test]
+fn qa_the_main_conductors_continue_line_keeps_any_text_whole() {
+    for sent in ["first line\n\n- second", "-- more", "continue the work"] {
+        let fixture = Fixture::new();
+        let mut person = fixture.host();
+        let (started, _) = person.tool("start", json!({"brief": "add a --json flag"}));
+        let patch = started["patch"].as_str().unwrap_or_default().to_string();
+        let ask = eventually("its ask opens", || {
+            open_asks_of(&mut person, &patch).into_iter().next()
+        });
+        let mut host = fixture.main_conductor();
+
+        let line = format!("continue {sent}");
+        done(&host.tool_result("answer", json!({"ask": ask, "line": line})));
+
+        let log = or_panic(
+            fs::read_to_string(fixture.home.join("patches").join(&patch).join("log.jsonl")),
+            "log.jsonl",
+        );
+        let answered = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|event| event["type"] == "Answered")
+            .unwrap_or_default();
+        assert_eq!(answered["text"], sent, "{answered}");
+    }
+}
+
+#[test]
+fn qa_only_the_main_conductor_is_told_to_resume_or_answer() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut person = fixture.host();
+    let mut own = fixture.conductor(&patch);
+    let ask = open_asks_of(&mut person, &patch).remove(0);
+
+    for paused in [false, true] {
+        if paused {
+            done(&person.tool_result("pause", json!({"patch": patch})));
+        }
+        for host in [&mut person, &mut own] {
+            for tool in ["continue", "follow_up"] {
+                let text =
+                    error_text(&host.tool_result(tool, json!({"patch": patch, "text": "more"})));
+                assert!(!text.contains("`resume`"), "{tool}, {paused}: {text}");
+                assert!(!text.contains("`answer` tool"), "{tool}, {paused}: {text}");
+            }
+        }
+    }
+    let text = error_text(&own.tool_result("answer", json!({"ask": ask, "line": "continue"})));
+    assert!(text.contains("paused"), "{text}");
+    assert!(!text.contains("`resume`"), "{text}");
+}
+
+#[test]
+fn qa_the_main_conductors_message_to_a_closed_patch_is_not_told_to_resume_or_answer() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    // Paused, then closed: closed wins over paused.
+    done(&host.tool_result("pause", json!({"patch": patch})));
+    done(&host.tool_result(
+        "close",
+        json!({"patch": patch, "resolution": "done", "cleanup": "keep"}),
+    ));
+
+    for tool in ["continue", "follow_up"] {
+        let text = error_text(&host.tool_result(tool, json!({"patch": patch, "text": "more"})));
+        assert!(!text.contains("`resume`"), "{tool}: {text}");
+        assert!(!text.contains("`answer`"), "{tool}: {text}");
+        assert!(!text.contains("patchbay answer"), "{tool}: {text}");
+    }
+}
+
+#[test]
+fn qa_the_main_conductor_carries_on_a_waiting_shell_step_by_the_refusals_alone() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+
+    let hint = error_text(&host.tool_result("continue", json!({"patch": patch, "text": "more"})));
+    assert!(hint.contains(&ask), "{hint}");
+    let refused =
+        error_text(&host.tool_result("answer", json!({"ask": ask, "line": "continue more"})));
+    assert!(refused.contains("takes no text"), "{refused}");
+    // The refused answer left the ask open.
+    assert_eq!(open_asks_of(&mut host, &patch), std::slice::from_ref(&ask));
+    done(&host.tool_result("answer", json!({"ask": ask, "line": "continue"})));
+}
