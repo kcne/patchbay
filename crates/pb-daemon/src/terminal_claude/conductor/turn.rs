@@ -19,7 +19,7 @@ use pb_pty::{ExitReport, TerminalHost};
 
 use super::super::{ESC, HOOK_POLL, not_sent, signal_number, usage};
 use super::talk::Heard;
-use super::{Conductor, Event, Open, UnderWay, Used, note, tell_stuck, told};
+use super::{Conductor, Event, Open, UNREACHED, UnderWay, Used, note, tell_stuck, told};
 use crate::carry::{AgentDone, AgentSignal, NotSent, ResultLine, ShellEnd, Turn};
 
 /// What Claude Code takes between a paste and the Enter that sends it.
@@ -197,8 +197,11 @@ impl Conductor<'_> {
                     break end;
                 }
                 None => match message {
-                    Message::Launched | Message::Waits if open.overdue() || open.unreached() => {
-                        // An Enter could answer a login or trust screen.
+                    // An Enter could answer a login or trust screen.
+                    Message::Launched | Message::Waits if open.unreached() => {
+                        break ShellEnd::NotStarted(UNREACHED.to_string());
+                    }
+                    Message::Launched | Message::Waits if open.overdue() => {
                         break ShellEnd::NotStarted(
                             "the Conductor hasn't begun its first turn: look at its terminal, \
                              which may ask to log in or to trust the folder"
