@@ -5221,7 +5221,6 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "qa: its interrupt at a permission prompt records the ask's No as by a person"]
     fn qa_the_main_conductors_interrupt_at_a_permission_prompt_answers_as_it() {
         let (_tmp, dir) = carried_dir();
         let rig = Rig::new();

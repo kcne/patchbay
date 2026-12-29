@@ -1392,3 +1392,85 @@ fn qa_mcp_in_the_main_conductor_refuses_a_bad_repo_and_a_missing_patch() {
     let (list, _) = host.tool("patches", json!({"all": true}));
     assert_eq!(list["patches"], json!([]), "nothing was started");
 }
+
+#[test]
+fn the_main_conductors_follow_up_on_a_waiting_patch_is_pointed_at_answer() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+
+    let refused = host.tool_result("follow_up", json!({"patch": patch, "text": "more"}));
+
+    let text = error_text(&refused);
+    assert!(text.contains("`answer`"), "{text}");
+    assert!(text.contains(&ask), "{text}");
+    assert!(!text.contains("patchbay answer"), "{text}");
+    // The line it spells out works.
+    let spelled = text
+        .split('`')
+        .find(|part| part.starts_with("followup"))
+        .unwrap_or_default();
+    let line = spelled.replace("[workflow] ", "").replace("<text>", "more");
+    done(&host.tool_result("answer", json!({"ask": ask, "line": line})));
+}
+
+#[test]
+fn the_main_conductors_follow_up_past_the_phase_cap_is_the_persons() {
+    let fixture = Fixture::new();
+    let path = fixture.repo.join(".patchbay/workflows/check.toml");
+    or_panic(
+        fs::write(
+            &path,
+            "name = \"Check\"\nstart = \"work\"\nmax_phases = 1\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = 'echo ok'\n",
+        ),
+        "workflow file",
+    );
+    let path = path.to_str().unwrap_or_default();
+    let patch = fixture
+        .ok(&["start", path, "check", "--name", "check"])
+        .trim()
+        .to_string();
+    eventually("it finishes", || {
+        (row_of(&mut fixture.host(), &patch)["status"] == "finished").then_some(())
+    });
+    let mut host = fixture.main_conductor();
+
+    let refused = host.tool_result(
+        "follow_up",
+        json!({"patch": patch, "workflow": "check", "text": ""}),
+    );
+
+    let text = error_text(&refused);
+    assert!(text.contains("only a person"), "{text}");
+    let theirs = format!("patchbay answer {patch} followup");
+    assert!(text.contains(&theirs), "{text}");
+}
+
+#[test]
+fn only_a_host_that_may_confirm_is_told_to() {
+    let fixture = Fixture::new();
+    fixture.start_running("check", "echo x > unfinished.txt");
+    an_ask_opens(&fixture);
+    let close = json!({"patch": "check", "resolution": "dropped", "cleanup": "delete"});
+
+    let main = error_text(&fixture.main_conductor().tool_result("close", close.clone()));
+    let host = error_text(&fixture.host().tool_result("close", close));
+
+    assert!(!main.contains("confirm"), "{main}");
+    assert!(main.contains("the person"), "{main}");
+    assert!(main.contains("`keep`"), "{main}");
+    assert!(host.contains("`confirm`: true"), "{host}");
+    assert!(!host.contains("Conductor"), "{host}");
+}
+
+#[test]
+fn the_main_conductor_is_told_renaming_is_the_persons() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+
+    let text = error_text(&host.tool_result("title", json!({"title": "Other words"})));
+
+    assert!(text.contains("the person"), "{text}");
+    assert!(!text.contains("patchbay rename"), "{text}");
+}

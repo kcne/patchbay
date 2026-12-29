@@ -17076,7 +17076,6 @@ fn qa_the_main_conductor_starts_no_phase_past_the_cap() {
 }
 
 #[test]
-#[ignore = "qa: patch.close of a patch paused at its next ask is refused, one paused mid-run closes"]
 fn qa_the_main_conductor_closes_a_patch_it_paused_at_its_ask() {
     let fixture = Fixture::new();
     noting_the_main_token(&fixture);
@@ -17110,4 +17109,49 @@ fn qa_the_main_conductor_closes_a_patch_it_paused_mid_run() {
 
     assert!(closed.is_ok(), "{closed:?}");
     by_main_conductor(&fixture, &patch, "PatchClosed");
+}
+
+/// A Conductor may interrupt its own session's run, but never answers its
+/// asks (D53): the No the interrupt gave is recorded, as Patchbay's.
+#[test]
+fn a_conductors_interrupt_of_its_own_run_closes_its_permission_ask_by_patchbay() {
+    let fixture = Fixture::new();
+    let transcript = fixture.root.join("own-run.jsonl");
+    or_panic(fs::write(&transcript, ""), "a transcript");
+    let mut request = publish_request();
+    request["transcript_path"] = serde_json::json!(transcript);
+    let asks = fixture.write_hook_lines("permission", &[("permission-request", request)]);
+    fixture.conductor(&format!("{asks}\nexec cat > /dev/null"));
+    fixture.fake("true");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.kind, pb_core::AskKind::Permission);
+    let mut conductor = fixture.as_conductor(&patch);
+
+    or_panic(conductor.interrupt(&patch, None), "patch.interrupt");
+    let line = serde_json::json!({
+        "type": "user",
+        "timestamp": jiff::Timestamp::now().to_string(),
+        "message": {"role": "user", "content": [
+            {"type": "text", "text": "[Request interrupted by user for tool use]"},
+        ]},
+    });
+    or_panic(fs::write(&transcript, format!("{line}\n")), "a transcript");
+
+    eventually("the ask closes", || {
+        (!answered_events(&fixture, &patch).is_empty()).then_some(())
+    });
+    assert_eq!(
+        actors(&fixture, &patch, "Answered"),
+        [("patchbay".to_string(), "mcp".to_string())]
+    );
+    let interrupted = events_named(&fixture, &patch, "Interrupted");
+    assert_eq!(interrupted.len(), 1, "{interrupted:?}");
+    assert_eq!(interrupted[0]["by"]["kind"], "conductor");
+    let row = client.listed(&patch);
+    assert!(row.stuck.is_none(), "{:?}", row.stuck);
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
 }
