@@ -7,6 +7,7 @@ use pb_proto::{
 use serde_json::json;
 
 use crate::menus;
+use crate::rail::Form;
 use crate::shell::{Shell, bind_keys};
 use crate::store::tests::{ask_with, patch};
 use crate::store::{Heard, Refusal};
@@ -153,6 +154,31 @@ fn hear_workflows(rig: &Rig, repo: &str, cx: &mut VisualTestContext) {
     tell(rig, heard, cx);
 }
 
+/// Fills in every field, with the brief's keys to begin with.
+fn fill(cx: &mut VisualTestContext) {
+    type_in(cx, "  build the composer  ");
+    click(cx, "composer-driver-ship");
+    click(cx, "composer-autonomy-bypass");
+    click(cx, "composer-more");
+    click(cx, "composer-name");
+    type_in(cx, "composer");
+    click(cx, "composer-branch");
+    type_in(cx, "pb/composer");
+}
+
+/// What a draft that `fill` filled in starts.
+fn filled() -> PatchStart {
+    PatchStart {
+        repo: "/work/alpha".to_string(),
+        workflow: Some(source("ship")),
+        brief: "build the composer".to_string(),
+        name: Some("composer".to_string()),
+        branch: Some("pb/composer".to_string()),
+        reuse_branch: false,
+        autonomy: Some(Autonomy::Bypass),
+    }
+}
+
 fn picked(rig: &Rig, cx: &mut VisualTestContext) -> Option<PatchId> {
     cx.read_entity(&rig.shell, |shell, cx| shell.store.read(cx).pick)
 }
@@ -293,30 +319,11 @@ fn start_sends_patch_start_with_the_picked_fields(cx: &mut TestAppContext) {
     let (rig, cx) = open(cx);
     keys(cx, "cmd-n");
     hear_workflows(&rig, "/work/alpha", cx);
-    type_in(cx, "  build the composer  ");
-    click(cx, "composer-driver-ship");
-    click(cx, "composer-autonomy-bypass");
-    click(cx, "composer-more");
-    click(cx, "composer-name");
-    type_in(cx, "composer");
-    click(cx, "composer-branch");
-    type_in(cx, "pb/composer");
+    fill(cx);
 
     click(cx, "composer-start");
 
-    let starts = starts(&rig);
-    assert_eq!(
-        starts,
-        [PatchStart {
-            repo: "/work/alpha".to_string(),
-            workflow: Some(source("ship")),
-            brief: "build the composer".to_string(),
-            name: Some("composer".to_string()),
-            branch: Some("pb/composer".to_string()),
-            reuse_branch: false,
-            autonomy: Some(Autonomy::Bypass),
-        }]
-    );
+    assert_eq!(starts(&rig), [filled()]);
 }
 
 #[gpui::test]
@@ -363,10 +370,17 @@ fn a_started_patch_opens_on_its_conductor_tab(cx: &mut TestAppContext) {
     let mut all = patches();
     all.push(new.clone());
     tell(&rig, Heard::Patches(all), cx);
+    // The workflow's first run opens its terminal before the Conductor's.
     let view = |terminals: serde_json::Value| {
         serde_json::from_value::<pb_proto::PatchView>(json!({
             "summary": serde_json::to_value(&new).expect("json"),
-            "steps": [], "edges_taken": [], "asks": [], "terminals": terminals,
+            "steps": [{"id": "impl", "kind": "agent", "max_runs": 3, "runs": [{
+                "key": "p1/impl#1", "state": "live", "outcome": null, "runs_used": 1,
+                "terminal": "00000000-0000-0000-0001-000000000002", "handoff": false,
+                "started": "2026-12-01T11:00:00Z", "ended": null,
+            }]}],
+            "graph": {"edges": []},
+            "edges_taken": [], "asks": [], "terminals": terminals,
         }))
         .expect("a patch view")
     };
@@ -406,9 +420,11 @@ fn a_patch_started_after_the_person_left_does_not_take_the_pick(cx: &mut TestApp
 fn a_refused_start_keeps_the_draft_and_says_why(cx: &mut TestAppContext) {
     let (rig, cx) = open(cx);
     keys(cx, "cmd-n");
-    type_in(cx, "fix it");
+    hear_workflows(&rig, "/work/alpha", cx);
+    fill(cx);
     keys(cx, "cmd-enter");
     let start = starts(&rig).remove(0);
+    assert_eq!(start, filled());
 
     tell(&rig, refused(start.clone(), "not a git repository"), cx);
 
@@ -468,4 +484,167 @@ fn typing_a_brief_never_answers_an_ask(cx: &mut TestAppContext) {
 
     assert!(rig.answers.try_iter().next().is_none());
     assert!(shows(cx, "composer"));
+}
+
+fn unlisted(repo: &str) -> Heard {
+    Heard::CommandRefused {
+        call: Box::new(Method::WorkflowList {
+            repo: repo.to_string(),
+        }),
+        why: Refusal {
+            why: "the daemon hung up".to_string(),
+            unfinished: false,
+        },
+    }
+}
+
+#[gpui::test]
+fn a_failed_listing_keeps_the_picked_workflow(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    hear_workflows(&rig, "/work/alpha", cx);
+    type_in(cx, "fix it");
+    click(cx, "composer-driver-ship");
+
+    tell(&rig, unlisted("/work/alpha"), cx);
+
+    assert!(shows(cx, "composer-unlisted"));
+    assert!(shows(cx, "composer-driver-picked-ship"));
+    keys(cx, "cmd-enter");
+    assert_eq!(starts(&rig)[0].workflow, Some(source("ship")));
+}
+
+#[gpui::test]
+fn a_picked_workflow_that_went_away_starts_nothing(cx: &mut TestAppContext) {
+    let mut now_broken = WorkflowEntry::new("ship", source("ship"));
+    now_broken.error = Some("step \"qa\" names no harness".to_string());
+    let (rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    type_in(cx, "fix it");
+
+    for later in [vec![], vec![now_broken]] {
+        hear_workflows(&rig, "/work/alpha", cx);
+        click(cx, "composer-driver-ship");
+        assert!(!shows(cx, "composer-driver-lost"));
+        let heard = Heard::Workflows {
+            repo: "/work/alpha".to_string(),
+            result: Ok(later),
+        };
+        tell(&rig, heard, cx);
+
+        assert!(shows(cx, "composer-driver-lost"), "it says so");
+        assert!(!shows(cx, "composer-driver-picked-session"));
+        keys(cx, "cmd-enter");
+        click(cx, "composer-start");
+        assert!(starts(&rig).is_empty(), "no session in its place");
+    }
+
+    click(cx, "composer-driver-session");
+    assert!(!shows(cx, "composer-driver-lost"));
+    keys(cx, "cmd-enter");
+    assert_eq!(starts(&rig)[0].workflow, None, "the person picked again");
+}
+
+#[gpui::test]
+fn nothing_can_be_changed_while_a_start_is_on_its_way(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    hear_workflows(&rig, "/work/alpha", cx);
+    fill(cx);
+    click(cx, "composer-repo");
+    keys(cx, "cmd-enter");
+    let start = starts(&rig).remove(0);
+
+    // The keys are still in the branch.
+    type_in(cx, "-late");
+    click(cx, "composer-name");
+    type_in(cx, "-late");
+    click(cx, "composer-brief");
+    type_in(cx, " and more");
+    click(cx, "composer-driver-session");
+    click(cx, "composer-autonomy-manual");
+    click(cx, "composer-repo-option-1-/work/beta");
+    keys(cx, "escape");
+    keys(cx, "cmd-n");
+    type_in(cx, " and more");
+
+    tell(&rig, refused(start.clone(), "no"), cx);
+    keys(cx, "cmd-enter");
+    assert_eq!(starts(&rig), [start], "the draft is what was started");
+    type_in(cx, "!");
+    tell(&rig, refused(filled(), "no"), cx);
+    type_in(cx, "!");
+    keys(cx, "cmd-enter");
+    assert_eq!(
+        starts(&rig)[0].brief.matches('!').count(),
+        1,
+        "a refusal makes it editable again"
+    );
+}
+
+#[gpui::test]
+fn the_next_draft_is_in_the_repo_that_was_started(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    click(cx, "composer-repo");
+    click(cx, "composer-repo-option-1-/work/beta");
+    type_in(cx, "fix it");
+    click(cx, "composer-repo");
+    keys(cx, "cmd-enter");
+    click(cx, "composer-repo-option-0-/work/alpha");
+
+    let new = in_repo(9, "/work/beta", 7).id;
+    tell(&rig, Heard::PatchStarted { patch: new }, cx);
+
+    keys(cx, "cmd-n");
+    assert!(shows(cx, "composer-repo-picked-/work/beta"));
+}
+
+#[gpui::test]
+fn nothing_starts_while_the_daemon_is_away(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    type_in(cx, "fix it");
+    assert!(!shows(cx, "composer-away"));
+
+    tell(&rig, Heard::Lost("the daemon hung up".into()), cx);
+
+    assert!(shows(cx, "composer-away"), "it says why Start is off");
+    keys(cx, "cmd-enter");
+    click(cx, "composer-start");
+    assert!(starts(&rig).is_empty());
+    tell(&rig, Heard::Back, cx);
+    assert!(!shows(cx, "composer-away"));
+    assert!(starts(&rig).is_empty(), "nothing waited for the daemon");
+    keys(cx, "cmd-enter");
+    assert_eq!(starts(&rig).len(), 1);
+}
+
+#[gpui::test]
+fn esc_in_an_ask_card_goes_back_in_the_card_first(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    let asks = vec![ask_with(1, 2, "next", json!({}))];
+    tell(&rig, Heard::Asks(asks), cx);
+    let asked = in_repo(2, "/work/alpha", 10).id;
+    cx.update(|_, cx| rig.shell.update(cx, |shell, cx| shell.pick(asked, cx)));
+    settle(cx);
+    keys(cx, "cmd-n");
+    cx.update(|window, cx| {
+        rig.shell
+            .update(cx, |shell, cx| shell.focus_rail(window, cx));
+    });
+    let form = |cx: &mut VisualTestContext| {
+        cx.read_entity(&rig.shell, |shell, cx| {
+            shell.rails_in_front(cx)[0].read(cx).form.clone()
+        })
+    };
+    keys(cx, "c");
+    assert_eq!(form(cx), Form::Close);
+
+    keys(cx, "escape");
+
+    assert_eq!(form(cx), Form::Main);
+    assert!(shows(cx, "composer"), "the card took the key");
+    keys(cx, "escape");
+    assert!(!shows(cx, "composer"), "the card had nothing to go back to");
 }

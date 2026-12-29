@@ -940,6 +940,22 @@ mod tests {
     }
 
     #[test]
+    fn a_start_whose_reply_cannot_be_read_comes_back_refused() {
+        let start = serde_json::from_value(json!({"repo": "/work/patchbay", "brief": "fix it"}))
+            .expect("patch.start params");
+        let command = Method::PatchStart(start);
+
+        let heard = answered(&command, json!({"patch": 7}));
+
+        let Some(Heard::CommandRefused { call, why }) = heard else {
+            panic!("the composer waits for a reply");
+        };
+        assert_eq!(*call, command);
+        assert!(why.why.contains("can't be read"), "{}", why.why);
+        assert!(!why.unfinished);
+    }
+
+    #[test]
     fn the_review_pages_reads_come_back_with_what_they_asked_for() {
         let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
         let socket = tmp.path().join("d.sock");
