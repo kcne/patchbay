@@ -2036,6 +2036,45 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_patch_page_draws_no_workflow_graph(cx: &mut TestAppContext) {
+        // patch-1 runs a workflow, patch-2 a session.
+        let (tell, heard) = mpsc::channel();
+        let _ = tell.send(Heard::Patches(vec![
+            patch(1, "running"),
+            patch(2, "running"),
+        ]));
+        let _ = tell.send(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
+        let mut session = serde_json::to_value(crate::graph::tests::ship_view()).expect("json");
+        session["summary"] = serde_json::to_value(patch(2, "running")).expect("json");
+        session["graph"] = serde_json::Value::Null;
+        let session: pb_proto::PatchView = serde_json::from_value(session).expect("a view");
+        let _ = tell.send(Heard::Patch(Box::new(session)));
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
+        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
+        cx.update(|window, cx| {
+            let focus = shell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        });
+        cx.run_until_parked();
+
+        for name in ["patch-1", "patch-2"] {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            assert_eq!(picked(&shell, cx).as_deref(), Some(name));
+            assert!(cx.debug_bounds("tab-bar").is_some(), "{name}");
+            assert!(cx.debug_bounds("workflow-graph").is_none(), "{name}");
+            // A page of its own, next to the window's.
+            cx.dispatch_action(menus::AddPatchPage);
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("workflow-graph").is_none(), "{name}");
+        }
+    }
+
+    #[gpui::test]
     fn arrow_keys_move_the_pick(cx: &mut TestAppContext) {
         // Display order: Needs you (6), Running (1, 2), Finished (3).
         let patches = vec![
