@@ -19,7 +19,7 @@ use pb_pty::{ExitReport, TerminalHost};
 
 use super::super::{ESC, HOOK_POLL, not_sent, signal_number, usage};
 use super::talk::Heard;
-use super::{Conductor, Event, Open, UnderWay, Used, note, told};
+use super::{Conductor, Event, Open, UNREACHED, UnderWay, Used, note, tell_stuck, told};
 use crate::carry::{AgentDone, AgentSignal, NotSent, ResultLine, ShellEnd, Turn};
 
 /// What Claude Code takes between a paste and the Enter that sends it.
@@ -131,6 +131,8 @@ impl Conductor<'_> {
                 }
             }
             let event = open.next_event(HOOK_POLL);
+            // Nothing else looks until the turn is over.
+            tell_stuck(&self.tools, &mut self.reported, open.unreached());
             // What comes after the turn's end isn't the run's, though the
             // transcript told of that end only since the last look.
             if ended.is_some() && event.as_ref().is_some_and(Event::may_follow_the_end) {
@@ -195,8 +197,11 @@ impl Conductor<'_> {
                     break end;
                 }
                 None => match message {
+                    // An Enter could answer a login or trust screen.
+                    Message::Launched | Message::Waits if open.unreached() => {
+                        break ShellEnd::NotStarted(UNREACHED.to_string());
+                    }
                     Message::Launched | Message::Waits if open.overdue() => {
-                        // An Enter could answer a login or trust screen.
                         break ShellEnd::NotStarted(
                             "the Conductor hasn't begun its first turn: look at its terminal, \
                              which may ask to log in or to trust the folder"
@@ -233,7 +238,10 @@ impl Conductor<'_> {
                                 .to_string(),
                         );
                     }
-                    Message::Typed { at, entered } if entered.elapsed() >= ENTER_AGAIN => {
+                    // Never one that could answer a login or trust screen.
+                    Message::Typed { at, entered }
+                        if entered.elapsed() >= ENTER_AGAIN && !open.unreached() =>
+                    {
                         // One that ended is heard of next.
                         let _ = host.write(&open.terminal, b"\r");
                         message = Message::Typed {
@@ -387,5 +395,199 @@ fn exit_of(report: Option<&ExitReport>, session_ended: bool) -> ShellEnd {
             ShellEnd::Unread("the Conductor's session ended during the turn".to_string())
         }
         _ => ShellEnd::Unread("the Conductor exited during the turn".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+    use std::sync::Arc;
+    use std::sync::mpsc::{Sender, channel};
+
+    use pb_core::{HarnessId, PatchId, SessionId};
+    use pb_proto::RunHookParams;
+    use pb_pty::TerminalSpec;
+    use pb_pty::fake::{Call, FakeHost};
+    use serde_json::json;
+    use tempfile::TempDir;
+    use tokio::sync::oneshot;
+    use uuid::Uuid;
+
+    use super::super::super::{START_SIZE, Tail};
+    use super::super::talk::{Drawn, Escapes, Talk};
+    use super::super::{ConductorTools, UNREACHED};
+    use super::*;
+    use crate::carry::InterruptAsked;
+    use crate::hooks::{HookCall, Hooks, RunToken, RunTokens};
+    use crate::login_env::StepEnvironment;
+    use crate::recording::Recordings;
+    use crate::stop::Ending;
+
+    struct NoTokens;
+
+    impl RunTokens for NoTokens {
+        fn issue(&self, _calls: Sender<HookCall>) -> RunToken {
+            RunToken::new("token")
+        }
+
+        fn retire(&self, _token: &RunToken) {}
+    }
+
+    /// What a test's Conductor is made of.
+    struct Scene {
+        host: FakeHost,
+        environment: StepEnvironment,
+        runtime: tokio::runtime::Runtime,
+        folder: TempDir,
+        /// What `tools.stuck` was told.
+        told: Rc<RefCell<Vec<Option<String>>>>,
+    }
+
+    impl Scene {
+        fn new() -> Self {
+            Self {
+                host: FakeHost::new(),
+                environment: StepEnvironment::new(&Ending::new()),
+                runtime: tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .expect("a runtime"),
+                folder: tempfile::tempdir().expect("a folder"),
+                told: Rc::default(),
+            }
+        }
+
+        /// A Conductor reopened with no message `ago`, which ran no hook and
+        /// gets `taken_within`; and what sends its events.
+        fn reopened(
+            &self,
+            ago: Duration,
+            taken_within: Duration,
+        ) -> (Conductor<'_>, Sender<Event>) {
+            let told = Rc::clone(&self.told);
+            let terminal = TerminalId::from_uuid(Uuid::from_u128(1));
+            let data = self.folder.path().to_path_buf();
+            let mut conductor = Conductor::new(ConductorTools {
+                patch: PatchId::from_uuid(Uuid::from_u128(2)),
+                host: &self.host,
+                handle: self.runtime.handle().clone(),
+                environment: &self.environment,
+                ending: Ending::new(),
+                hooks: Hooks {
+                    socket: data.join("socket"),
+                    tokens: Box::new(NoTokens),
+                },
+                home: None,
+                claude: "claude".into(),
+                data: data.clone(),
+                recordings: Recordings::new(&data),
+                escapes: Escapes::default(),
+                wake: Arc::new(|| {}),
+                stuck: Box::new(move |error| told.borrow_mut().push(error)),
+            });
+            self.host
+                .spawn(
+                    terminal,
+                    TerminalSpec {
+                        program: "claude".to_string(),
+                        args: Vec::new(),
+                        workdir: data.clone(),
+                        env: Vec::new(),
+                        exact_env: true,
+                        size: START_SIZE,
+                    },
+                )
+                .expect("a terminal");
+            let (sender, events) = channel();
+            conductor.open = Some(Open {
+                terminal,
+                session: SessionId::new("session").expect("an id"),
+                version: "2.1.358".to_string(),
+                token: RunToken::new("token"),
+                events,
+                opened: Instant::now().checked_sub(ago).expect("an instant"),
+                cwd: data,
+                under_way: None,
+                talk: Talk::launched(false),
+                taken_within,
+                drawn: Drawn::new(),
+                escapes: Escapes::default(),
+                briefed: true,
+                heard: false,
+                reached: false,
+                kept: None,
+                exit: None,
+                session_ended: false,
+                resumed: true,
+                cost_usd: None,
+                home: None,
+                transcript: None,
+                tail: Tail::from(None, 0),
+                interrupts: Vec::new(),
+                refusal: None,
+                since: Timestamp::now(),
+                used: Used::default(),
+                waiter: None,
+                wake_age: Duration::ZERO,
+            });
+            (conductor, sender)
+        }
+
+        /// How often the terminal was written to.
+        fn writes(&self) -> usize {
+            let calls = self.host.calls();
+            calls
+                .iter()
+                .filter(|call| matches!(call, Call::Write { .. }))
+                .count()
+        }
+    }
+
+    fn docs() -> Turn {
+        Turn {
+            message: "docs".to_string(),
+            brief: String::new(),
+            interrupt: InterruptAsked::default(),
+        }
+    }
+
+    fn hook(event: &str) -> Event {
+        let (reply, _) = oneshot::channel();
+        Event::Hook(HookCall {
+            params: RunHookParams::new(HarnessId::ClaudeCode, event, json!({})),
+            reply,
+        })
+    }
+
+    #[test]
+    fn a_hook_first_heard_in_a_turn_says_that_the_conductor_is_no_longer_stuck() {
+        let scene = Scene::new();
+        let (mut conductor, events) = scene.reopened(Duration::ZERO, Duration::ZERO);
+        conductor.report();
+        // Both arrive between the last look beside the turn and its first.
+        events.send(hook("statusline")).expect("a hook");
+        events.send(Event::Exited(None)).expect("an exit");
+
+        let end = conductor.turn(docs(), &mut |_| {});
+
+        assert!(end.is_none());
+        assert_eq!(*scene.told.borrow(), [Some(UNREACHED.to_string()), None]);
+    }
+
+    #[test]
+    fn an_enter_isnt_sent_again_once_a_screen_may_be_in_its_way() {
+        let scene = Scene::new();
+        // Its time is up before `ENTER_AGAIN`, and the message's after it.
+        let (mut conductor, _events) =
+            scene.reopened(Duration::from_millis(1500), Duration::from_secs(3));
+
+        let end = conductor.turn(docs(), &mut |_| {});
+
+        assert!(
+            matches!(&end, Some(AgentDone { end: ShellEnd::NotStarted(why) }) if why.contains("didn't take")),
+        );
+        // The paste and its first Enter.
+        assert_eq!(scene.writes(), 2);
+        assert_eq!(*scene.told.borrow(), [Some(UNREACHED.to_string())]);
     }
 }

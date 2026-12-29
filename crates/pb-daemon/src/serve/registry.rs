@@ -63,16 +63,20 @@ pub(super) enum Inbox {
     Remote(PatchId, Option<String>),
     /// The watcher asks which patches to look up.
     RemoteTargets(oneshot::Sender<Vec<remote::Target>>),
-    /// An actor's reply gets what is known of the patch's remote.
-    Complete(Box<PatchSummary>, oneshot::Sender<PatchSummary>),
     /// A patch's actor couldn't carry it on.
     Stuck(PatchId, String),
+    /// Why the patch's Conductor is stuck while its actor carries on; None
+    /// once it isn't.
+    ConductorStuck(PatchId, Option<String>),
     /// A patch's actor ended. When a command that raced its end left the
     /// patch to carry, it hands over its log, still locked, for the next one;
     /// otherwise it let go of it.
     Ended(PatchId, Option<PatchLog>),
     /// A client wants every patch.
     List(oneshot::Sender<Vec<PatchSummary>>),
+    /// An actor's reply is about to go to a client, which gets the row as
+    /// [`Self::List`] has it.
+    Shown(PatchSummary, oneshot::Sender<PatchSummary>),
     /// A client starts a patch.
     Start(PatchStart, oneshot::Sender<Result<PatchId, RpcError>>),
     /// A start passed its checks and waits for its name.
@@ -410,6 +414,9 @@ struct Registry {
     asks: HashMap<PatchId, Vec<AskView>>,
     /// The steps and runs of each patch, from its actor's reports and the startup fold.
     shapes: HashMap<PatchId, Shape>,
+    /// Kept beside the rows, which mean by `stuck` that no actor carries the
+    /// patch; clients are shown both.
+    conductors_stuck: HashMap<PatchId, String>,
     /// The workdir each patch's log recorded, from its actor's reports and
     /// the startup fold: a planned one that was never made has nothing to lose.
     workdirs: HashMap<PatchId, PathBuf>,
@@ -461,6 +468,7 @@ pub(super) async fn keep(
         deferred: HashMap::new(),
         asks: HashMap::new(),
         shapes: HashMap::new(),
+        conductors_stuck: HashMap::new(),
         workdirs: HashMap::new(),
         bases: HashMap::new(),
         unreadable_closed: HashMap::new(),
@@ -534,10 +542,6 @@ pub(super) async fn keep(
             Inbox::RemoteTargets(reply) => {
                 let _ = reply.send(registry.remote_targets());
             }
-            Inbox::Complete(mut summary, reply) => {
-                registry.complete(&mut summary);
-                let _ = reply.send(*summary);
-            }
             Inbox::Asks(patch, asks) => {
                 registry.asks.insert(patch, asks);
             }
@@ -555,9 +559,21 @@ pub(super) async fn keep(
                     summary.stuck = Some(Stuck { error });
                 }
             }
+            Inbox::ConductorStuck(patch, error) => match error {
+                Some(error) => {
+                    registry.conductors_stuck.insert(patch, error);
+                }
+                None => {
+                    registry.conductors_stuck.remove(&patch);
+                }
+            },
             Inbox::Ended(patch, log) => registry.ended(patch, log),
             Inbox::List(reply) => {
-                let _ = reply.send(registry.patches.values().cloned().collect());
+                let _ = reply.send(registry.listed());
+            }
+            Inbox::Shown(mut row, reply) => {
+                registry.complete(&mut row);
+                let _ = reply.send(registry.shown(row));
             }
             Inbox::Start(params, reply) => registry.check(params, reply),
             Inbox::Checked(checked, reply) => {
@@ -1054,6 +1070,7 @@ impl Registry {
         self.patches.remove(&patch.to_string());
         self.asks.remove(&patch);
         self.shapes.remove(&patch);
+        self.conductors_stuck.remove(&patch);
         self.workdirs.remove(&patch);
         self.bases.remove(&patch);
     }
@@ -1300,7 +1317,7 @@ impl Registry {
 
     /// One patch in full: its row, steps, runs and open asks.
     fn view(&self, patch: PatchId) -> Result<PatchView, RpcError> {
-        let summary = self.row(patch)?;
+        let summary = self.shown(self.row(patch)?);
         let asks = self.asks.get(&patch).cloned().unwrap_or_default();
         let shape = self.shapes.get(&patch).cloned().unwrap_or_default();
         Ok(rows::view(summary, &shape, asks))
@@ -1376,6 +1393,25 @@ impl Registry {
             .try_for_each(|patch| self.row(*patch).map(drop))
     }
 
+    /// `row` as clients see it. A paused or closed patch has no Conductor,
+    /// though word that it went may still be on its way.
+    fn shown(&self, mut row: PatchSummary) -> PatchSummary {
+        let kept = !matches!(row.status, PatchStatus::Paused | PatchStatus::Closed);
+        if row.stuck.is_none() && kept {
+            let error = self.conductors_stuck.get(&row.id);
+            row.stuck = error.map(|error| Stuck {
+                error: error.clone(),
+            });
+        }
+        row
+    }
+
+    /// Every row, as clients see it.
+    fn listed(&self) -> Vec<PatchSummary> {
+        let rows = self.patches.values().cloned();
+        rows.map(|row| self.shown(row)).collect()
+    }
+
     /// Every open ask, patch by patch.
     fn ask_list(&self) -> Vec<AskView> {
         self.patches
@@ -1388,8 +1424,7 @@ impl Registry {
 
     /// Starts pushing to `subscriber`, its snapshots first.
     fn subscribe(&mut self, connection: ConnectionId, subscriber: Subscriber) {
-        let (current_patches, current_asks) =
-            (self.patches.values().cloned().collect(), self.ask_list());
+        let (current_patches, current_asks) = (self.listed(), self.ask_list());
         let slot = self.subscribers.entry(connection).or_default();
         if let Some(patches) = subscriber.patches {
             patches.send_replace(Some(current_patches));
@@ -1468,7 +1503,7 @@ impl Registry {
                 || subscriber.asks.is_some()
                 || subscriber.patch_views.is_some()
         });
-        let patches: Vec<PatchSummary> = self.patches.values().cloned().collect();
+        let patches = self.listed();
         if patches != self.pushed_patches {
             for sender in self.subscribers.values().filter_map(|s| s.patches.as_ref()) {
                 sender.send_replace(Some(patches.clone()));
@@ -1589,6 +1624,8 @@ impl Registry {
     /// waited pauses it.
     fn ended(&mut self, patch: PatchId, log: Option<PatchLog>) {
         self.live.remove(&patch);
+        // Its Conductor went with it.
+        self.conductors_stuck.remove(&patch);
         let landed = self.landed.remove(&patch) && log.is_none();
         if landed {
             // What waited is answered below, and finds the patch gone.
@@ -1915,6 +1952,7 @@ mod tests {
             main_terminals: HashMap::new(),
             asks: HashMap::new(),
             shapes: HashMap::new(),
+            conductors_stuck: HashMap::new(),
             workdirs: HashMap::new(),
             bases: HashMap::new(),
             unreadable_closed: HashMap::new(),

@@ -181,7 +181,7 @@ Where a patch stands, as its badge in the Patches view shows, computed from its 
 Code: `PatchStatus`. _Avoid:_ work state, state, track status; `done` and `failed` for an open patch.
 
 **Stuck**
-A patch whose carry loop ended with an error (a failed cleanup, a rejected command); it stays listed with the error instead of vanishing, and `patch.resume` retries it. Shown next to the status, not a status of its own.
+A patch whose carry loop ended with an error (a failed cleanup, a rejected command); it stays listed with the error instead of vanishing, and `patch.resume` retries it. Also a patch whose Conductor hasn't reached its session in time, as on a login or trust screen: the patch carries on and the Conductor stays open for the person to answer, which clears it. Shown next to the status, not a status of its own.
 Code: `Stuck`, `PatchSummary::stuck`. _Avoid:_ crashed, broken, failed (a run fails).
 
 **`needs-you`**

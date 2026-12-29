@@ -350,8 +350,12 @@ impl Fixture {
             "serve did not run",
         );
         // Guarded before the wait: a socket that never answers fails the test.
-        let daemon = Daemon { child };
+        let mut daemon = Daemon { child };
         eventually("the socket answers", || {
+            if let Some(status) = or_panic(daemon.child.try_wait(), "serve's status") {
+                let said = fs::read_to_string(self.root.join("serve.err")).unwrap_or_default();
+                panic!("serve ended with {status}: {said}");
+            }
             UnixStream::connect(&socket).ok().map(drop)
         });
         daemon
@@ -11455,6 +11459,462 @@ fn conductor_that_never_begins(fixture: &Fixture, client: &mut Client, flow: &st
         (runs_done(fixture, &patch) == 1).then_some(())
     });
     patch
+}
+
+#[test]
+fn a_conductor_that_never_reaches_its_session_is_reported() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+
+    let patch = conductor_that_never_begins(&fixture, &mut client, &shell_flow("true"));
+
+    let error = eventually("the patch is stuck", || {
+        client.listed(&patch).stuck.map(|stuck| stuck.error)
+    });
+    assert!(error.contains("hasn't reached its session"), "{error}");
+    assert!(error.contains("log in or to trust"), "{error}");
+    // Its terminal stays for the person to answer, and nothing was typed.
+    let view = or_panic(client.get(&patch), "patch.get");
+    assert!(
+        view.terminals
+            .iter()
+            .any(|tab| tab.kind == TerminalKind::Conductor && tab.closed.is_none()),
+        "{:?}",
+        view.terminals
+    );
+    assert_eq!(view.summary.stuck.map(|stuck| stuck.error), Some(error));
+    assert!(!fixture.root.join("got").exists());
+}
+
+#[test]
+fn a_reported_conductor_is_no_longer_stuck_once_it_reaches_its_session() {
+    let fixture = Fixture::new();
+    let go = fixture.root.join("go");
+    fixture.conductor(&format!(
+        "while [ ! -e {} ]; do sleep 0.05; done\nsubmits hello\nexec cat > /dev/null",
+        go.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    eventually("the patch is stuck", || client.listed(&patch).stuck);
+
+    or_panic(fs::write(&go, ""), "the login");
+
+    eventually("the patch is no longer stuck", || {
+        client.listed(&patch).stuck.is_none().then_some(())
+    });
+}
+
+/// Waits until the patch is listed stuck on its Conductor.
+fn unreached(client: &mut Client, patch: &str) {
+    let error = eventually("the patch is stuck", || client.listed(patch).stuck).error;
+    assert!(error.contains("hasn't reached its session"), "{error}");
+}
+
+/// Waits until the patch isn't listed stuck.
+fn unstuck(client: &mut Client, patch: &str) {
+    eventually("the patch is no longer stuck", || {
+        client.listed(patch).stuck.is_none().then_some(())
+    });
+}
+
+#[test]
+fn qa_a_conductor_is_reported_and_cleared_while_a_step_is_live() {
+    let fixture = Fixture::new();
+    let (login, release) = (
+        fixture.root.join("login-done"),
+        fixture.root.join("release"),
+    );
+    fixture.conductor(&format!(
+        "while [ ! -e {} ]; do sleep 0.05; done\nsubmits hello\nexec cat > /dev/null",
+        login.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let flow = shell_flow(&format!(
+        "while [ ! -e {} ]; do sleep 0.05; done",
+        release.display()
+    ));
+    let patch = or_panic(
+        client.start(fixture.start_params(&flow, "check")),
+        "patch.start",
+    );
+
+    unreached(&mut client, &patch);
+    assert_eq!(runs_done(&fixture, &patch), 0);
+
+    or_panic(fs::write(&login, ""), "the login");
+    unstuck(&mut client, &patch);
+    assert_eq!(runs_done(&fixture, &patch), 0);
+
+    // The step it never held up goes on to its end.
+    or_panic(fs::write(&release, ""), "release");
+    client.ask_of(&patch);
+}
+
+#[test]
+fn qa_a_reported_conductor_that_takes_a_message_isnt_stuck_during_its_turn() {
+    let fixture = Fixture::new();
+    // After a restart it waits on its trust screen, which the person answers.
+    fixture.conductor(
+        "[ $m = 1 ] && { submits work; stops one; exec cat > /dev/null; }\n\
+         read -r line\nsubmits docs\nexec cat > /dev/null",
+    );
+    fixture.fake("true");
+    let (_daemon, mut client, patch) = reopened_on_a_screen(&fixture);
+
+    type_into_conductor(&fixture, &mut client, &patch, "docs");
+
+    eventually("the turn is live", || {
+        (events_of(&fixture, &patch, "TerminalStarted") == 2).then_some(())
+    });
+    unstuck(&mut client, &patch);
+}
+
+/// A finished session patch after a daemon restart, listed stuck on the
+/// Conductor that reopened, the second launch of the fixture's.
+fn reopened_on_a_screen(fixture: &Fixture) -> (Daemon, Client, String) {
+    let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("2000"))];
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = finished_session(fixture, &mut client);
+    drop((client, daemon));
+    let daemon = fixture.serve_with(&taken);
+    let mut client = fixture.connect();
+    unreached(&mut client, &patch);
+    (daemon, client, patch)
+}
+
+#[test]
+fn nothing_is_typed_into_a_reopened_conductor_that_waits_on_a_screen() {
+    let fixture = Fixture::new();
+    let got = fixture.root.join("got");
+    fixture.conductor(&format!(
+        "[ $m = 1 ] && {{ submits work; stops one; exec cat > /dev/null; }}\n\
+         read -r line\n: > {}\nbegins\narms\n{}\nsubmits docs; stops two\nexec cat > /dev/null",
+        got.display(),
+        takes_a_paste(&fixture)
+    ));
+    fixture.fake("true");
+    let (_daemon, mut client, patch) = reopened_on_a_screen(&fixture);
+
+    or_panic(client.continue_with(&patch, "docs"), "patch.continue");
+
+    let ask = client.ask_of(&patch);
+    let text = ask.text.clone().unwrap_or_default();
+    assert!(text.contains("look at its terminal"), "{text}");
+    // It has had turns before: what it lacks is its session.
+    assert!(text.contains("hasn't reached its session"), "{text}");
+    // An Enter would have answered the screen for the person.
+    assert!(!got.exists());
+    unreached(&mut client, &patch);
+
+    // The person answers it, and the message goes once they say so.
+    type_into_conductor(&fixture, &mut client, &patch, "");
+    unstuck(&mut client, &patch);
+    or_panic(client.answer(ask.id, continue_on()), "Continue");
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+    assert_eq!(pasted(&fixture), ["docs"]);
+}
+
+#[test]
+fn qa_pausing_clears_a_reported_conductor_and_the_next_one_is_reported_again() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let patch = conductor_that_never_begins(&fixture, &mut client, &shell_flow("true"));
+    unreached(&mut client, &patch);
+
+    or_panic(client.pause(&patch), "patch.pause");
+    unstuck(&mut client, &patch);
+    assert_eq!(client.listed(&patch).status, PatchStatus::Paused);
+
+    or_panic(client.resume(&patch), "patch.resume");
+    fixture.conductor_argv(2);
+    unreached(&mut client, &patch);
+
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Keep, true),
+        "patch.close",
+    );
+    eventually("the closed patch isn't stuck", || {
+        client
+            .list()
+            .into_iter()
+            .find(|row| row.id.to_string() == patch)
+            .is_none_or(|row| row.stuck.is_none())
+            .then_some(())
+    });
+}
+
+#[test]
+fn qa_subscribers_are_pushed_a_reported_conductor_and_its_clearing() {
+    let fixture = Fixture::new();
+    let go = fixture.root.join("go");
+    fixture.conductor(&format!(
+        "while [ ! -e {} ]; do sleep 0.05; done\nsubmits hello\nexec cat > /dev/null",
+        go.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("1500"))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    let (mut rows, mut views) = (fixture.connect(), fixture.connect());
+    or_panic(rows.subscribe(vec![Topic::Patches]), "subscribe");
+    or_panic(
+        views.subscribe(vec![Topic::Patch(patch_id(&patch))]),
+        "subscribe",
+    );
+
+    rows.patches_until(|rows| rows.iter().any(|row| row.stuck.is_some()));
+    views.view_until(|view| view.summary.stuck.is_some());
+    // One that subscribes now has it in its first snapshot.
+    let mut late = fixture.connect();
+    or_panic(late.subscribe(vec![Topic::Patches]), "subscribe");
+    let first = late.patches_until(|_| true);
+    assert!(first[0].stuck.is_some(), "{first:?}");
+
+    or_panic(fs::write(&go, ""), "the login");
+
+    rows.patches_until(|rows| rows.iter().all(|row| row.stuck.is_none()));
+    views.view_until(|view| view.summary.stuck.is_none());
+}
+
+#[test]
+fn qa_a_quiet_conductor_whose_wake_hook_ran_is_never_reported() {
+    let fixture = Fixture::new();
+    // Its hook runs late, so that hearing it is what clears the patch, however
+    // slow the machine is.
+    let go = fixture.root.join("go");
+    fixture.conductor(&format!(
+        "{}\nbegins\narms\nexec cat > /dev/null",
+        until_exists(&go)
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    unreached(&mut client, &patch);
+    or_panic(fs::write(&go, ""), "the login");
+    unstuck(&mut client, &patch);
+
+    // No turn ever begins, and the limit passes many times over.
+    let until = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < until {
+        assert_eq!(client.listed(&patch).stuck, None);
+        thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn qa_a_session_that_logs_in_late_is_no_longer_stuck_and_goes_on() {
+    let fixture = Fixture::new();
+    let go = fixture.root.join("go");
+    fixture.conductor(&format!(
+        "while [ ! -e {} ]; do sleep 0.05; done\nsubmits work\nstops done\nread -r line\nsubmits again\nstops done\nexec cat > /dev/null",
+        go.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+    // Its run fails with an ask, and the patch is stuck beside it.
+    let ask = client.ask_of(&patch);
+    unreached(&mut client, &patch);
+
+    or_panic(fs::write(&go, ""), "the login");
+
+    unstuck(&mut client, &patch);
+    or_panic(client.answer(ask.id, continue_on()), "ask.answer");
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+}
+
+#[test]
+fn qa_a_reported_conductor_that_exits_leaves_the_next_one_unreported() {
+    let fixture = Fixture::new();
+    let go = fixture.root.join("go");
+    fixture.conductor(&format!(
+        "[ $m = 1 ] && {{ while [ ! -e {} ]; do sleep 0.05; done; exit 1; }}\n\
+         submits hello\nexec cat > /dev/null",
+        go.display()
+    ));
+    fixture.fake("true");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("1500"))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(&shell_flow("true"), "check")),
+        "patch.start",
+    );
+    unreached(&mut client, &patch);
+
+    or_panic(fs::write(&go, ""), "the exit");
+
+    fixture.conductor_argv(2);
+    unstuck(&mut client, &patch);
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(client.listed(&patch).stuck, None);
+}
+
+#[test]
+fn qa_resume_of_a_patch_with_a_reported_conductor_replies_that_it_is_stuck() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let patch = conductor_that_never_begins(&fixture, &mut client, &shell_flow("true"));
+    unreached(&mut client, &patch);
+
+    let reply = or_panic(client.resume(&patch), "patch.resume");
+
+    // It resumed nothing: the same Conductor waits on the same screen.
+    assert_eq!(fixture.conductor_launches(), 1);
+    assert_eq!(reply.stuck, client.listed(&patch).stuck);
+}
+
+#[test]
+fn qa_rename_of_a_patch_with_a_reported_conductor_replies_that_it_is_stuck() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new("300"))]);
+    let mut client = fixture.connect();
+    let patch = conductor_that_never_begins(&fixture, &mut client, &shell_flow("true"));
+    unreached(&mut client, &patch);
+
+    let reply = or_panic(client.rename(&patch, "a new title"), "patch.rename");
+
+    assert_eq!(reply.stuck, client.listed(&patch).stuck);
+}
+
+#[test]
+fn qa_a_session_run_cut_off_by_a_restart_goes_on_once_the_screen_is_answered() {
+    let fixture = Fixture::new();
+    let got = fixture.root.join("got");
+    fixture.conductor(&format!(
+        "[ $m = 1 ] && {{ submits work; exec cat > /dev/null; }}\n\
+         read -r line\n: > {}\nbegins\narms\n{}\nsubmits on; stops two\nexec cat > /dev/null",
+        got.display(),
+        takes_a_paste(&fixture)
+    ));
+    fixture.fake("true");
+    let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("2000"))];
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
+    eventually("the turn is live", || {
+        (events_of(&fixture, &patch, "TerminalStarted") == 1).then_some(())
+    });
+    drop((client, daemon));
+    let _daemon = fixture.serve_with(&taken);
+    let mut client = fixture.connect();
+    unreached(&mut client, &patch);
+
+    // However often the person says Continue, nothing answers the screen.
+    let mut ask = client.ask_of(&patch);
+    for _ in 0..2 {
+        or_panic(client.answer(ask.id, AnswerAction::Continue), "Continue");
+        let old = ask.id;
+        ask = eventually("the next ask", || {
+            client.asks().into_iter().find(|open| open.id != old)
+        });
+        let text = ask.text.clone().unwrap_or_default();
+        assert!(text.contains("look at its terminal"), "{text}");
+        assert!(!got.exists());
+        unreached(&mut client, &patch);
+    }
+    assert_eq!(fixture.conductor_launches(), 2);
+
+    type_into_conductor(&fixture, &mut client, &patch, "");
+    unstuck(&mut client, &patch);
+    or_panic(client.answer(ask.id, AnswerAction::Continue), "Continue");
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+    assert_eq!(pasted(&fixture).len(), 1, "{:?}", pasted(&fixture));
+}
+
+#[test]
+fn qa_a_continued_step_that_takes_no_turn_asks_beside_a_reported_conductor() {
+    let fixture = Fixture::new();
+    fixture.conductor(&format!(
+        "{}\nbegins\narms\nexec cat > /dev/null",
+        until_exists(&fixture.root.join("go"))
+    ));
+    let within = RUN_TAKEN_WITHIN.as_millis().to_string();
+    let _daemon = fixture.serve_with(&[("PATCHBAY_TAKEN_WITHIN_MS", Path::new(&within))]);
+    let mut client = fixture.connect();
+
+    let (patch, _) = continued_at_its_prompt(&fixture, &mut client);
+
+    let ask = client.ask_of(&patch);
+    let text = ask.text.unwrap_or_default();
+    assert!(text.contains("took no turn"), "{text}");
+    unreached(&mut client, &patch);
+
+    // The Conductor's login leaves the step's ask open.
+    or_panic(fs::write(fixture.root.join("go"), ""), "the login");
+    unstuck(&mut client, &patch);
+    assert_eq!(client.ask_of(&patch).id, ask.id);
+}
+
+#[test]
+fn qa_a_message_that_waits_on_a_reported_conductor_survives_a_pause() {
+    let fixture = Fixture::new();
+    fixture.conductor(
+        "[ $m = 1 ] && { submits work; stops one; exec cat > /dev/null; }\n\
+         [ $m = 2 ] && exec cat > /dev/null\n\
+         submits docs; stops two\nexec cat > /dev/null",
+    );
+    fixture.fake("true");
+    let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("10000"))];
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = finished_session(&fixture, &mut client);
+    drop((client, daemon));
+    let _daemon = fixture.serve_with(&taken);
+    let mut client = fixture.connect();
+    fixture.conductor_argv(2);
+    // Sent halfway: typed before the limit, so its own time is up after it.
+    thread::sleep(Duration::from_secs(5));
+    or_panic(client.continue_with(&patch, "docs"), "patch.continue");
+    unreached(&mut client, &patch);
+    assert!(fixture.ask_kinds(&patch).is_empty());
+
+    let paused = or_panic(client.pause(&patch), "patch.pause");
+
+    assert_eq!((paused.status, paused.stuck), (PatchStatus::Paused, None));
+    or_panic(client.resume(&patch), "patch.resume");
+    let argv = fixture.conductor_argv(3);
+    assert!(
+        argv.last().is_some_and(|last| last.contains("docs")),
+        "{argv:?}"
+    );
+    wait_for_runs_done(&fixture, &mut client, &patch, 2);
+    assert_eq!(client.listed(&patch).stuck, None);
+}
+
+#[test]
+fn qa_continue_on_a_patch_with_a_reported_conductor_replies_that_it_is_stuck() {
+    let fixture = Fixture::new();
+    fixture.conductor(
+        "[ $m = 1 ] && { submits work; stops one; }\n\
+         exec cat > /dev/null",
+    );
+    fixture.fake("true");
+    let (_daemon, mut client, patch) = reopened_on_a_screen(&fixture);
+
+    let reply = or_panic(client.continue_with(&patch, "docs"), "patch.continue");
+
+    assert!(reply.stuck.is_some(), "{reply:?}");
+    assert_eq!(reply.stuck, client.listed(&patch).stuck);
 }
 
 #[test]

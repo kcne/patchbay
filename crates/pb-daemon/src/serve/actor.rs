@@ -519,6 +519,7 @@ fn carry(
         environment: &environment,
         tools,
     };
+    let inbox = tools.inbox.clone();
     let conductor = RefCell::new(Conductor::new(ConductorTools {
         patch,
         host: &*tools.terminals,
@@ -535,6 +536,9 @@ fn carry(
             if let Some(commands) = wake.upgrade() {
                 let _ = commands.send(Command::Wake);
             }
+        }),
+        stuck: Box::new(move |error| {
+            let _ = inbox.send(Inbox::ConductorStuck(patch, error));
         }),
     }));
     let mut live = Live {
