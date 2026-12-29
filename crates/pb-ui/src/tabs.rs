@@ -70,12 +70,22 @@ pub(crate) struct PageTabs {
     pub scroll: ScrollHandle,
     /// The tab last scrolled into view.
     pub scrolled_to: Option<TerminalId>,
+    /// A patch just started: the Conductor is picked before its terminal opens.
+    awaiting_conductor: bool,
 }
 
 impl PageTabs {
+    /// Picks the Conductor of a patch that may not have one yet.
+    pub(crate) fn await_conductor(&mut self) {
+        self.selected = Some(Selected::Conductor);
+        self.by_hand = true;
+        self.awaiting_conductor = true;
+    }
+
     /// The person picked `tab`.
     pub(crate) fn pick(&mut self, tab: &Tab) {
         self.by_hand = true;
+        self.awaiting_conductor = false;
         self.selected = Some(match (&tab.kind, &tab.run) {
             (TabKind::Conductor, _) => Selected::Conductor,
             (TabKind::Run { .. }, Some(key)) => Selected::Run {
@@ -114,9 +124,12 @@ impl PageTabs {
     pub(crate) fn settle(&mut self, view: &PatchView) {
         self.leave_preview(view);
         let closed = view.summary.status == PatchStatus::Closed;
+        self.awaiting_conductor &= !closed && conductors(view).next().is_none();
         let stands = match &self.selected {
             None => false,
-            Some(Selected::Conductor) => conductors(view).next().is_some(),
+            Some(Selected::Conductor) => {
+                self.awaiting_conductor || conductors(view).next().is_some()
+            }
             // One the view doesn't know yet was only just opened.
             Some(Selected::Shell(terminal)) => {
                 !closed

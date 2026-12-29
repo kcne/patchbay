@@ -53,6 +53,9 @@ pub struct PatchSummary {
     /// hasn't reached its session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<Stuck>,
+    /// The URL of the repo's `origin` remote, without any credentials in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
 }
 
 /// Why a patch can't go on by itself: its carry loop ended, and it stays listed

@@ -26,11 +26,12 @@ const START_SIZE: TerminalSize = TerminalSize {
 };
 
 /// What the person's shell never gets from the daemon: they belong to a run.
-const RUN_VARIABLES: [&str; 4] = [
+const RUN_VARIABLES: [&str; 5] = [
     "PATCHBAY_TOKEN",
     "PATCHBAY_RUN",
     "PATCHBAY_HANDOFF",
     "PATCHBAY_CONDUCTOR",
+    "PATCHBAY_MAIN_CONDUCTOR",
 ];
 
 /// What is asked about a patch's own terminals.

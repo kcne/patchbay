@@ -9,7 +9,7 @@ use crate::version::ProtocolVersion;
 use crate::view::{AskView, PatchSummary};
 
 /// Every method's name on the wire, in the order of `Method`.
-pub(crate) const METHOD_NAMES: [&str; 25] = [
+pub(crate) const METHOD_NAMES: [&str; 27] = [
     "initialize",
     "patch.start",
     "patch.list",
@@ -34,11 +34,18 @@ pub(crate) const METHOD_NAMES: [&str; 25] = [
     "terminal.resize",
     "terminal.open",
     "terminal.close",
+    "conductor.open",
+    "conductor.close",
     "run.hook",
 ];
 
 /// The methods that take no params.
-pub(crate) const UNIT_METHODS: [&str; 2] = ["patch.list", "ask.list"];
+pub(crate) const UNIT_METHODS: [&str; 4] = [
+    "patch.list",
+    "ask.list",
+    "conductor.open",
+    "conductor.close",
+];
 
 /// A typed call, `{"method": "patch.get", "params": {...}}`.
 #[non_exhaustive]
@@ -132,6 +139,15 @@ pub enum Method {
     /// Kills a shell tab. Result: `Empty`.
     #[serde(rename = "terminal.close")]
     TerminalClose(TerminalClose),
+    /// Opens the main Conductor (D56), or returns the open one: the one
+    /// harness session of the daemon's that belongs to no patch. Result:
+    /// `TerminalOpenedResult`.
+    #[serde(rename = "conductor.open")]
+    ConductorOpen,
+    /// Ends the main Conductor's session; the next open starts a fresh one.
+    /// Closing a closed one changes nothing. Result: `Empty`.
+    #[serde(rename = "conductor.close")]
+    ConductorClose,
     /// A harness's hook payload, forwarded as read; a worker method (D47).
     /// Result: `RunHookResult`.
     #[serde(rename = "run.hook")]
@@ -349,11 +365,30 @@ pub struct PatchDiff {
     /// else to the next run's, else to the workdir. Else the phase's whole diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunKey>,
+    /// The patch's final diff: everything it changes against the commit its
+    /// branch was at when the patch opened, uncommitted and untracked files
+    /// included. On a branch taken over with `reuse_branch`, the commits
+    /// already there are left out. Not with `run`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base: bool,
 }
 
 impl PatchDiff {
     pub fn new(patch: PatchId, run: Option<RunKey>) -> Self {
-        Self { patch, run }
+        Self {
+            patch,
+            run,
+            base: false,
+        }
+    }
+
+    /// The patch's final diff.
+    pub fn final_diff(patch: PatchId) -> Self {
+        Self {
+            patch,
+            run: None,
+            base: true,
+        }
     }
 }
 

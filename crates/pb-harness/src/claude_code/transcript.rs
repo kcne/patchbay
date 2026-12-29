@@ -138,6 +138,12 @@ pub enum TurnStep {
     /// What a turn answers: it began. The one sign that a message which left
     /// the queue got its turn.
     Began,
+    /// The model replied, so the turn goes on: a [`Blocked`] before it is
+    /// spent, even if no [`StopsRan`] followed.
+    ///
+    /// [`Blocked`]: TurnStep::Blocked
+    /// [`StopsRan`]: TurnStep::StopsRan
+    Replied,
     /// A `Stop` hook blocked: the turn goes on once all of them have run.
     Blocked,
     /// All `Stop` hooks have run. The turn is over, unless one [`Blocked`].
@@ -231,6 +237,8 @@ fn turn_line_of(line: &[u8]) -> Option<TurnLine> {
         "queue-operation" => TurnStep::Queue(queue_step_of(&entry)?),
         "user" => user_step_of(&entry)?,
         "assistant" if entry["isApiErrorMessage"] == true => TurnStep::Failed,
+        // "<synthetic>" are Claude Code's own words.
+        "assistant" if entry["message"]["model"].as_str()? != "<synthetic>" => TurnStep::Replied,
         "system" => system_step_of(&entry)?,
         _ => return None,
     };
@@ -467,6 +475,21 @@ mod tests {
         failed["isSidechain"] = true.into();
         assert_eq!(step(failed), None);
         assert_eq!(step(json!({"type": "assistant"})), None);
+    }
+
+    #[test]
+    fn a_transcript_tells_of_a_models_reply() {
+        let reply = |model: &str| json!({"type": "assistant", "message": {"model": model}});
+
+        assert_eq!(step(reply("claude-opus-4-1")), Some(TurnStep::Replied));
+        // Claude Code's own words, as on a resume.
+        assert_eq!(step(reply("<synthetic>")), None);
+        let mut failed = reply("claude-opus-4-1");
+        failed["isApiErrorMessage"] = true.into();
+        assert_eq!(step(failed), Some(TurnStep::Failed));
+        let mut sidechain = reply("claude-opus-4-1");
+        sidechain["isSidechain"] = true.into();
+        assert_eq!(step(sidechain), None);
     }
 
     #[test]

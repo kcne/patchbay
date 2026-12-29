@@ -43,6 +43,19 @@ impl TreeState {
         found
     }
 
+    /// The repos of `patches`, each once, the one with the newest patch first.
+    pub(crate) fn repos_newest_first(&self, patches: &[PatchSummary]) -> Vec<String> {
+        let mut repos: Vec<String> = Vec::new();
+        for id in &self.order {
+            if let Some(patch) = patches.iter().find(|patch| patch.id == *id)
+                && !repos.contains(&patch.repo)
+            {
+                repos.push(patch.repo.clone());
+            }
+        }
+        repos
+    }
+
     pub(crate) fn pin_repo(&mut self, repo: &str) {
         toggle(&mut self.pinned_repos, repo.to_string());
     }
