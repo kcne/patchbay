@@ -1148,6 +1148,9 @@ impl Registry {
         }
         match self.row(patch) {
             Err(error) => return refuse(reply, error),
+            Ok(summary) if summary.status == PatchStatus::Closed => {
+                return refuse(reply, refused(PatchError::PatchClosed.to_string()));
+            }
             // Refused at once, not after the live run its actor carries ends.
             Ok(summary) if summary.status != PatchStatus::Finished => {
                 return refuse(reply, refused(PatchError::NotFinished.to_string()));
