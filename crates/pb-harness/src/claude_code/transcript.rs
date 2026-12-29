@@ -190,15 +190,10 @@ pub enum Queued {
 impl Queued {
     /// A line with no `content` is a message.
     fn of(content: Option<&str>) -> Self {
-        let text = content.unwrap_or_default().trim_start();
-        // A path has a second slash in its first word; a command hasn't.
-        let command = text
-            .strip_prefix('/')
-            .and_then(|rest| rest.split_whitespace().next())
-            .is_some_and(|name| !name.contains('/'));
+        let text = content.unwrap_or_default();
         if is_notification(text) {
             Self::Notification
-        } else if command {
+        } else if is_slash_command(text) {
             Self::SlashCommand
         } else {
             Self::Message
@@ -338,6 +333,17 @@ fn began_turn(entry: &Value) -> bool {
 /// nobody sent anything.
 pub fn is_notification(prompt: &str) -> bool {
     prompt.trim_start().starts_with("<task-notification>")
+}
+
+/// Whether `prompt` is a slash command. One that Claude Code runs itself, as
+/// `/model`, fires no `UserPromptSubmit`, and may open a dialog.
+pub fn is_slash_command(prompt: &str) -> bool {
+    // A path has a second slash in its first word; a command hasn't.
+    prompt
+        .trim_start()
+        .strip_prefix('/')
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_some_and(|name| !name.contains('/'))
 }
 
 #[cfg(test)]

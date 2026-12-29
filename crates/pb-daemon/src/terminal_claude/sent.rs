@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use pb_harness::claude_code::is_notification;
+use pb_harness::claude_code::{is_notification, is_slash_command};
 use pb_proto::RunHookParams;
 
 use super::conductor::ENTER_AGAIN;
@@ -29,15 +29,19 @@ pub(super) struct SentComments {
     /// A person typed since: they see the terminal, and what is in the input
     /// box is theirs to send.
     left: bool,
+    /// They are a slash command: `/model` fires no hook and opens a picker,
+    /// where an Enter would pick for the person.
+    command: bool,
 }
 
 impl SentComments {
-    pub(super) fn typed(now: Instant) -> Self {
+    pub(super) fn typed(comments: &str, now: Instant) -> Self {
         Self {
             at: now,
             entered: now,
             asked: false,
             left: false,
+            command: is_slash_command(comments),
         }
     }
 
@@ -73,7 +77,7 @@ impl SentComments {
         if self.asked || now.duration_since(self.at) >= within {
             return Due::GiveUp;
         }
-        if now.duration_since(self.entered) >= ENTER_AGAIN {
+        if !self.command && now.duration_since(self.entered) >= ENTER_AGAIN {
             self.entered = now;
             return Due::Enter;
         }
@@ -97,7 +101,7 @@ mod tests {
     #[test]
     fn qa_enters_and_the_giving_up_come_at_their_times_and_not_before() {
         let start = Instant::now();
-        let mut comments = SentComments::typed(start);
+        let mut comments = SentComments::typed("rename X", start);
         let mut due = |ms| comments.due(start + Duration::from_millis(ms), WITHIN);
 
         assert_eq!(due(1_999), Due::Nothing);
@@ -110,12 +114,31 @@ mod tests {
     }
 
     #[test]
+    fn a_command_gets_no_enter_and_gives_up_on_time() {
+        let start = Instant::now();
+        let mut comments = SentComments::typed("/model", start);
+        let mut due = |ms| comments.due(start + Duration::from_millis(ms), WITHIN);
+
+        assert_eq!(due(2_000), Due::Nothing, "an Enter would pick a model");
+        assert_eq!(due(4_999), Due::Nothing);
+        assert_eq!(due(5_000), Due::GiveUp);
+    }
+
+    #[test]
+    fn comments_that_start_with_a_path_get_their_enter() {
+        let start = Instant::now();
+        let mut comments = SentComments::typed("/usr/local is wrong", start);
+
+        assert_eq!(comments.due(start + ENTER_AGAIN, WITHIN), Due::Enter);
+    }
+
+    #[test]
     fn a_permission_or_a_question_gives_up_at_once() {
         for asks in ["permission-request", "question"] {
             // A tool that ran beside it doesn't say that it was answered.
             for beside in ["post-tool-use", "post-tool-use-failure", "stop"] {
                 let start = Instant::now();
-                let mut comments = SentComments::typed(start);
+                let mut comments = SentComments::typed("rename X", start);
 
                 assert!(!comments.hear(&hook(asks)));
                 assert!(!comments.hear(&hook(beside)));
@@ -128,7 +151,7 @@ mod tests {
     #[test]
     fn a_permission_asked_of_a_person_who_typed_is_left_to_them() {
         let start = Instant::now();
-        let mut comments = SentComments::typed(start);
+        let mut comments = SentComments::typed("rename X", start);
 
         assert!(!comments.hear(&hook("permission-request")));
         comments.leave();
@@ -142,7 +165,7 @@ mod tests {
     fn an_interrupt_puts_off_the_next_enter_and_not_the_giving_up() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        let mut comments = SentComments::typed(start);
+        let mut comments = SentComments::typed("rename X", start);
 
         comments.interrupted(at(1_999));
 
@@ -154,7 +177,7 @@ mod tests {
     #[test]
     fn qa_comments_left_to_a_person_are_never_due_and_still_taken() {
         let start = Instant::now();
-        let mut comments = SentComments::typed(start);
+        let mut comments = SentComments::typed("rename X", start);
         comments.leave();
 
         assert_eq!(
@@ -170,7 +193,7 @@ mod tests {
     fn qa_no_order_of_interrupts_hurries_an_enter_or_puts_off_the_giving_up() {
         for order in 0..3_u32.pow(9) {
             let start = Instant::now();
-            let mut comments = SentComments::typed(start);
+            let mut comments = SentComments::typed("rename X", start);
             let mut pressed = start;
             for (step, half_seconds) in (1..=9_u32).enumerate() {
                 let now = start + Duration::from_millis(500) * half_seconds;

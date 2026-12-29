@@ -575,7 +575,7 @@ impl TerminalClaude<'_> {
             if let Some(message) = typing.take() {
                 watched.forget();
                 match type_in(self.host, terminal, &message) {
-                    Ok(()) => sent_comments = Some(SentComments::typed(Instant::now())),
+                    Ok(()) => sent_comments = Some(SentComments::typed(&message, Instant::now())),
                     Err(error) => on(AgentSignal::Typed(Err(error.to_string()))),
                 }
             }
