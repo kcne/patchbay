@@ -73,6 +73,8 @@ pub struct MainConductorRun<'a> {
     pub settings: &'a Path,
     /// The daemon's socket, `PATCHBAY_SOCKET`.
     pub socket: &'a Path,
+    /// Serves its tools, `patchbay mcp`.
+    pub patchbay: Option<&'a Path>,
 }
 
 /// What the main Conductor is told it is, on every launch.
@@ -89,6 +91,9 @@ pub fn main_conductor(run: &MainConductorRun<'_>) -> LaunchSpec {
     } else {
         "--session-id"
     };
+    if run.patchbay.is_some() {
+        todo!("serve `patchbay mcp` (#485)");
+    }
     LaunchSpec {
         program: run.claude.to_path_buf(),
         args: strings(&[

@@ -1164,3 +1164,16 @@ fn by_conductor_round_trips_through_the_log() {
         assert_eq!(read(json.clone()), event, "in {json}");
     }
 }
+
+#[test]
+fn by_main_conductor_is_stored_as_main_conductor() {
+    let event = PatchEvent::PatchPaused {
+        by: By::MainConductor,
+        at: at(9),
+    };
+
+    let json = event.to_json();
+
+    assert_eq!(json["by"]["kind"], "main-conductor", "in {json}");
+    assert_eq!(read(json.clone()), event, "in {json}");
+}

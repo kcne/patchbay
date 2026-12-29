@@ -65,6 +65,7 @@ pub(super) fn permit_main(method: &Method) -> Result<(), RpcError> {
         | Method::Subscribe(_)
         | Method::Unsubscribe(_)
         | Method::RunHook(_) => Ok(()),
+        Method::PatchStart(_) => todo!("the main Conductor's actions (#485)"),
         _ => Err(refused("the main Conductor can't do that yet".to_string())),
     }
 }

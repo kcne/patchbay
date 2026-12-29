@@ -1193,3 +1193,112 @@ fn qa_attach_takes_a_patch_or_the_main_conductor_not_both_or_neither() {
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
     }
 }
+
+// The main Conductor's tools (#485, D56).
+
+impl Fixture {
+    /// `patchbay mcp` as the main Conductor runs it.
+    fn main_conductor(&self) -> Host {
+        // Any call starts the daemon.
+        self.ok(&["status"]);
+        let socket = self.home.join("patchbayd.sock");
+        let mut client = or_panic(
+            pb_client::Client::connect_to(&socket, "test"),
+            "the daemon",
+        );
+        or_panic(
+            client.call::<pb_proto::TerminalOpenedResult>(pb_proto::Method::ConductorOpen),
+            "conductor.open",
+        );
+        // It has no patch, so it notes its token under no id.
+        let path = self.root.join("token-");
+        let token = eventually("the main Conductor noted its token", || {
+            fs::read_to_string(&path).ok()
+        });
+        self.host_with(&[
+            ("PATCHBAY_MAIN_CONDUCTOR", "1"),
+            ("PATCHBAY_TOKEN", &token),
+            ("PATCHBAY_SOCKET", socket.to_str().unwrap_or_default()),
+        ])
+    }
+}
+
+#[test]
+fn mcp_in_the_main_conductor_starts_a_patch_only_in_a_named_repo() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+
+    let unnamed = host.tool_result("start", json!({"brief": "add a --json flag"}));
+    let started = host.tool_result(
+        "start",
+        json!({"brief": "add a --json flag", "repo": fixture.repo}),
+    );
+
+    assert!(error_text(&unnamed).contains("repo"), "{unnamed}");
+    assert_ne!(started["isError"], true, "{started}");
+    let id = started["structuredContent"]["patch"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!id.is_empty(), "{started}");
+}
+
+#[test]
+fn mcp_in_the_main_conductor_answers_an_ask_on_a_patch() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+
+    let result = host.tool_result("answer", json!({"ask": ask, "line": "rerun"}));
+
+    done(&result);
+}
+
+#[test]
+fn mcp_in_the_main_conductor_lists_no_title_and_asks_which_patch() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+
+    let listed = host.call("tools/list", json!({}));
+
+    let tools = listed["tools"].as_array().cloned().unwrap_or_default();
+    assert!(!tools.iter().any(|tool| tool["name"] == "title"), "{listed}");
+    let close = tools
+        .iter()
+        .find(|tool| tool["name"] == "close")
+        .cloned()
+        .unwrap_or_default();
+    let required = &close["inputSchema"]["required"];
+    assert!(
+        required.as_array().is_some_and(|all| all.contains(&json!("patch"))),
+        "{close}"
+    );
+}
+
+#[test]
+fn the_cli_refuses_to_act_inside_the_main_conductor() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let log = fixture.home.join("patches").join(&patch).join("log.jsonl");
+    let before = or_panic(fs::read_to_string(&log), "log.jsonl");
+
+    for args in [
+        &["answer", "check", "rerun"][..],
+        &["rename", "check", "Other words"],
+        &["resume", "check"],
+    ] {
+        let output = or_panic(
+            fixture
+                .command(args)
+                .env("PATCHBAY_MAIN_CONDUCTOR", "1")
+                .stdin(Stdio::null())
+                .output(),
+            "patchbay",
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(error.contains("MCP tools"), "{args:?}: {error}");
+    }
+
+    assert_eq!(or_panic(fs::read_to_string(&log), "log.jsonl"), before);
+}

@@ -799,6 +799,8 @@ pub enum By {
     Person,
     /// The patch's Conductor, acting when the person asks it to (D53).
     Conductor,
+    /// The main Conductor, acting when the person asks it to (D56).
+    MainConductor,
     Patchbay,
 }
 

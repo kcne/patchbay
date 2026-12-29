@@ -1788,6 +1788,7 @@ fn the_main_conductor_starts_or_resumes_with_the_persons_own_model() {
         claude: Path::new("claude"),
         settings: Path::new("/data/conductor/settings.json"),
         socket: Path::new("/data/patchbayd.sock"),
+        patchbay: None,
     };
 
     let fresh = claude_code::main_conductor(&run);
@@ -1802,6 +1803,19 @@ fn the_main_conductor_starts_or_resumes_with_the_persons_own_model() {
     for absent in ["--model", "--permission-mode", "--mcp-config", "--"] {
         assert!(!fresh.args.iter().any(|arg| arg == absent), "{absent}");
     }
+    let served = claude_code::main_conductor(&claude_code::MainConductorRun {
+        patchbay: Some(Path::new("/bin/patchbay")),
+        ..run
+    });
+    let config = served
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "--mcp-config")
+        .map(|pair| pair[1].clone())
+        .unwrap_or_default();
+    let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+    assert_eq!(config["mcpServers"]["patchbay"]["command"], "/bin/patchbay");
+    assert_eq!(config["mcpServers"]["patchbay"]["args"][0], "mcp");
 }
 
 #[test]

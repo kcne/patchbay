@@ -528,6 +528,7 @@ impl From<By> for StoredBy {
         match by {
             By::Person => Self::Person {},
             By::Conductor => Self::Conductor {},
+            By::MainConductor => todo!("stored as main-conductor (#485)"),
             By::Patchbay => Self::Patchbay {},
         }
     }
