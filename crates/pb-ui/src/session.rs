@@ -187,6 +187,11 @@ impl SessionPane {
         self.focused = false;
     }
 
+    /// Whether typing went to this terminal when the pane last drew.
+    pub(crate) fn has_keys(&self) -> bool {
+        self.focused
+    }
+
     /// A frame of the terminal's output, in `seq` order.
     pub(crate) fn feed(&mut self, frame: &Frame, cx: &mut Context<'_, Self>) {
         if matches!(frame.kind, Some(FrameKind::Done(_))) {

@@ -172,7 +172,7 @@ pub struct Shell {
     /// Carries the session panes' watching, typing and resizing to the daemon link.
     pub(crate) terminals: Option<Sender<TerminalCall>>,
     /// A session pane for every terminal the page has shown, so one comes back as it was.
-    panes: HashMap<TerminalId, Entity<SessionPane>>,
+    pub(crate) panes: HashMap<TerminalId, Entity<SessionPane>>,
     /// The terminal the page shows now.
     shown: Option<TerminalId>,
     /// Each page's tabs for each patch it has shown.
@@ -182,7 +182,7 @@ pub struct Shell {
     /// Why the daemon opened no shell tab, and for which patch.
     shell_refused: Option<(PatchId, String)>,
     /// The terminal the next frame gives the keys.
-    focus_next: Option<(PageKey, TerminalId)>,
+    pub(crate) focus_next: Option<(PageKey, TerminalId)>,
     /// The step the graph outlines: view state, cleared when the pick moves.
     pub(crate) picked_step: Option<StepId>,
     graph_scroll: ScrollHandle,
@@ -320,7 +320,7 @@ impl Shell {
                                 }
                                 if matches!(&*call, Method::ConductorOpen | Method::ConductorClose)
                                 {
-                                    shell.conductor_refused(why.why, cx);
+                                    shell.conductor_refused(&call, why.why, cx);
                                     return;
                                 }
                                 if matches!(
@@ -348,6 +348,7 @@ impl Shell {
                         if let (Heard::Back, Some(composer)) = (&item, &shell.composer) {
                             composer.update(cx, |composer, cx| composer.reload(cx));
                         }
+                        let back = matches!(item, Heard::Back);
                         let (moved, placed) = shell.store.update(cx, |store, cx| {
                             let (pick, tree) = (store.pick, store.tree.clone());
                             store.hear(item);
@@ -365,6 +366,9 @@ impl Shell {
                         shell.follow_rows(cx);
                         shell.sync_pane(cx);
                         shell.sync_review_session(cx);
+                        if back {
+                            shell.conductor_back(cx);
+                        }
                     });
                     if applied.is_err() {
                         return;

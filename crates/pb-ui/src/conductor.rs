@@ -9,7 +9,7 @@ use gpui::{
 use pb_proto::{Method, TerminalId};
 use pb_theme::{SPACE_1, SPACE_2, SPACE_3, Theme};
 
-use crate::session::Picked;
+use crate::session::{Picked, note_line};
 use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
 use crate::store::Link;
@@ -24,8 +24,14 @@ pub(crate) struct MainConductor {
     terminal: Option<TerminalId>,
     /// A call is on its way: a second click sends nothing.
     asking: bool,
-    /// Why the daemon refused the last call.
-    refused: Option<String>,
+    refused: Option<Refused>,
+}
+
+/// The last call, which the daemon refused.
+struct Refused {
+    why: String,
+    /// It was the open, which picking the row again sends again.
+    retries: bool,
 }
 
 /// The row pinned above every patch.
@@ -174,33 +180,66 @@ impl Shell {
         cx.notify();
     }
 
+    /// The daemon is back. After a mere drop it answers with the terminal it
+    /// still has; after its restart that one's program is gone, and it resumes
+    /// the session in another. One that exited stays so until it is picked.
+    pub(crate) fn conductor_back(&mut self, cx: &mut Context<'_, Self>) {
+        let live = self
+            .conductor
+            .terminal
+            .and_then(|terminal| self.panes.get(&terminal))
+            .is_some_and(|pane| !pane.read(cx).read_only());
+        if self.conductor.shown && live {
+            self.open_conductor(cx);
+        }
+    }
+
     /// Closes the session; the fresh one is opened once the daemon says so.
+    /// Until then the terminal stays: a refused close leaves it running.
     fn new_conductor_session(&mut self, cx: &mut Context<'_, Self>) {
         if !self.can_ask_for_conductor(cx) {
             return;
         }
         self.conductor.refused = None;
         self.conductor.asking = true;
-        self.conductor.terminal = None;
         self.command(Method::ConductorClose);
-        self.sync_pane(cx);
+        cx.notify();
     }
 
     pub(crate) fn conductor_opened(&mut self, terminal: TerminalId, cx: &mut Context<'_, Self>) {
         self.conductor.asking = false;
         self.conductor.refused = None;
-        self.conductor.terminal = Some(terminal);
+        let before = self.conductor.terminal.replace(terminal);
+        // The person was typing in the one this replaces.
+        if self.conductor.shown
+            && before != Some(terminal)
+            && before
+                .and_then(|before| self.panes.get(&before))
+                .is_some_and(|pane| pane.read(cx).has_keys())
+        {
+            self.focus_next = Some((None, terminal));
+        }
         self.sync_pane(cx);
     }
 
     pub(crate) fn conductor_closed(&mut self, cx: &mut Context<'_, Self>) {
         self.conductor.asking = false;
+        self.conductor.terminal = None;
         self.open_conductor(cx);
+        self.sync_pane(cx);
     }
 
-    pub(crate) fn conductor_refused(&mut self, why: String, cx: &mut Context<'_, Self>) {
+    pub(crate) fn conductor_refused(
+        &mut self,
+        call: &Method,
+        why: String,
+        cx: &mut Context<'_, Self>,
+    ) {
         self.conductor.asking = false;
-        self.conductor.refused = Some(why);
+        self.conductor.refused = Some(Refused {
+            why,
+            retries: matches!(call, Method::ConductorOpen),
+        });
         cx.notify();
     }
 
@@ -217,44 +256,85 @@ impl Shell {
         Some(terminal)
     }
 
-    /// The middle pane while the Conductor is picked: its terminal and nothing
-    /// else, or why there is none.
-    pub(crate) fn conductor_page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+    /// What the person is told about the Conductor, and whether picking the
+    /// row again would help.
+    fn conductor_note(&self, cx: &App) -> Option<(String, bool)> {
         let conductor = &self.conductor;
-        let away = match &self.store.read(cx).link {
-            Link::Connected => None,
-            Link::Connecting { why } => Some(why.clone().unwrap_or_default()),
-            Link::Reconnecting { why } => Some(why.clone()),
-        };
-        let note = if let Some(why) = away {
-            Some((format!("The daemon is away: {why}"), ""))
-        } else if let Some(why) = &conductor.refused {
-            Some((why.clone(), "Pick Conductor again to retry."))
-        } else if conductor.asking {
-            Some(("Opening the Conductor…".to_string(), ""))
-        } else if conductor.terminal.is_none() {
-            Some(("Pick Conductor to open it.".to_string(), ""))
-        } else {
-            None
-        };
-        let body = match note {
-            Some((why, then)) => {
-                let selector = format!("conductor-note-{why}");
-                typeset(div(), pb_theme::SMALL)
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(SPACE_1))
-                    .text_color(theme.text_3)
-                    .child(div().debug_selector(|| selector).child(why))
-                    .when(!then.is_empty(), |note| note.child(then))
-                    .into_any_element()
+        match &self.store.read(cx).link {
+            Link::Connecting { why: None } => {
+                return Some(("Connecting to the daemon…".to_string(), false));
             }
-            None => self.terminal_body(theme, cx),
+            Link::Connecting { why: Some(why) } | Link::Reconnecting { why } => {
+                return Some((format!("The daemon is away: {why}"), false));
+            }
+            Link::Connected => {}
+        }
+        if let Some(refused) = &conductor.refused {
+            return Some((refused.why.clone(), refused.retries));
+        }
+        // An open terminal speaks for itself.
+        if conductor.terminal.is_some() {
+            return None;
+        }
+        let note = if conductor.asking {
+            "Opening the Conductor…"
+        } else {
+            "Pick Conductor to open it."
         };
-        div().size_full().child(body).into_any_element()
+        Some((note.to_string(), false))
+    }
+
+    /// The middle pane while the Conductor is picked: its terminal, with any
+    /// note in a line under it, or the note alone when there is no terminal.
+    /// An open terminal is always drawn: one that isn't loses the keys.
+    pub(crate) fn conductor_page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        const RETRY: &str = "Pick Conductor again to retry.";
+        let note = self.conductor_note(cx);
+        if self.conductor.terminal.is_some() {
+            return div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h(px(0.0))
+                        .child(self.terminal_body(theme, cx)),
+                )
+                .children(note.map(|(why, retries)| {
+                    let selector = format!("conductor-note-{why}");
+                    div()
+                        .flex_none()
+                        .debug_selector(|| selector)
+                        .child(note_line(theme, why).when(retries, |line| {
+                            line.child(
+                                div()
+                                    .debug_selector(|| "conductor-retry".into())
+                                    .child(RETRY),
+                            )
+                        }))
+                }))
+                .into_any_element();
+        }
+        let (why, retries) = note.unwrap_or_default();
+        let selector = format!("conductor-note-{why}");
+        typeset(div(), pb_theme::SMALL)
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(SPACE_1))
+            .text_color(theme.text_3)
+            .child(div().debug_selector(|| selector).child(why))
+            .when(retries, |note| {
+                note.child(
+                    div()
+                        .debug_selector(|| "conductor-retry".into())
+                        .child(RETRY),
+                )
+            })
+            .into_any_element()
     }
 }
 

@@ -352,10 +352,15 @@ impl Shell {
             return;
         };
         cx.defer_in(window, move |shell, window, cx| {
+            let on_page = if key.is_none() && shell.conductor.shown {
+                shell.shown
+            } else {
+                shell.tab_terminal(&key, cx)
+            };
             if shell.is_covered()
                 || (shell.composing && key.is_none())
                 || shell.review_in_front(cx)
-                || shell.tab_terminal(&key, cx) != Some(terminal)
+                || on_page != Some(terminal)
             {
                 return;
             }
