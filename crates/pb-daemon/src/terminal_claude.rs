@@ -3445,6 +3445,146 @@ mod tests {
         assert_eq!(running(), 0);
     }
 
+    // The question's hook is let go, the session resumed, and what the resumed
+    // one asks reaches the queue: only the first terminal's dialog was unseen.
+    #[test]
+    fn qa_a_question_while_the_comments_wait_resumes_and_the_next_ask_is_queued() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            let question = run.scene.hook(
+                "question",
+                json!({"session_id": "s", "tool_name": "AskUserQuestion",
+                    "tool_input": {"questions": [{"question": "Which?", "header": "Which",
+                        "multiSelect": false, "options": [
+                            {"label": "A", "description": "a"},
+                            {"label": "B", "description": "b"}]}]}}),
+            );
+            assert_eq!(wait_for(question).expect("answered").reply, None);
+            run.dies_killed();
+
+            let mut second = None;
+            until("the session resumed", || {
+                second = rig.host.calls().into_iter().find_map(|call| match call {
+                    Call::Spawn { id, .. } if id != run.scene.terminal => Some(id),
+                    _ => None,
+                });
+                second.is_some()
+            });
+            until("live again", || run.logged("TerminalStarted") == 2);
+            let resumed = Scene {
+                host: rig.host.clone(),
+                terminal: second.expect("a second terminal"),
+                calls: rig.calls.clone(),
+            };
+            let _ends = EndsOnPanic(&resumed, &rig.ending);
+            let _hook = run.ask_permission();
+            resumed.exit(1);
+        });
+
+        assert_eq!(exits(&events), 1, "{events:#?}");
+    }
+
+    // The Enter was lost and a client interrupts: the next Enter still sends
+    // the comments, in the same terminal, and the run goes on to its review.
+    #[test]
+    fn qa_an_enter_after_an_interrupt_still_sends_the_comments() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            for _ in 0..2 {
+                let told = wait_for(run.desk.interrupt(None, Via::Cli));
+                assert!(told.is_ok(), "{told:?}");
+            }
+            let escaped = Instant::now();
+            until("Enter pressed again", || enters(&run.scene.host) == 2);
+            assert!(escaped.elapsed() > Duration::from_millis(1_800));
+            let last = written(&run.scene.host).pop();
+            assert_eq!(last.as_deref(), Some(b"\r".as_slice()));
+
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            assert!(!was_killed(&run.scene.host));
+            run.stops("Renamed.");
+            until("asked again", || run.desk.review_ask().is_some());
+            run.scene.exit(1);
+        });
+    }
+
+    // Interrupted under review by a client, in a tool use: idle once, then
+    // Changes, a message and a stop count it as any other run.
+    #[test]
+    fn qa_a_clients_interrupt_under_review_idles_the_run_until_its_changes() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            until("idle", || running() == 0);
+            run.takes("one more thing");
+            let _hook = run.ask_permission();
+            let told = wait_for(run.desk.interrupt(None, Via::App));
+            assert!(told.is_ok(), "{told:?}");
+            let line = interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(Timestamp::now()));
+            append(&run.transcript, &line);
+            until("idle again", || running() == 0);
+            until("the permission closed", || !run.desk.has_permission_ask());
+            assert!(run.desk.review_ask().is_some(), "still to be reviewed");
+
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("Enter", || enters(&run.scene.host) == 1);
+            assert_eq!(running(), 0, "not taken yet");
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            assert_eq!(running(), 1);
+            // The first interrupt's line, once more, is not this turn's.
+            append(&run.transcript, &line);
+            run.a_moment();
+            assert_eq!(running(), 1);
+            run.stops("Renamed.");
+            until("idle at last", || running() == 0);
+            run.scene.exit(1);
+        });
+        assert_eq!(running(), 0);
+    }
+
+    // A permission is in the queue under review (a message in the Session tab
+    // asked it), and the person answers the review first.
+    #[test]
+    fn qa_changes_with_a_permission_already_in_the_queue_dont_answer_it() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            run.takes("one more thing");
+            let _hook = run.ask_permission();
+            let changes = ReviewAnswer::Changes { fresh: false };
+            let told = run.desk.review(changes, Some("rename X"));
+            assert!(told.is_err_and(|why| why.contains("answer that first")));
+            run.a_moment();
+            assert_eq!(enters(&run.scene.host), 0, "an Enter would grant it");
+
+            // Answered, it is no reason to give up on the comments.
+            let permission = run.desk.permission_ask().expect("still open").id;
+            assert_eq!(run.chooses(permission, "deny"), Ok(()));
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("Enter", || enters(&run.scene.host) == 1);
+            run.a_moment();
+            assert!(!was_killed(&run.scene.host));
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            run.scene.exit(1);
+        });
+    }
+
     /// Changes whose comments wait as the daemon stops, then the patch carried
     /// again with `before` done first: what it launches, and the log.
     fn qa_cut_while_the_comments_wait(before: Before) -> (Stopped, Vec<PatchEvent>) {

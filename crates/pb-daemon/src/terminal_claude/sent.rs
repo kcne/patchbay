@@ -163,4 +163,35 @@ mod tests {
         );
         assert!(comments.hear(&hook("user-prompt-submit")));
     }
+
+    // Every order of an interrupt, a tool that ran and a look, at every 500 ms:
+    // no Enter within 2 s of an Esc or an Enter, and the giving up on time.
+    #[test]
+    fn qa_no_order_of_interrupts_hurries_an_enter_or_puts_off_the_giving_up() {
+        for order in 0..3_u32.pow(9) {
+            let start = Instant::now();
+            let mut comments = SentComments::typed(start);
+            let mut pressed = start;
+            for (step, half_seconds) in (1..=9_u32).enumerate() {
+                let now = start + Duration::from_millis(500) * half_seconds;
+                match order / 3_u32.pow(u32::try_from(step).expect("small")) % 3 {
+                    0 => {
+                        comments.interrupted(now);
+                        pressed = now;
+                    }
+                    1 => assert!(!comments.hear(&hook("post-tool-use"))),
+                    _ => {}
+                }
+                match comments.due(now, WITHIN) {
+                    Due::Enter => {
+                        assert!(now - pressed >= ENTER_AGAIN, "order {order}");
+                        pressed = now;
+                    }
+                    Due::Nothing => assert!(now - pressed < ENTER_AGAIN, "order {order}"),
+                    Due::GiveUp => panic!("too early, order {order}"),
+                }
+            }
+            assert_eq!(comments.due(start + WITHIN, WITHIN), Due::GiveUp);
+        }
+    }
 }
