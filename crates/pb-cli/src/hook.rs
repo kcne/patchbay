@@ -28,7 +28,8 @@ pub enum HookEvent {
     PostToolUseFailure,
     /// The session ended; an interactive run's terminal that ends without it crashed.
     SessionEnd,
-    /// A message was submitted to the Conductor: a turn starts (D53).
+    /// Claude took a message: a turn of the Conductor's (D53) or of an
+    /// interactive run's starts (D46).
     UserPromptSubmit,
     /// An API error ended the Conductor's turn, with no `Stop` (D53).
     StopFailure,
