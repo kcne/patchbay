@@ -166,9 +166,17 @@ fn listen(
                 Err(error) => error,
             };
             let broke = matches!(error, CallError::Broken(_));
-            let why = refusal(error);
-            let call = Box::new(command);
+            let mut why = refusal(error);
             let message = why.why.clone();
+            // The daemon may have read the start before the break: a second one
+            // could start the patch twice.
+            if broke && matches!(command, Method::PatchStart(_)) {
+                why.why = format!(
+                    "The connection broke, so the patch may have started. \
+                     Check the patch list before you start it again: {message}"
+                );
+            }
+            let call = Box::new(command);
             if tell.send(Heard::CommandRefused { call, why }).is_err() {
                 return false;
             }
