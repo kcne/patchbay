@@ -718,7 +718,7 @@ const VERSION_PATIENCE: Duration = Duration::from_secs(10);
 /// The version `program --version` tells (`2.1.296 (Claude Code)` →
 /// `2.1.296`), run once in the run's environment before its terminal starts.
 /// None when it doesn't start, fails, says no version or takes too long.
-fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
+pub(crate) fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
     let mut child = Command::new(program)
         .arg("--version")
         .env_clear()
@@ -772,7 +772,7 @@ pub(crate) fn transcript_path(home: &Path, cwd: &Path, session: &str) -> PathBuf
 /// Whether Claude Code kept a transcript of `session`, in any folder: it names
 /// one by the session's id. In `CLAUDE_CONFIG_DIR` where `environment` sets it.
 /// None if nobody can look.
-fn has_transcript(
+pub(crate) fn has_transcript(
     environment: &[(OsString, OsString)],
     home: Option<&Path>,
     session: &str,

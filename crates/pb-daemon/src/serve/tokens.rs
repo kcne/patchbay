@@ -19,25 +19,22 @@ pub(super) enum Caller {
     Run,
     /// The Conductor of this patch.
     Conductor(PatchId),
+    /// The main Conductor (D56).
+    MainConductor,
 }
 
 /// The carry thread of each token's terminal's run; none once the terminal ended.
 #[derive(Default)]
 pub(super) struct Tokens {
     issued: HashMap<RunToken, Option<Sender<HookCall>>>,
-    /// The patch of each Conductor's token.
-    conductors: HashMap<RunToken, PatchId>,
+    /// Who holds each token that isn't a run's.
+    conductors: HashMap<RunToken, Caller>,
 }
 
 impl Tokens {
-    pub(super) fn issue(
-        &mut self,
-        token: RunToken,
-        conductor: Option<PatchId>,
-        calls: Sender<HookCall>,
-    ) {
-        if let Some(patch) = conductor {
-            self.conductors.insert(token.clone(), patch);
+    pub(super) fn issue(&mut self, token: RunToken, caller: Caller, calls: Sender<HookCall>) {
+        if caller != Caller::Run {
+            self.conductors.insert(token.clone(), caller);
         }
         self.issued.insert(token, Some(calls));
     }
@@ -51,8 +48,8 @@ impl Tokens {
     /// Who holds `token`, a live terminal's or an ended one's; none if the
     /// daemon never issued it.
     pub(super) fn caller(&self, token: &RunToken) -> Option<Caller> {
-        if let Some(patch) = self.conductors.get(token) {
-            return Some(Caller::Conductor(*patch));
+        if let Some(caller) = self.conductors.get(token) {
+            return Some(*caller);
         }
         self.issued.contains_key(token).then_some(Caller::Run)
     }
@@ -96,22 +93,21 @@ pub(super) fn unknown_run() -> RpcError {
 pub(super) struct InboxTokens(pub(super) mpsc::UnboundedSender<Inbox>);
 
 impl InboxTokens {
-    fn send(&self, conductor: Option<PatchId>, calls: Sender<HookCall>) -> RunToken {
+    /// A new token for `caller`, whose hooks arrive on `calls`.
+    pub(super) fn send(&self, caller: Caller, calls: Sender<HookCall>) -> RunToken {
         let token = RunToken::random();
-        let _ = self
-            .0
-            .send(Inbox::IssueToken(token.clone(), conductor, calls));
+        let _ = self.0.send(Inbox::IssueToken(token.clone(), caller, calls));
         token
     }
 }
 
 impl RunTokens for InboxTokens {
     fn issue(&self, calls: Sender<HookCall>) -> RunToken {
-        self.send(None, calls)
+        self.send(Caller::Run, calls)
     }
 
     fn issue_conductor(&self, patch: PatchId, calls: Sender<HookCall>) -> RunToken {
-        self.send(Some(patch), calls)
+        self.send(Caller::Conductor(patch), calls)
     }
 
     fn retire(&self, token: &RunToken) {

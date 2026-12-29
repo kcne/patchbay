@@ -38,6 +38,7 @@ mod conductor;
 mod connection;
 mod detach;
 mod diff;
+mod main_conductor;
 mod opening;
 mod registry;
 mod rows;

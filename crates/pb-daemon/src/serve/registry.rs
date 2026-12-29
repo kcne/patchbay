@@ -29,6 +29,7 @@ use uuid::Uuid;
 use super::actor::{self, Actors, Command, Rename, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::conductor;
+use super::main_conductor::{self, MainCommand, MainConductorHandle};
 use super::rows::Shape;
 use super::shell_tabs::TabCommand;
 use super::terminals::RunOf;
@@ -123,7 +124,7 @@ pub(super) enum Inbox {
     /// A client names a patch.
     Rename(PatchRename, By, Reply),
     /// A headless run's terminal started: its hooks go to `1`.
-    IssueToken(RunToken, Option<PatchId>, std::sync::mpsc::Sender<HookCall>),
+    IssueToken(RunToken, Caller, std::sync::mpsc::Sender<HookCall>),
     /// A terminal ended: its token stays known, its hooks are allowed.
     RetireToken(RunToken),
     /// A connection says it is a worker with this token: whether it is one of ours.
@@ -149,6 +150,10 @@ pub(super) enum Inbox {
     TerminalClose(TerminalClose, oneshot::Sender<Result<Empty, RpcError>>),
     /// A shell tab's program ended.
     ShellExited(PatchId, TerminalId),
+    /// A client opens or closes the main Conductor.
+    MainConductor(MainCommand),
+    /// The main Conductor opened terminal `0`, or closed it.
+    MainTerminal(TerminalId, RunOf),
     /// The daemon stops: end every actor, wait for them, then answer.
     Shutdown(oneshot::Sender<()>),
 }
@@ -409,6 +414,10 @@ struct Registry {
     fetching: Option<Arc<AtomicBool>>,
     /// What the fetches found so far.
     fetches: Fetches,
+    /// The main Conductor's task, started when first asked for.
+    main_conductor: Option<MainConductorHandle>,
+    /// The terminals it has had, `Ended` once closed.
+    main_terminals: HashMap<TerminalId, RunOf>,
     actors: JoinSet<()>,
     /// Starts being checked off this task; a stop waits for them.
     checks: JoinSet<()>,
@@ -442,6 +451,8 @@ pub(super) async fn keep(
         landed: HashSet::new(),
         fetching: None,
         fetches: Fetches::default(),
+        main_conductor: None,
+        main_terminals: HashMap::new(),
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
@@ -531,8 +542,8 @@ pub(super) async fn keep(
             }
             Inbox::Answer(answer, reply) => registry.answer(answer, reply),
             Inbox::Answered(ask, recorded) => registry.answered(ask, recorded),
-            Inbox::IssueToken(token, conductor, calls) => {
-                registry.tokens.issue(token, conductor, calls);
+            Inbox::IssueToken(token, caller, calls) => {
+                registry.tokens.issue(token, caller, calls);
             }
             Inbox::RetireToken(token) => registry.tokens.retire(&token),
             Inbox::Caller(token, reply) => {
@@ -568,6 +579,10 @@ pub(super) async fn keep(
             }
             Inbox::Forget(patch, reply) => registry.forget(patch, reply),
             Inbox::Proceed(patch, proceeding, reply) => registry.proceed(patch, proceeding, reply),
+            Inbox::MainConductor(command) => registry.main_conductor(command),
+            Inbox::MainTerminal(terminal, run) => {
+                registry.main_terminals.insert(terminal, run);
+            }
             Inbox::Shutdown(done) => {
                 registry.stop().await;
                 refuse_unread(&mut inbox);
@@ -1069,6 +1084,16 @@ impl Registry {
         }
     }
 
+    /// Sends `command` to the main Conductor's task, started if it has none.
+    fn main_conductor(&mut self, command: MainCommand) {
+        if self.stopping {
+            return command.refuse(shutting_down());
+        }
+        self.main_conductor
+            .get_or_insert_with(|| main_conductor::start(&self.tools))
+            .send(command);
+    }
+
     /// Has `patch`'s actor open a shell tab; a client asks for no other kind.
     fn terminal_open(
         &mut self,
@@ -1107,6 +1132,10 @@ impl Registry {
                 .map(|tab| (*patch, tab.kind, tab.closed.is_some()))
         });
         let error = match found {
+            _ if self.main_terminals.contains_key(&terminal) => invalid(
+                "the main Conductor's terminal isn't closed by a client: use conductor.close"
+                    .to_string(),
+            ),
             Some((_, TerminalKind::Conductor, _)) => {
                 invalid("the Conductor's terminal isn't closed by a client".to_string())
             }
@@ -1166,6 +1195,9 @@ impl Registry {
 
     /// Which run has `terminal`: the host only knows live interactive ones.
     fn run_of(&self, terminal: TerminalId) -> RunOf {
+        if let Some(run) = self.main_terminals.get(&terminal) {
+            return *run;
+        }
         self.shapes
             .values()
             .map(|shape| shape.run_of(terminal))
@@ -1592,6 +1624,9 @@ impl Registry {
         }
         // `outlive` turns an actor's panic into its patch's stuck row.
         while self.actors.join_next().await.is_some() {}
+        if let Some(main_conductor) = self.main_conductor.take() {
+            main_conductor.stop().await;
+        }
         // Else the runtime drops a check's task, and its client's reply with it.
         self.checks_ending.end();
         while self.checks.join_next().await.is_some() {}
@@ -1608,6 +1643,7 @@ fn reap(tasks: &mut JoinSet<()>) {
 fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) {
     while let Ok(message) = inbox.try_recv() {
         match message {
+            Inbox::MainConductor(command) => command.refuse(shutting_down()),
             Inbox::CloseChecked(_, _, reply) => refuse(reply, shutting_down()),
             Inbox::Checked(_, reply) => drop(reply.send(Err(shutting_down()))),
             _ => {}
@@ -1802,6 +1838,8 @@ mod tests {
             landed: HashSet::new(),
             fetching: None,
             fetches: Fetches::default(),
+            main_conductor: None,
+            main_terminals: HashMap::new(),
             asks: HashMap::new(),
             shapes: HashMap::new(),
             workdirs: HashMap::new(),

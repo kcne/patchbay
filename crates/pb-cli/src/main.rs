@@ -243,7 +243,7 @@ fn main() -> ExitCode {
         }),
         Command::Attach { patch, run, .. } => talk("attach", |client| match patch {
             Some(patch) => attach::run(client, &patch, run.as_deref()),
-            None => todo!("#484: attach to the main Conductor"),
+            None => attach::main_conductor(client),
         }),
         Command::Tui => match pb_tui::run() {
             Ok(()) => ExitCode::SUCCESS,

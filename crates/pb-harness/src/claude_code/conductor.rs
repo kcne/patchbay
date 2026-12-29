@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use pb_core::{Autonomy, Effort, SessionId};
+use pb_core::{Autonomy, Effort, SessionId, StepMode};
 use serde_json::{Value, json};
 
 use super::{LaunchSpec, RunSettings, effort_name, permission_mode, strings};
@@ -73,17 +73,54 @@ pub struct MainConductorRun<'a> {
     pub socket: &'a Path,
 }
 
+/// What the main Conductor is told it is, on every launch.
+const ABOUT_MAIN: &str = "You are Patchbay's main Conductor: the one chat that belongs to \
+no patch, for work across every patch and repo. You start and watch patches; you don't edit \
+files, the work happens in patches. Act only when the person asks.";
+
 /// The launch spec of the main Conductor: interactive Claude Code with the
 /// person's own model and permission mode, and no first message, so it costs
 /// nothing until the person writes. The daemon adds its token.
-pub fn main_conductor(_run: &MainConductorRun<'_>) -> LaunchSpec {
-    todo!("#484")
+pub fn main_conductor(run: &MainConductorRun<'_>) -> LaunchSpec {
+    let flag = if run.resume {
+        "--resume"
+    } else {
+        "--session-id"
+    };
+    LaunchSpec {
+        program: run.claude.to_path_buf(),
+        args: strings(&[
+            flag,
+            run.session.as_str(),
+            "--settings",
+            &run.settings.to_string_lossy(),
+            "--append-system-prompt",
+            ABOUT_MAIN,
+        ]),
+        env: vec![(
+            "PATCHBAY_SOCKET".to_string(),
+            run.socket.to_string_lossy().into_owned(),
+        )],
+        cwd: run.cwd.to_path_buf(),
+    }
 }
 
 /// The hooks that tell the daemon which session the main Conductor is on. It
 /// answers none of its questions: the person is in its terminal.
-pub fn main_conductor_settings(_patchbay: Option<&Path>) -> Value {
-    todo!("#484")
+pub fn main_conductor_settings(patchbay: Option<&Path>) -> Value {
+    let mut file = super::settings(&RunSettings {
+        mode: StepMode::Interactive,
+        patchbay,
+        permissions: None,
+    });
+    if let Some(patchbay) = patchbay {
+        let pb = super::run_settings::shell_quoted(&patchbay.to_string_lossy());
+        file["hooks"]["UserPromptSubmit"] = json!([{"hooks": [{
+            "type": "command",
+            "command": format!("{pb} hook user-prompt-submit"),
+        }]}]);
+    }
+    file
 }
 
 /// The launch spec of the Conductor: interactive Claude Code in the patch's

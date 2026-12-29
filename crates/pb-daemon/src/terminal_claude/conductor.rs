@@ -62,11 +62,12 @@ const QUICK_END: Duration = Duration::from_secs(10);
 pub(super) const TAKEN_WITHIN: Duration = Duration::from_secs(30);
 
 /// What a run's environment says, which the Conductor's never does.
-const RUN_VARIABLES: [&str; 4] = [
+const RUN_VARIABLES: [&str; 5] = [
     "PATCHBAY_TOKEN",
     "PATCHBAY_RUN",
     "PATCHBAY_HANDOFF",
     "PATCHBAY_CONDUCTOR",
+    "PATCHBAY_MAIN_CONDUCTOR",
 ];
 
 /// What a patch's actor needs to keep its Conductor.
