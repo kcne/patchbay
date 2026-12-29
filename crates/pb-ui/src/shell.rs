@@ -862,10 +862,15 @@ impl Shell {
         self.sync_pane(cx);
     }
 
-    /// Every ask card that lists all patches goes to `patch`'s first ask.
-    fn turn_cards(&self, patch: PatchId, window: &Window, cx: &mut Context<'_, Self>) {
+    /// Every ask card that lists all patches goes to `patch`'s first ask. One
+    /// that has the keys and stays on another patch's ask loses them, so no
+    /// key answers an ask the person has just turned away from.
+    fn turn_cards(&self, patch: PatchId, window: &mut Window, cx: &mut Context<'_, Self>) {
         for rail in std::iter::once(&self.rail).chain(self.dock.rails.values()) {
             rail.update(cx, |rail, cx| rail.turn_to(patch, window, cx));
+            if rail.read(cx).keyed_elsewhere(patch, window) {
+                window.focus(&self.home_focus(cx), cx);
+            }
         }
     }
 

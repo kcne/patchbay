@@ -952,6 +952,13 @@ impl AskRail {
         }
     }
 
+    /// Whether the keys go to the card itself, not its draft box, while its ask
+    /// is another patch's than `patch`.
+    pub(crate) fn keyed_elsewhere(&self, patch: PatchId, window: &Window) -> bool {
+        let there = self.shown.as_ref().is_some_and(|ask| ask.patch == patch);
+        self.focus.is_focused(window) && !there
+    }
+
     /// Whether a bare key may act on the card. One without the focus takes no
     /// key while another patch than its ask's is picked: the person is looking
     /// at that patch. A notice only gets dismissed.
@@ -1005,15 +1012,21 @@ impl AskRail {
         cx.notify();
     }
 
-    /// The ask at `place` in the queue, or the last one: what comes up after
-    /// the ask that stood there.
-    fn take_place(&mut self, place: usize, cx: &mut Context<'_, Self>) {
+    /// What comes up after the ask that stood at `place` in the queue: the
+    /// next one of `patch`, if given and it asks, else the one at `place` now,
+    /// or the last one.
+    fn take_place(&mut self, place: usize, patch: Option<PatchId>, cx: &mut Context<'_, Self>) {
         let queue = self.queue(cx);
-        self.move_to(queue.get(place).or(queue.last()).map(|ask| ask.id), cx);
+        let after = queue.iter().skip(place).chain(&queue);
+        let next = patch
+            .and_then(|patch| after.into_iter().find(|ask| ask.patch == patch))
+            .or(queue.get(place))
+            .or(queue.last());
+        self.move_to(next.map(|ask| ask.id), cx);
         self.land(&queue);
     }
 
-    fn dismiss(&mut self, cx: &mut Context<'_, Self>) {
+    fn dismiss(&mut self, patch: Option<PatchId>, cx: &mut Context<'_, Self>) {
         let Some(gone) = self.gone.take() else { return };
         self.at = None;
         self.form = Form::Main;
@@ -1021,7 +1034,7 @@ impl AskRail {
         if self.raise_lost(cx) {
             return;
         }
-        self.take_place(gone.place, cx);
+        self.take_place(gone.place, patch, cx);
         self.returns.dismissed();
         self.sync(cx);
     }
@@ -1049,9 +1062,14 @@ impl AskRail {
 
     /// A key or click on a button: does what the card says it does.
     pub(crate) fn press(&mut self, press: Press, cx: &mut Context<'_, Self>) {
+        self.press_for(None, press, cx);
+    }
+
+    /// `press`, with the card going on to the next ask of `patch` if it has one.
+    fn press_for(&mut self, patch: Option<PatchId>, press: Press, cx: &mut Context<'_, Self>) {
         if self.gone.is_some() {
             if matches!(press, Press::Enter | Press::Escape) {
-                self.dismiss(cx);
+                self.dismiss(patch, cx);
             }
             return;
         }
@@ -1072,7 +1090,7 @@ impl AskRail {
                     cx.notify();
                 });
                 cx.emit(RailEvent::Answer(answer));
-                self.take_place(self.place, cx);
+                self.take_place(self.place, patch, cx);
                 if self.returns.leave() {
                     self.sync(cx);
                 }
@@ -1112,10 +1130,17 @@ impl AskRail {
             return;
         }
         // A key held down answers once, not the ask that comes up next too.
-        if let Some(press) = key_press(keystroke).filter(|_| !event.is_held)
-            && self.takes_keys(window, cx)
-        {
-            self.press(press, cx);
+        let Some(press) = key_press(keystroke).filter(|_| !event.is_held) else {
+            return;
+        };
+        // Without the focus the card serves the picked patch, not the queue.
+        let pick = self.store.read(cx).pick;
+        let patch = pick.filter(|_| !self.has_focus(window, cx));
+        if self.takes_keys(window, cx) {
+            self.press_for(patch, press, cx);
+        } else if let Some(patch) = patch {
+            // Shows that patch's ask, and leaves the answer to the next press.
+            self.turn_to(patch, window, cx);
         }
     }
 
