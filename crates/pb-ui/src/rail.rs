@@ -874,9 +874,14 @@ impl AskRail {
         }
     }
 
-    fn has_draft_box(&self) -> bool {
+    /// The ask on the card: the one its notice is about, if it has one.
+    fn on_card(&self) -> Option<&AskView> {
         let gone = self.gone.as_ref().map(|gone| &gone.ask);
         gone.or(self.shown.as_ref())
+    }
+
+    fn has_draft_box(&self) -> bool {
+        self.on_card()
             .is_some_and(|ask| takes_text(ask, &self.form))
     }
 
@@ -955,7 +960,7 @@ impl AskRail {
     /// Whether the keys go to the card itself, not its draft box, while its ask
     /// is another patch's than `patch`.
     pub(crate) fn keyed_elsewhere(&self, patch: PatchId, window: &Window) -> bool {
-        let there = self.shown.as_ref().is_some_and(|ask| ask.patch == patch);
+        let there = self.on_card().is_some_and(|ask| ask.patch == patch);
         self.focus.is_focused(window) && !there
     }
 

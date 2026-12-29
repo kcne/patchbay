@@ -803,6 +803,7 @@ impl Shell {
             store.move_pick(step);
             cx.notify();
         });
+        self.turning = self.store.read(cx).pick;
         self.pick_moved(cx);
     }
 
@@ -811,6 +812,7 @@ impl Shell {
             store.pick = Some(id);
             cx.notify();
         });
+        self.turning = Some(id);
         self.pick_moved(cx);
     }
 
@@ -854,7 +856,6 @@ impl Shell {
         self.forget_defaults();
         self.graph_fitted = true;
         self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
-        self.turning = self.store.read(cx).pick;
         cx.notify();
         if let (Some(watch), Some(pick)) = (&self.watch, self.store.read(cx).pick) {
             let _ = watch.send(pick);
