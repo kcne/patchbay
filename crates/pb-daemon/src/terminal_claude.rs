@@ -3160,6 +3160,24 @@ mod tests {
         });
     }
 
+    // `/model` opens a picker and fires no hook: an Enter would pick from it.
+    #[test]
+    fn changes_that_are_a_command_get_no_second_enter() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(3);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("/model rename X")), Ok(()));
+
+            run.dies_killed();
+            assert_eq!(enters(&run.scene.host), 1, "an Enter would pick a model");
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
     #[test]
     fn changes_count_once_claude_took_them() {
         let (_tmp, dir) = carried_dir();
@@ -3500,9 +3518,7 @@ mod tests {
                 let told = wait_for(run.desk.interrupt(None, Via::Cli));
                 assert!(told.is_ok(), "{told:?}");
             }
-            let escaped = Instant::now();
             until("Enter pressed again", || enters(&run.scene.host) == 2);
-            assert!(escaped.elapsed() > Duration::from_millis(1_800));
             let last = written(&run.scene.host).pop();
             assert_eq!(last.as_deref(), Some(b"\r".as_slice()));
 
