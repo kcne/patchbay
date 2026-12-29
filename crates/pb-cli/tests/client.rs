@@ -101,6 +101,7 @@ impl Fixture {
             .env("SHELL", "/bin/sh")
             .env_remove("PATCHBAY_SOCKET")
             .env_remove("PATCHBAY_CONDUCTOR")
+            .env_remove("PATCHBAY_MAIN_CONDUCTOR")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
             .env("PATCHBAY_KILL_AFTER_MS", "300")
             .env("PATCHBAY_CLAUDE", self.root.join("claude"));
@@ -1261,6 +1262,7 @@ fn the_hint_pastes_into_a_shell_when_the_reason_has_shell_characters() {
             )
             .env("PATH", path)
             .env_remove("PATCHBAY_CONDUCTOR")
+            .env_remove("PATCHBAY_MAIN_CONDUCTOR")
             .stdin(Stdio::null())
             .output(),
         "sh did not run",

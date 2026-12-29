@@ -115,7 +115,8 @@ impl Fixture {
             .env_remove("PATCHBAY_TOKEN")
             // These tests run inside Patchbay patches too.
             .env_remove("PATCHBAY_RUN")
-            .env_remove("PATCHBAY_CONDUCTOR");
+            .env_remove("PATCHBAY_CONDUCTOR")
+            .env_remove("PATCHBAY_MAIN_CONDUCTOR");
         command
     }
 

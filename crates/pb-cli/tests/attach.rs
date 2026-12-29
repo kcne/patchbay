@@ -324,6 +324,7 @@ impl Pty {
             script
                 .env("PATCHBAY_HOME", daemon.home.path())
                 .env_remove("PATCHBAY_CONDUCTOR")
+                .env_remove("PATCHBAY_MAIN_CONDUCTOR")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
