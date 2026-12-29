@@ -491,7 +491,8 @@ impl Composer {
     fn drivers(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
         let mark = |picked: bool, id: &str| {
             let selector = format!("composer-driver-picked-{id}");
-            picked.then(|| div().debug_selector(|| selector).size_0())
+            // Out of the flow, so picking widens no segment.
+            picked.then(|| div().debug_selector(|| selector).absolute().size_0())
         };
         let session = segment(
             "composer-driver-session",

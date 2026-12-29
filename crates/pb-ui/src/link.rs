@@ -888,6 +888,58 @@ mod tests {
     }
 
     #[test]
+    fn the_composers_calls_come_back_with_the_workflows_and_the_patch() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_by(stream, &seen_tx, |request| {
+                Some(match request["method"].as_str() {
+                    Some("workflow.list") => json!({"result": {"workflows": []}}),
+                    Some("patch.start") => {
+                        json!({"result": {"patch": "00000000-0000-0000-0000-000000000007"}})
+                    }
+                    _ => usual(request),
+                })
+            });
+        });
+        let (tell, heard) = mpsc::channel();
+        let (command, commands) = mpsc::channel();
+        let repo = "/work/patchbay".to_string();
+        let start = serde_json::from_value(json!({"repo": repo, "brief": "fix it"}))
+            .expect("patch.start params");
+        command
+            .send(Method::WorkflowList { repo: repo.clone() })
+            .expect("a command");
+        command.send(Method::PatchStart(start)).expect("a command");
+        let sent = Calls {
+            commands,
+            ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
+        };
+        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        let next = |wanted: fn(&Heard) -> bool| loop {
+            let item = heard.recv_timeout(LONG).expect("a reply");
+            if wanted(&item) {
+                return item;
+            }
+        };
+
+        let listed = next(|item| matches!(item, Heard::Workflows { .. }));
+        let started = next(|item| matches!(item, Heard::PatchStarted { .. }));
+
+        assert!(matches!(
+            listed,
+            Heard::Workflows { repo: of, result: Ok(workflows) } if of == repo && workflows.is_empty()
+        ));
+        assert!(matches!(
+            started,
+            Heard::PatchStarted { patch } if patch.to_string().ends_with("07")
+        ));
+    }
+
+    #[test]
     fn the_review_pages_reads_come_back_with_what_they_asked_for() {
         let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
         let socket = tmp.path().join("d.sock");

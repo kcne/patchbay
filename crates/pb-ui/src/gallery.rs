@@ -15,6 +15,7 @@ use gpui::prelude::FluentBuilder as _;
 
 use crate::card::Answering;
 use crate::components::{Key, Led, Tone};
+use crate::composer::Composer;
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::WorkflowGraph;
@@ -164,6 +165,13 @@ pub(crate) fn entries() -> Vec<Entry> {
             name: "Tab bar",
             states: &["runs", "ended", "preview", "overflow", "closed"],
             render: tab_bar_specimen,
+        },
+        Entry {
+            group: Group::PatchPage,
+            slug: "composer",
+            name: "New patch",
+            states: &["empty", "filled", "starting", "refused", "broken-workflow"],
+            render: composer_specimen,
         },
         Entry {
             group: Group::PatchPage,
@@ -809,6 +817,57 @@ fn layer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) ->
         .h(px(pb_theme::SIZE_GRAPH * 1.5))
         .bg(theme.bg_ground)
         .child(layer)
+        .into_any_element()
+}
+
+/// The new-patch composer: a draft in each of the states it can be seen in.
+fn composer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (theme, state) = (specimen.theme, specimen.state);
+    let key = format!("composer-{}-{state}", theme_name(specimen.appearance));
+    let composer = window.use_keyed_state(key, cx, |window, cx| {
+        let repo = "/work/patchbay";
+        let store = cx.new(|_| Store::default());
+        let mut patch = sample(1, "new-patch-composer", PatchStatus::Running);
+        patch.repo = repo.to_string();
+        store.update(cx, |store, _| store.hear(Heard::Patches(vec![patch])));
+        let mut composer = Composer::new(store, None, window, cx);
+        composer.theme = Some(theme.clone());
+        let entry = |id: &str| {
+            let source = pb_proto::WorkflowSource {
+                text: String::new(),
+                path: format!("{repo}/.patchbay/workflows/{id}.toml"),
+            };
+            pb_proto::WorkflowEntry::new(id, source)
+        };
+        let mut ship = entry("ship");
+        ship.warnings = vec!["step \"qa\" has no handoff".to_string()];
+        let mut full = entry("ship-full");
+        if state == "broken-workflow" {
+            full.error = Some("step \"qa\" names no harness".to_string());
+        }
+        composer.listed(repo, Ok(vec![entry("ship-light"), ship, full]), cx);
+        if state != "empty" {
+            composer.set_brief(
+                "Build the new-patch composer in the middle pane of the window.\n\
+                 Keep the draft when the daemon refuses the start.",
+                window,
+                cx,
+            );
+        }
+        match state {
+            "starting" => composer.start(cx),
+            "refused" => composer.refused(
+                "the branch pb/new-patch-composer already exists".to_string(),
+                cx,
+            ),
+            "broken-workflow" => composer.pick_driver(Some("ship".to_string()), cx),
+            _ => {}
+        }
+        composer
+    });
+    div()
+        .h(px(pb_theme::SIZE_GRAPH * 2.0))
+        .child(composer)
         .into_any_element()
 }
 
