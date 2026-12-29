@@ -83,6 +83,7 @@ fn open() -> PatchCommand {
         },
         branch: Branch::new("pb/limit-api"),
         autonomy: Autonomy::Manual,
+        by: pb_core::By::Person,
         now: at(0),
     }
 }

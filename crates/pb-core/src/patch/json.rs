@@ -201,6 +201,10 @@ enum StoredEvent {
         workdir: StoredWorkdir,
         branch: Branch,
         autonomy: Autonomy,
+        /// Missing in a log written before #485: a person, who alone started
+        /// patches then.
+        #[serde(default = "person")]
+        by: StoredBy,
         at: Timestamp,
     },
     PhaseStarted {
@@ -520,7 +524,12 @@ enum StoredWhy {
 enum StoredBy {
     Person {},
     Conductor {},
+    MainConductor {},
     Patchbay {},
+}
+
+fn person() -> StoredBy {
+    StoredBy::Person {}
 }
 
 impl From<By> for StoredBy {
@@ -528,7 +537,7 @@ impl From<By> for StoredBy {
         match by {
             By::Person => Self::Person {},
             By::Conductor => Self::Conductor {},
-            By::MainConductor => todo!("stored as main-conductor (#485)"),
+            By::MainConductor => Self::MainConductor {},
             By::Patchbay => Self::Patchbay {},
         }
     }
@@ -539,6 +548,7 @@ impl From<StoredBy> for By {
         match by {
             StoredBy::Person {} => Self::Person,
             StoredBy::Conductor {} => Self::Conductor,
+            StoredBy::MainConductor {} => Self::MainConductor,
             StoredBy::Patchbay {} => Self::Patchbay,
         }
     }
@@ -852,6 +862,7 @@ impl From<&PatchEvent> for StoredEvent {
                 workdir,
                 branch,
                 autonomy,
+                by,
                 at,
             } => Self::PatchOpened {
                 patch: *patch,
@@ -869,6 +880,7 @@ impl From<&PatchEvent> for StoredEvent {
                 },
                 branch: branch.clone(),
                 autonomy: *autonomy,
+                by: (*by).into(),
                 at: *at,
             },
             PatchEvent::PhaseStarted {
@@ -1152,6 +1164,7 @@ impl StoredEvent {
                 workdir,
                 branch,
                 autonomy,
+                by,
                 at,
             } => PatchEvent::PatchOpened {
                 name: match name {
@@ -1168,6 +1181,7 @@ impl StoredEvent {
                 },
                 branch,
                 autonomy,
+                by: by.into(),
                 at,
             },
             Self::PhaseStarted {
@@ -1684,6 +1698,7 @@ mod tests {
             },
             branch: Branch::new("pb/x"),
             autonomy: Autonomy::Manual,
+            by: crate::By::Person,
             at: Timestamp::from_second(1_800_000_000).unwrap(),
         };
 
@@ -1707,6 +1722,7 @@ mod tests {
             },
             branch: Branch::new(branch),
             autonomy: Autonomy::Manual,
+            by: crate::By::Person,
             at: Timestamp::from_second(1_800_000_000).unwrap(),
         }
     }
@@ -1769,6 +1785,7 @@ mod tests {
             },
             branch: Branch::new("pb/rate-limit"),
             autonomy: Autonomy::Manual,
+            by: crate::By::Person,
             at,
         };
         let ready = PatchEvent::WorkdirReady {

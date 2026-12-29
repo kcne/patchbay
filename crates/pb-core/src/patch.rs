@@ -340,6 +340,7 @@ pub enum PatchCommand {
         workdir: WorkdirSpec,
         branch: Branch,
         autonomy: Autonomy,
+        by: By,
         now: Timestamp,
     },
     /// `by` gives the open patch its title (D53): one line of 1 to 80
@@ -536,7 +537,7 @@ pub enum PatchCommand {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchEvent {
-    /// The patch exists.
+    /// `by` opened the patch.
     PatchOpened {
         patch: PatchId,
         name: PatchName,
@@ -544,6 +545,7 @@ pub enum PatchEvent {
         workdir: WorkdirSpec,
         branch: Branch,
         autonomy: Autonomy,
+        by: By,
         at: Timestamp,
     },
     /// A phase started, its driver pinned in full: a workflow's whole graph
@@ -1253,6 +1255,7 @@ impl Decider for Patch {
                 workdir,
                 branch,
                 autonomy,
+                by,
                 now,
             } => {
                 let opened = PatchEvent::PatchOpened {
@@ -1262,6 +1265,7 @@ impl Decider for Patch {
                     workdir: workdir.clone(),
                     branch: branch.clone(),
                     autonomy: *autonomy,
+                    by: *by,
                     at: *now,
                 };
                 open(driver, opened, *now)
