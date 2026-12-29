@@ -314,7 +314,7 @@ fn restart_counts_only_open_patches() {
         fs::write(broken.join("log.jsonl"), "not json\n"),
         "garbage log",
     );
-    let done = fixture.start("done", "true");
+    fixture.start("done", "true");
     // The queue, which `answer` reads: a patch's row can count the ask first.
     eventually("its ask is open", || {
         fixture.ok(&["asks"]).contains("· done ·").then_some(())
