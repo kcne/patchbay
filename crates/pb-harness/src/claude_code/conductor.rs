@@ -79,8 +79,8 @@ pub struct MainConductorRun<'a> {
 
 /// What the main Conductor is told it is, on every launch.
 const ABOUT_MAIN: &str = "You are Patchbay's main Conductor: the one chat that belongs to \
-no patch, for work across every patch and repo. You start and watch patches; you don't edit \
-files, the work happens in patches. Act only when the person asks.";
+no patch, for work across every patch and repo. You start, watch and act on patches with \
+Patchbay's tools; you don't edit files, the work happens in patches. Act only when the person asks.";
 
 /// The launch spec of the main Conductor: interactive Claude Code with the
 /// person's own model and permission mode, and no first message, so it costs
@@ -91,25 +91,35 @@ pub fn main_conductor(run: &MainConductorRun<'_>) -> LaunchSpec {
     } else {
         "--session-id"
     };
-    if run.patchbay.is_some() {
-        todo!("serve `patchbay mcp` (#485)");
+    let mut args = strings(&[
+        flag,
+        run.session.as_str(),
+        "--settings",
+        &run.settings.to_string_lossy(),
+        "--append-system-prompt",
+        ABOUT_MAIN,
+    ]);
+    if let Some(patchbay) = run.patchbay {
+        args.extend(mcp_config(patchbay));
     }
     LaunchSpec {
         program: run.claude.to_path_buf(),
-        args: strings(&[
-            flag,
-            run.session.as_str(),
-            "--settings",
-            &run.settings.to_string_lossy(),
-            "--append-system-prompt",
-            ABOUT_MAIN,
-        ]),
+        args,
         env: vec![(
             "PATCHBAY_SOCKET".to_string(),
             run.socket.to_string_lossy().into_owned(),
         )],
         cwd: run.cwd.to_path_buf(),
     }
+}
+
+/// Serves Patchbay's tools to a Conductor, as `patchbay mcp`.
+fn mcp_config(patchbay: &Path) -> [String; 2] {
+    let servers = json!({"mcpServers": {"patchbay": {
+        "command": patchbay.to_string_lossy(),
+        "args": ["mcp"],
+    }}});
+    ["--mcp-config".to_string(), servers.to_string()]
 }
 
 /// The hooks that tell the daemon which session the main Conductor is on. It
@@ -154,11 +164,7 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
         &run.settings.to_string_lossy(),
     ]));
     if let Some(patchbay) = run.patchbay {
-        let servers = json!({"mcpServers": {"patchbay": {
-            "command": patchbay.to_string_lossy(),
-            "args": ["mcp"],
-        }}});
-        args.extend(strings(&["--mcp-config", &servers.to_string()]));
+        args.extend(mcp_config(patchbay));
     }
     args.extend(strings(&["--append-system-prompt", ABOUT]));
     if !run.message.trim().is_empty() {
