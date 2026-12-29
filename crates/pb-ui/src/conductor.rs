@@ -266,6 +266,7 @@ mod tests {
     use pb_proto::{Frame, Method, TerminalId};
     use serde_json::json;
 
+    use crate::session::TerminalCall;
     use crate::shell::{Shell, bind_keys};
     use crate::store::tests::patch;
     use crate::store::{Heard, Refusal};
@@ -274,6 +275,7 @@ mod tests {
         shell: Entity<Shell>,
         tell: Sender<Heard>,
         calls: Receiver<Method>,
+        terminals: Receiver<TerminalCall>,
     }
 
     fn term(n: u8) -> TerminalId {
@@ -282,26 +284,46 @@ mod tests {
     }
 
     fn open(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::skin::set(cx, pb_theme::Appearance::Dark);
-            bind_keys(cx);
-        });
+        set_up(cx);
         let (tell, heard) = mpsc::channel();
-        let (call, calls) = mpsc::channel();
         let _ = tell.send(Heard::Back);
         let _ = tell.send(Heard::Patches(vec![
             patch(1, "running"),
             patch(2, "needs-you"),
         ]));
+        rig(cx, tell, heard)
+    }
+
+    /// The window over a link that has told it only what is in `heard`.
+    fn rig(
+        cx: &mut TestAppContext,
+        tell: Sender<Heard>,
+        heard: Receiver<Heard>,
+    ) -> (Rig, &mut VisualTestContext) {
+        let (call, calls) = mpsc::channel();
+        let (terminal, terminals) = mpsc::channel();
         let (shell, cx) = cx.add_window_view(|window, cx| {
             let mut shell = Shell::open_in(window, cx, heard, None);
             shell.commands = Some(call);
+            shell.terminals = Some(terminal);
             shell
         });
-        let rig = Rig { shell, tell, calls };
+        let rig = Rig {
+            shell,
+            tell,
+            calls,
+            terminals,
+        };
         settle(cx);
         (rig, cx)
+    }
+
+    fn set_up(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+            bind_keys(cx);
+        });
     }
 
     /// The shell polls its channel every 50 ms.
@@ -337,6 +359,46 @@ mod tests {
 
     fn opened(rig: &Rig, n: u8, cx: &mut VisualTestContext) {
         hear(rig, Heard::ConductorOpened { terminal: term(n) }, cx);
+    }
+
+    fn refuse(rig: &Rig, call: Method, why: &str, cx: &mut VisualTestContext) {
+        let why = Refusal {
+            why: why.to_string(),
+            unfinished: false,
+        };
+        let call = Box::new(call);
+        hear(rig, Heard::CommandRefused { call, why }, cx);
+    }
+
+    fn exit(rig: &Rig, terminal: TerminalId, cx: &mut VisualTestContext) {
+        let frame: Frame = serde_json::from_value(json!({
+            "seq": 1, "t": 1, "bytes_b64": "", "kind": {"exit": {"code": 0}},
+        }))
+        .expect("a frame");
+        hear(rig, Heard::Terminal { terminal, frame }, cx);
+    }
+
+    /// The Conductor, open on terminal 1.
+    fn open_on_1(cx: &mut TestAppContext) -> (Rig, &mut VisualTestContext) {
+        let (rig, cx) = open(cx);
+        click("conductor-row", cx);
+        opened(&rig, 1, cx);
+        let _ = sent(&rig);
+        (rig, cx)
+    }
+
+    /// What typing `keys` now sends, and to which terminal.
+    fn typing(rig: &Rig, keys: &str, cx: &mut VisualTestContext) -> Vec<(TerminalId, Vec<u8>)> {
+        rig.terminals.try_iter().for_each(drop);
+        cx.simulate_input(keys);
+        settle(cx);
+        rig.terminals
+            .try_iter()
+            .filter_map(|call| match call {
+                TerminalCall::Input { terminal, bytes } => Some((terminal, bytes)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn shown(rig: &Rig, cx: &mut VisualTestContext) -> Option<TerminalId> {
@@ -413,12 +475,7 @@ mod tests {
         click("conductor-row", cx);
         let _ = sent(&rig);
 
-        let why = Refusal {
-            why: "no claude".to_string(),
-            unfinished: false,
-        };
-        let call = Box::new(Method::ConductorOpen);
-        hear(&rig, Heard::CommandRefused { call, why }, cx);
+        refuse(&rig, Method::ConductorOpen, "no claude", cx);
 
         assert!(cx.debug_bounds("conductor-note-no claude").is_some());
         assert!(cx.debug_bounds("sheet").is_none());
@@ -449,12 +506,7 @@ mod tests {
         click("conductor-row", cx);
         opened(&rig, 1, cx);
 
-        let frame: Frame = serde_json::from_value(json!({
-            "seq": 1, "t": 1, "bytes_b64": "", "kind": {"exit": {"code": 0}},
-        }))
-        .expect("a frame");
-        let terminal = term(1);
-        hear(&rig, Heard::Terminal { terminal, frame }, cx);
+        exit(&rig, term(1), cx);
 
         let note = cx.read_entity(&rig.shell, |shell, cx| {
             shell.session_pane().and_then(|pane| pane.read(cx).note())
@@ -476,5 +528,127 @@ mod tests {
         settle(cx);
         assert_ne!(shown(&rig, cx), Some(term(1)));
         assert!(cx.debug_bounds("tab-bar").is_some());
+    }
+
+    #[gpui::test]
+    fn a_dropped_link_keeps_the_terminal_and_its_keys(cx: &mut TestAppContext) {
+        let (rig, cx) = open_on_1(cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(typing(&rig, "a", cx), [(term(1), b"a".to_vec())]);
+
+        hear(&rig, Heard::Lost("hung up".to_string()), cx);
+
+        assert!(cx.debug_bounds("session-pane").is_some());
+        assert!(
+            cx.debug_bounds("conductor-note-The daemon is away: hung up")
+                .is_some()
+        );
+        hear(&rig, Heard::Back, cx);
+        assert_eq!(typing(&rig, "b", cx), [(term(1), b"b".to_vec())]);
+    }
+
+    #[gpui::test]
+    fn picking_it_again_keeps_the_open_terminal_drawn(cx: &mut TestAppContext) {
+        let (rig, cx) = open_on_1(cx);
+
+        click("conductor-row", cx);
+
+        assert_eq!(sent(&rig), ["conductor.open"]);
+        assert!(cx.debug_bounds("session-pane").is_some());
+        refuse(&rig, Method::ConductorOpen, "no claude", cx);
+        assert!(cx.debug_bounds("session-pane").is_some());
+        assert!(cx.debug_bounds("conductor-note-no claude").is_some());
+        assert!(cx.debug_bounds("conductor-retry").is_some());
+        cx.simulate_keystrokes("enter");
+        assert_eq!(typing(&rig, "a", cx), [(term(1), b"a".to_vec())]);
+    }
+
+    #[gpui::test]
+    fn before_the_first_connection_it_says_it_is_connecting(cx: &mut TestAppContext) {
+        set_up(cx);
+        let (tell, heard) = mpsc::channel();
+        let (rig, cx) = rig(cx, tell, heard);
+
+        click("conductor-row", cx);
+
+        assert!(sent(&rig).is_empty());
+        assert!(
+            cx.debug_bounds("conductor-note-Connecting to the daemon…")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn a_refused_close_keeps_the_terminal_and_says_why(cx: &mut TestAppContext) {
+        let (rig, cx) = open_on_1(cx);
+
+        click("conductor-new-session", cx);
+        assert_eq!(shown(&rig, cx), Some(term(1)), "it is not closed yet");
+        refuse(&rig, Method::ConductorClose, "disk full", cx);
+
+        assert_eq!(shown(&rig, cx), Some(term(1)));
+        assert!(cx.debug_bounds("session-pane").is_some());
+        assert!(cx.debug_bounds("conductor-note-disk full").is_some());
+        assert!(
+            cx.debug_bounds("conductor-retry").is_none(),
+            "picking it again would not retry the close"
+        );
+    }
+
+    #[gpui::test]
+    fn a_closed_session_leaves_the_pane_before_the_next_opens(cx: &mut TestAppContext) {
+        let (rig, cx) = open_on_1(cx);
+        click("conductor-new-session", cx);
+
+        hear(&rig, Heard::ConductorClosed, cx);
+
+        assert_eq!(shown(&rig, cx), None);
+        assert!(
+            cx.debug_bounds("conductor-note-Opening the Conductor…")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn after_a_daemon_restart_the_conductor_resumes_with_the_keys(cx: &mut TestAppContext) {
+        let (rig, cx) = open_on_1(cx);
+        cx.simulate_keystrokes("enter");
+        hear(&rig, Heard::Lost("restart".to_string()), cx);
+
+        hear(&rig, Heard::Back, cx);
+
+        assert_eq!(sent(&rig), ["conductor.open"]);
+        opened(&rig, 2, cx);
+        assert_eq!(shown(&rig, cx), Some(term(2)));
+        assert_eq!(typing(&rig, "a", cx), [(term(2), b"a".to_vec())]);
+    }
+
+    #[gpui::test]
+    fn a_resumed_conductor_takes_no_keys_it_did_not_have(cx: &mut TestAppContext) {
+        let (rig, cx) = open_on_1(cx);
+        hear(&rig, Heard::Lost("restart".to_string()), cx);
+        hear(&rig, Heard::Back, cx);
+
+        opened(&rig, 2, cx);
+
+        assert!(typing(&rig, "a", cx).is_empty());
+    }
+
+    #[gpui::test]
+    fn an_exited_or_hidden_conductor_is_not_reopened_by_a_reconnect(cx: &mut TestAppContext) {
+        let (rig, cx) = open_on_1(cx);
+        exit(&rig, term(1), cx);
+        hear(&rig, Heard::Lost("restart".to_string()), cx);
+        hear(&rig, Heard::Back, cx);
+        assert!(sent(&rig).is_empty(), "exited");
+
+        click("conductor-row", cx);
+        opened(&rig, 2, cx);
+        click("patch-row-patch-1", cx);
+        let _ = sent(&rig);
+        hear(&rig, Heard::Lost("restart".to_string()), cx);
+        hear(&rig, Heard::Back, cx);
+
+        assert!(sent(&rig).is_empty(), "hidden");
     }
 }
