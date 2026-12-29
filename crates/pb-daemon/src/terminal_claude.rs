@@ -60,7 +60,8 @@ pub(crate) struct TerminalClaude<'a> {
     hooks: Hooks,
     /// The home folder Claude Code keeps its transcripts under.
     home: Option<PathBuf>,
-    /// How long a resumed session gets to take a turn.
+    /// How long a resumed session gets to take a turn, and typed comments to
+    /// be taken.
     taken_within: Duration,
     /// Where clients' typing is noted.
     typed: Typed,
@@ -98,7 +99,8 @@ impl<'a> TerminalClaude<'a> {
         self
     }
 
-    /// How long a resumed session gets to take a turn.
+    /// How long a resumed session gets to take a turn, and typed comments to
+    /// be taken.
     #[cfg(test)]
     fn with_taken_within(mut self, within: Duration) -> Self {
         self.taken_within = within;
@@ -567,7 +569,7 @@ impl TerminalClaude<'_> {
                 let sent = self.host.write(&terminal, &[ESC]);
                 on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
                 if let Some(comments) = &mut sent_comments {
-                    comments.leave();
+                    comments.interrupted(Instant::now());
                 }
             }
             if let Some(message) = typing.take() {

@@ -14,7 +14,7 @@ pub(super) enum Due {
     Nothing,
     /// Another Enter.
     Enter,
-    /// Claude Code never took them.
+    /// Claude Code didn't take them, or waits on a dialog in front of them.
     GiveUp,
 }
 
@@ -23,10 +23,11 @@ pub(super) enum Due {
 pub(super) struct SentComments {
     at: Instant,
     entered: Instant,
-    /// Claude waits on a permission or a question: an Enter would answer it.
-    asking: bool,
-    /// A person typed or interrupted since: what is in the input box is theirs
-    /// to send.
+    /// Claude Code asked a permission or a question: an Enter would answer it,
+    /// and no ask in the queue tells of it, since the run isn't live.
+    asked: bool,
+    /// A person typed since: they see the terminal, and what is in the input
+    /// box is theirs to send.
     left: bool,
 }
 
@@ -35,7 +36,7 @@ impl SentComments {
         Self {
             at: now,
             entered: now,
-            asking: false,
+            asked: false,
             left: false,
         }
     }
@@ -47,16 +48,17 @@ impl SentComments {
             "user-prompt-submit" => {
                 return !hook.payload["prompt"].as_str().is_some_and(is_notification);
             }
-            "permission-request" | "question" => self.asking = true,
-            "post-tool-use" | "post-tool-use-failure" | "stop" => self.asking = false,
+            "permission-request" | "question" => self.asked = true,
             _ => {}
         }
         false
     }
 
-    /// An Esc was typed into the terminal at `now`.
-    #[cfg(test)]
-    pub(super) fn interrupted(&mut self, _now: Instant) {}
+    /// A client's interrupt was sent as Esc at `now`. The next Enter keeps its
+    /// distance: right behind an Esc it reads as Alt+Enter, a new line.
+    pub(super) fn interrupted(&mut self, now: Instant) {
+        self.entered = now;
+    }
 
     /// Leaves them to the person in the terminal.
     pub(super) fn leave(&mut self) {
@@ -68,11 +70,7 @@ impl SentComments {
         if self.left {
             return Due::Nothing;
         }
-        if self.asking {
-            self.at = now;
-            return Due::Nothing;
-        }
-        if now.duration_since(self.at) >= within {
+        if self.asked || now.duration_since(self.at) >= within {
             return Due::GiveUp;
         }
         if now.duration_since(self.entered) >= ENTER_AGAIN {
