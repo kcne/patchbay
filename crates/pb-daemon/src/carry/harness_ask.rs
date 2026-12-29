@@ -206,9 +206,9 @@ impl CarriedPatch {
         self.close_held(log, hook_world, held, ("allow", By::Person, Via::Terminal))
     }
 
-    /// The person answered the held permission request somewhere its hook
-    /// doesn't hear of: the ask closes with `choice`, by the person, and the
-    /// hook, if still there, prints nothing. True if there was one.
+    /// The held permission request was answered somewhere its hook doesn't
+    /// hear of: the ask closes with `choice`, by `by`, and the hook, if still
+    /// there, prints nothing. True if there was one.
     pub(super) fn close_held(
         &mut self,
         log: &mut PatchLog,
@@ -224,20 +224,29 @@ impl CarriedPatch {
         else {
             return Ok(false);
         };
-        let cmd = PatchCommand::Answer {
-            ask: *ask,
+        let (ask, next, now) = (*ask, hook_world.ids.ask(), hook_world.clock.now());
+        let answer = |by| PatchCommand::Answer {
+            ask,
             choice: Some(choice.to_string()),
             text: None,
             action: None,
             review: None,
-            next: hook_world.ids.ask(),
+            next,
             by,
             via,
-            now: hook_world.clock.now(),
+            now,
         };
+        let mut cmd = answer(by);
+        let mut decided = self.decide(&cmd);
+        // A Conductor may interrupt its own session's run but never answers
+        // its asks (D53). The turn is over all the same, so Patchbay closes it.
+        if matches!(decided, Err(PatchError::OwnRunsAsk(_))) {
+            cmd = answer(By::Patchbay);
+            decided = self.decide(&cmd);
+        }
         // The core may have closed the ask already, at the run's end: then
         // there is nothing to record, but the hook still goes.
-        let decided = match self.decide(&cmd) {
+        let decided = match decided {
             Ok(decided) => decided,
             Err(PatchError::AskNotOpen(_)) => Vec::new(),
             Err(error) => {
