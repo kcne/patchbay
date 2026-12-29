@@ -11567,7 +11567,7 @@ fn qa_a_reported_conductor_that_takes_a_message_isnt_stuck_during_its_turn() {
 /// Conductor that reopened, the second launch of the fixture's.
 fn reopened_on_a_screen(fixture: &Fixture) -> (Daemon, Client, String) {
     let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("2000"))];
-    let daemon = fixture.serve_with(&taken);
+    let daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = finished_session(fixture, &mut client);
     drop((client, daemon));
@@ -11791,7 +11791,7 @@ fn qa_a_session_run_cut_off_by_a_restart_goes_on_once_the_screen_is_answered() {
     ));
     fixture.fake("true");
     let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("2000"))];
-    let daemon = fixture.serve_with(&taken);
+    let daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = or_panic(client.start(fixture.start_session("work")), "patch.start");
     eventually("the turn is live", || {
@@ -11857,8 +11857,8 @@ fn qa_a_message_that_waits_on_a_reported_conductor_survives_a_pause() {
          submits docs; stops two\nexec cat > /dev/null",
     );
     fixture.fake("true");
-    let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("5000"))];
-    let daemon = fixture.serve_with(&taken);
+    let taken = [("PATCHBAY_TAKEN_WITHIN_MS", Path::new("10000"))];
+    let daemon = fixture.serve();
     let mut client = fixture.connect();
     let patch = finished_session(&fixture, &mut client);
     drop((client, daemon));
@@ -11866,7 +11866,7 @@ fn qa_a_message_that_waits_on_a_reported_conductor_survives_a_pause() {
     let mut client = fixture.connect();
     fixture.conductor_argv(2);
     // Sent halfway: typed before the limit, so its own time is up after it.
-    thread::sleep(Duration::from_millis(2500));
+    thread::sleep(Duration::from_secs(5));
     or_panic(client.continue_with(&patch, "docs"), "patch.continue");
     unreached(&mut client, &patch);
     assert!(fixture.ask_kinds(&patch).is_empty());
