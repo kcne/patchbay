@@ -8,7 +8,7 @@ use gpui::{
     Styled, Window, div,
 };
 use pb_proto::{
-    Method, PatchId, PatchStatus, TerminalClose, TerminalId, TerminalKind, TerminalOpen,
+    Method, PatchId, PatchStatus, RunKey, TerminalClose, TerminalId, TerminalKind, TerminalOpen,
 };
 use pb_theme::Theme;
 
@@ -51,7 +51,7 @@ impl Shell {
         let shells = tabs
             .iter()
             .filter(|tab| tab.kind == TabKind::Shell)
-            .map(|tab| tab.terminal);
+            .filter_map(|tab| tab.terminal);
         for at in shells.chain(terminal) {
             // A shell the view doesn't know yet was only just opened.
             let opened = (selected == Some(Selected::Shell(at))).then_some(Picked {
@@ -78,6 +78,31 @@ impl Shell {
             }
         }
         terminal
+    }
+
+    /// Gives the window's page a tab for `run`'s handoff, and picks it.
+    pub(crate) fn open_handoff_tab(&mut self, patch: PatchId, run: RunKey) {
+        let page = self.tabs.entry((None, patch)).or_default();
+        page.handoff = Some(run);
+        page.by_hand = true;
+        page.selected = Some(Selected::Handoff);
+    }
+
+    pub(crate) fn close_handoff_tab(&mut self, patch: PatchId) {
+        if let Some(page) = self.tabs.get_mut(&(None, patch)) {
+            page.handoff = None;
+            if page.selected == Some(Selected::Handoff) {
+                page.by_hand = false;
+                page.selected = None;
+            }
+        }
+    }
+
+    /// The window's page is on `patch`'s handoff tab.
+    pub(crate) fn handoff_tab_selected(&self, patch: PatchId) -> bool {
+        self.tabs
+            .get(&(None, patch))
+            .is_some_and(|page| page.selected == Some(Selected::Handoff))
     }
 
     /// Leaving a patch forgets what its page showed without being asked.
@@ -155,9 +180,12 @@ impl Shell {
 
     /// A page showing `key` is where the person can see it.
     pub(super) fn page_seen(&self, key: &PageKey, cx: &App) -> bool {
-        self.pages_in_front(cx)
-            .iter()
-            .any(|id| self.page_key(id) == *key)
+        // The composer covers the window's own page.
+        !(self.composing && key.is_none())
+            && self
+                .pages_in_front(cx)
+                .iter()
+                .any(|id| self.page_key(id) == *key)
     }
 
     /// Shows the tab at `at`. Keys that were in a terminal go on into the new one.
@@ -169,7 +197,7 @@ impl Shell {
         self.tabs.entry((key.clone(), patch)).or_default().pick(tab);
         self.shell_refused = None;
         if typing {
-            self.focus_next = Some((key, tab.terminal));
+            self.focus_next = tab.terminal.map(|terminal| (key, terminal));
         }
         self.sync_pane(cx);
     }
@@ -212,8 +240,11 @@ impl Shell {
         };
         match tab.kind {
             TabKind::Shell if self.connected(cx) => {
-                self.command(Method::TerminalClose(TerminalClose::new(tab.terminal)));
+                if let Some(terminal) = tab.terminal {
+                    self.command(Method::TerminalClose(TerminalClose::new(terminal)));
+                }
             }
+            TabKind::Handoff => {}
             TabKind::Preview if tabs.len() > 1 => {}
             _ => return,
         }
@@ -222,11 +253,18 @@ impl Shell {
         if tab.kind == TabKind::Preview {
             page.preview = None;
         }
+        let handoff = tab.kind == TabKind::Handoff;
+        if handoff {
+            page.handoff = None;
+        }
         if selected == Some(at) {
             match neighbour {
                 Some(neighbour) => page.pick(neighbour),
                 None => page.selected = None,
             }
+        }
+        if handoff {
+            self.handoff = None;
         }
         self.sync_pane(cx);
     }
@@ -315,6 +353,7 @@ impl Shell {
         };
         cx.defer_in(window, move |shell, window, cx| {
             if shell.is_covered()
+                || (shell.composing && key.is_none())
                 || shell.review_in_front(cx)
                 || shell.tab_terminal(&key, cx) != Some(terminal)
             {
@@ -355,7 +394,7 @@ impl Shell {
 
     /// Ghostty needs only the patch's workdir, so no page has to be in front.
     pub(super) fn ghostty_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.is_covered() && !self.review_in_front(cx) {
+        if !self.is_covered() && !self.composing && !self.review_in_front(cx) {
             let key = self.keyed_page(window, cx);
             self.open_in_ghostty(&key, cx);
         }

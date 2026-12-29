@@ -72,6 +72,7 @@ impl Fixture {
             .env("SHELL", "/bin/sh")
             .env_remove("PATCHBAY_SOCKET")
             .env_remove("PATCHBAY_CONDUCTOR")
+            .env_remove("PATCHBAY_MAIN_CONDUCTOR")
             .env("PATCHBAY_TERM_AFTER_MS", "300")
             .env("PATCHBAY_KILL_AFTER_MS", "300")
             .env("PATCHBAY_CLAUDE", &self.claude)
@@ -313,9 +314,10 @@ fn restart_counts_only_open_patches() {
         fs::write(broken.join("log.jsonl"), "not json\n"),
         "garbage log",
     );
-    let done = fixture.start("done", "true");
+    fixture.start("done", "true");
+    // The queue, which `answer` reads: a patch's row can count the ask first.
     eventually("its ask is open", || {
-        (fixture.listed(&done)["open_asks"] == 1).then_some(())
+        fixture.ok(&["asks"]).contains("· done ·").then_some(())
     });
     fixture.ok(&["answer", "done", "close", "done", "keep", "--", "x"]);
     let patch = fixture.start("open", "sleep 60");
@@ -328,6 +330,30 @@ fn restart_counts_only_open_patches() {
     assert!(output.status.success(), "{}", stderr(&output));
     let warning = stderr(&output);
     assert!(warning.contains("1 open patch carries on"), "{warning:?}");
+}
+
+#[test]
+fn restart_leaves_out_a_patch_stuck_on_its_conductor() {
+    let fixture = Fixture::new();
+    // The stand-in runs no hook, as `claude` on its login screen. The daemon
+    // `patchbay start` spawns is the one that takes the short limit.
+    let patch = fixture.start_with("screen", "sleep 60", &[("PATCHBAY_TAKEN_WITHIN_MS", "300")]);
+    let error = eventually("the patch is stuck", || {
+        fixture.listed(&patch)["stuck"]["error"]
+            .as_str()
+            .map(str::to_string)
+    });
+    assert!(error.contains("hasn't reached its session"), "{error}");
+    // It carries on all the same: its step is live.
+    eventually("the run is live", || {
+        (fixture.listed(&patch)["run_state"] == "live").then_some(())
+    });
+
+    let output = fixture.run(&["daemon", "restart"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let warning = stderr(&output);
+    assert!(!warning.contains("open patch"), "{warning:?}");
 }
 
 #[test]
@@ -470,6 +496,7 @@ fn restart_succeeds_when_another_client_starts_the_daemon_first() {
                         .env("HOME", root.join("login"))
                         .env_remove("PATCHBAY_SOCKET")
                         .env_remove("PATCHBAY_CONDUCTOR")
+                        .env_remove("PATCHBAY_MAIN_CONDUCTOR")
                         .stdin(Stdio::null())
                         .output();
                 }

@@ -8,7 +8,8 @@ use std::time::Duration;
 use pb_client::{CallError, Client, ConnectError};
 use pb_proto::{
     AskAnswer, DiffView, Empty, ErrorData, Event, EventBody, Handoff, Method, PatchDiff, PatchId,
-    PatchList, TerminalId, TerminalInput, TerminalOpenedResult, TerminalResize, Topic, code,
+    PatchList, PatchStarted, TerminalId, TerminalInput, TerminalOpenedResult, TerminalResize,
+    Topic, WorkflowList, code,
 };
 
 use crate::review::ReviewCall;
@@ -28,7 +29,8 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// and resizing; frames come back as `Heard::Terminal`. `reviews` carries the
 /// review page's reads; they come back as `Heard::Diff` and `Heard::Handoff`.
 /// `commands` carries the Patch menu's and the tab bar's calls; a refusal comes
-/// back, and so does the shell tab `terminal.open` opened.
+/// back, and so do the shell tab `terminal.open` opened, the workflows `workflow.list`
+/// read and the patch `patch.start` made.
 pub struct Calls {
     pub watch: Receiver<PatchId>,
     pub answers: Receiver<AskAnswer>,
@@ -154,8 +156,8 @@ fn listen(
             let result = client.call::<serde_json::Value>(command.clone());
             let error = match result {
                 Ok(result) => {
-                    if let Some(opened) = shell_opened(&command, result)
-                        && tell.send(opened).is_err()
+                    if let Some(heard) = answered(&command, result)
+                        && tell.send(heard).is_err()
                     {
                         return false;
                     }
@@ -164,9 +166,17 @@ fn listen(
                 Err(error) => error,
             };
             let broke = matches!(error, CallError::Broken(_));
-            let why = refusal(error);
-            let call = Box::new(command);
+            let mut why = refusal(error);
             let message = why.why.clone();
+            // The daemon may have read the start before the break: a second one
+            // could start the patch twice.
+            if broke && matches!(command, Method::PatchStart(_)) {
+                why.why = format!(
+                    "The connection broke, so the patch may have started. \
+                     Check the patch list before you start it again: {message}"
+                );
+            }
+            let call = Box::new(command);
             if tell.send(Heard::CommandRefused { call, why }).is_err() {
                 return false;
             }
@@ -263,15 +273,38 @@ fn listen(
 }
 
 /// What to tell the app about a call that worked.
-fn shell_opened(command: &Method, result: serde_json::Value) -> Option<Heard> {
-    let Method::TerminalOpen(call) = command else {
-        return None;
-    };
-    let opened: TerminalOpenedResult = serde_json::from_value(result).ok()?;
-    Some(Heard::ShellOpened {
-        patch: call.patch,
-        terminal: opened.terminal,
-    })
+fn answered(command: &Method, result: serde_json::Value) -> Option<Heard> {
+    match command {
+        Method::TerminalOpen(call) => {
+            let opened: TerminalOpenedResult = serde_json::from_value(result).ok()?;
+            Some(Heard::ShellOpened {
+                patch: call.patch,
+                terminal: opened.terminal,
+            })
+        }
+        Method::WorkflowList { repo } => Some(Heard::Workflows {
+            repo: repo.clone(),
+            result: serde_json::from_value::<WorkflowList>(result)
+                .map(|list| list.workflows)
+                .map_err(|error| error.to_string()),
+        }),
+        // The composer waits for one answer or the other.
+        Method::PatchStart(_) => Some(match serde_json::from_value::<PatchStarted>(result) {
+            Ok(started) => Heard::PatchStarted {
+                patch: started.patch,
+            },
+            Err(error) => Heard::CommandRefused {
+                call: Box::new(command.clone()),
+                why: Refusal {
+                    why: format!(
+                        "The daemon's reply can't be read, so the patch may have started: {error}"
+                    ),
+                    unfinished: false,
+                },
+            },
+        }),
+        _ => None,
+    }
 }
 
 /// Tells the pane why the daemon refused its call; a broken connection comes back
@@ -869,6 +902,112 @@ mod tests {
         };
 
         assert_eq!(opened, (patch, terminal()));
+    }
+
+    #[test]
+    fn the_composers_calls_come_back_with_the_workflows_and_the_patch() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_by(stream, &seen_tx, |request| {
+                Some(match request["method"].as_str() {
+                    Some("workflow.list") => json!({"result": {"workflows": []}}),
+                    Some("patch.start") => {
+                        json!({"result": {"patch": "00000000-0000-0000-0000-000000000007"}})
+                    }
+                    _ => usual(request),
+                })
+            });
+        });
+        let (tell, heard) = mpsc::channel();
+        let (command, commands) = mpsc::channel();
+        let repo = "/work/patchbay".to_string();
+        let start = serde_json::from_value(json!({"repo": repo, "brief": "fix it"}))
+            .expect("patch.start params");
+        command
+            .send(Method::WorkflowList { repo: repo.clone() })
+            .expect("a command");
+        command.send(Method::PatchStart(start)).expect("a command");
+        let sent = Calls {
+            commands,
+            ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
+        };
+        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        let next = |wanted: fn(&Heard) -> bool| loop {
+            let item = heard.recv_timeout(LONG).expect("a reply");
+            if wanted(&item) {
+                return item;
+            }
+        };
+
+        let listed = next(|item| matches!(item, Heard::Workflows { .. }));
+        let started = next(|item| matches!(item, Heard::PatchStarted { .. }));
+
+        assert!(matches!(
+            listed,
+            Heard::Workflows { repo: of, result: Ok(workflows) } if of == repo && workflows.is_empty()
+        ));
+        assert!(matches!(
+            started,
+            Heard::PatchStarted { patch } if patch.to_string().ends_with("07")
+        ));
+    }
+
+    #[test]
+    fn a_start_whose_reply_cannot_be_read_comes_back_refused() {
+        let start = serde_json::from_value(json!({"repo": "/work/patchbay", "brief": "fix it"}))
+            .expect("patch.start params");
+        let command = Method::PatchStart(start);
+
+        let heard = answered(&command, json!({"patch": 7}));
+
+        let Some(Heard::CommandRefused { call, why }) = heard else {
+            panic!("the composer waits for a reply");
+        };
+        assert_eq!(*call, command);
+        assert!(why.why.contains("can't be read"), "{}", why.why);
+        assert!(!why.unfinished);
+    }
+
+    #[test]
+    fn a_start_cut_by_a_break_says_the_patch_may_have_started() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_by(stream, &seen_tx, |request| {
+                (request["method"] != "patch.start").then(|| usual(request))
+            });
+        });
+        let (tell, heard) = mpsc::channel();
+        let (command, commands) = mpsc::channel();
+        let start = serde_json::from_value(json!({"repo": "/work/patchbay", "brief": "fix it"}))
+            .expect("patch.start params");
+        let start = Method::PatchStart(start);
+        command.send(start.clone()).expect("a command");
+        let sent = Calls {
+            commands,
+            ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
+        };
+        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+
+        let (call, why) = loop {
+            if let Heard::CommandRefused { call, why } = heard.recv_timeout(LONG).expect("a reply")
+            {
+                break (call, why);
+            }
+        };
+
+        assert_eq!(*call, start);
+        assert!(why.why.contains("may have started"), "{}", why.why);
+        assert!(why.why.contains("patch list"), "{}", why.why);
+        let next = heard.recv_timeout(LONG).expect("the break");
+        assert!(matches!(next, Heard::Lost(why) if !why.contains("may have started")));
     }
 
     #[test]

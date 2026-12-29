@@ -60,6 +60,15 @@ pub enum Heard {
     },
     Lost(String),
     Back,
+    /// The daemon's reply to the composer's `workflow.list`.
+    Workflows {
+        repo: String,
+        result: Result<Vec<pb_proto::WorkflowEntry>, String>,
+    },
+    /// The daemon made the patch a `patch.start` asked for.
+    PatchStarted {
+        patch: PatchId,
+    },
     /// The daemon refused a Patch menu call.
     CommandRefused {
         call: Box<pb_proto::Method>,
@@ -144,9 +153,16 @@ impl Store {
             | Heard::Refused { .. }
             | Heard::Diff { .. }
             | Heard::Handoff { .. }
-            | Heard::CommandRefused { .. } => {}
+            | Heard::CommandRefused { .. }
+            | Heard::Workflows { .. }
+            | Heard::PatchStarted { .. } => {}
             Heard::Back => self.link = Link::Connected,
         }
+    }
+
+    /// The known patches' repos, the newest patch's first.
+    pub(crate) fn repos(&self) -> Vec<String> {
+        self.tree.repos_newest_first(&self.patches)
     }
 
     /// The open asks, oldest first: all of them for `None` (Home), one patch's otherwise.
@@ -217,7 +233,9 @@ impl Store {
         let listed = self.patches.iter().find(|patch| patch.id == pick);
         let closed = listed.is_some_and(|patch| patch.status == PatchStatus::Closed);
         let place = before.iter().position(|id| *id == pick);
-        if now.contains(&pick) || (closed && place.is_none()) {
+        // One not listed yet was only just started.
+        let unheard = listed.is_none() && place.is_none();
+        if now.contains(&pick) || unheard || (closed && place.is_none()) {
             return;
         }
         let place = place.unwrap_or(0);
@@ -353,6 +371,16 @@ pub(crate) mod tests {
 
         let ids: Vec<_> = store.patches.iter().map(|p| p.name.as_str()).collect();
         assert_eq!(ids, ["patch-2", "patch-3"]);
+    }
+
+    #[test]
+    fn a_snapshot_keeps_a_patchs_remote() {
+        let mut remote = patch(1, "running");
+        remote.remote_url = Some("git@github.com:me/app.git".to_string());
+
+        let store = stored(vec![remote.clone()]);
+
+        assert_eq!(store.patches, [remote]);
     }
 
     #[test]

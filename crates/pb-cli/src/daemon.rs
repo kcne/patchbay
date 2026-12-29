@@ -85,7 +85,9 @@ fn open_patches(socket: &Path) -> Option<usize> {
     Some(
         list.patches
             .iter()
-            // A stuck patch has no actor: nothing of it carries on.
+            // A stuck patch has no actor, so nothing of it carries on. One stuck
+            // on its Conductor does carry on, and is left out all the same: the
+            // list doesn't tell the two apart.
             .filter(|patch| patch.status != PatchStatus::Closed && patch.stuck.is_none())
             .count(),
     )

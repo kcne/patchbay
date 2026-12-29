@@ -38,8 +38,10 @@ mod conductor;
 mod connection;
 mod detach;
 mod diff;
+mod main_conductor;
 mod opening;
 mod registry;
+mod remote;
 mod rows;
 mod shell_tabs;
 mod terminals;
@@ -133,9 +135,15 @@ async fn daemon(
     let listener = bind(&socket)?;
     let (inbox, inbox_rx) = mpsc::unbounded_channel();
 
-    let found = {
+    let (found, main_terminals) = {
         let data = data.clone();
-        tokio::task::spawn_blocking(move || registry::scan(&data)).await?
+        tokio::task::spawn_blocking(move || {
+            (
+                registry::scan(&data),
+                main_conductor::ended_terminals(&data),
+            )
+        })
+        .await?
     };
     let recordings = Recordings::new(&data);
     let tools = Actors {
@@ -147,9 +155,10 @@ async fn daemon(
         handle: tokio::runtime::Handle::current(),
         terminals: Arc::new(PtyHost::new(HostSettings::default())),
         escapes: crate::terminal_claude::Escapes::default(),
+        typed: crate::terminal_claude::Typed::default(),
         notify: crate::notify::from_environment(),
     };
-    let registry = tokio::spawn(registry::keep(found, inbox_rx, tools));
+    let registry = tokio::spawn(registry::keep(found, main_terminals, inbox_rx, tools));
     // Each answer being made holds a `busy`, so the daemon can wait for them to be sent.
     let (busy, mut idle) = mpsc::channel::<()>(1);
     let accepting = tokio::spawn(accept(
@@ -227,6 +236,9 @@ fn bind(socket: &Path) -> anyhow::Result<UnixListener> {
     })
 }
 
+/// How long a lock whose daemon is dead may stay taken.
+const LOCK_OUTLIVES: Duration = Duration::from_secs(5);
+
 /// The one-daemon lock: an exclusive lock on `patchbayd.lock`, holding the
 /// daemon's pid for the message of the daemon that finds it taken.
 struct DaemonLock {
@@ -242,17 +254,25 @@ impl DaemonLock {
             .truncate(false)
             .open(path)
             .with_context(|| format!("couldn't open {}", path.display()))?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => {
-                bail!(
-                    "patchbayd is already running (pid {}); lock {}",
-                    holder(path),
-                    path.display()
-                );
-            }
-            Err(TryLockError::Error(error)) => {
-                return Err(error).with_context(|| format!("couldn't lock {}", path.display()));
+        let deadline = Instant::now() + LOCK_OUTLIVES;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(TryLockError::WouldBlock) => {
+                    let pid = holder(path);
+                    // A child that a killed daemon was just forking has its
+                    // lock until it runs its program.
+                    if !alive(&pid) && Instant::now() < deadline {
+                        continue;
+                    }
+                    bail!(
+                        "patchbayd is already running (pid {pid}); lock {}",
+                        path.display()
+                    );
+                }
+                Err(TryLockError::Error(error)) => {
+                    return Err(error).with_context(|| format!("couldn't lock {}", path.display()));
+                }
             }
         }
         file.set_len(0)?;
@@ -308,5 +328,27 @@ mod tests {
 
         winner.join().expect("joined");
         assert_eq!(named, std::process::id().to_string());
+    }
+
+    #[test]
+    fn a_lock_that_outlives_its_killed_daemon_for_a_moment_is_taken() {
+        let home = tempfile::tempdir().expect("a temp dir");
+        let path = home.path().join("patchbayd.lock");
+        let mut ended = std::process::Command::new("true").spawn().expect("true");
+        let dead = ended.id();
+        ended.wait().expect("waited");
+        fs::write(&path, dead.to_string()).expect("the killed daemon's pid");
+        // As a child it forked just before it was killed does.
+        let kept = File::open(&path).expect("the lock file");
+        kept.lock().expect("locked");
+        let child = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            drop(kept);
+        });
+
+        let taken = DaemonLock::take(&path);
+
+        child.join().expect("joined");
+        assert!(taken.is_ok(), "{:?}", taken.err());
     }
 }

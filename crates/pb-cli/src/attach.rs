@@ -6,7 +6,10 @@ use std::thread;
 use std::time::Duration;
 
 use pb_client::{CallError, Client};
-use pb_proto::{ErrorData, Method, PatchList, PatchView, RunView, TerminalId, TerminalInput};
+use pb_proto::{
+    ErrorData, Method, PatchList, PatchView, RunView, TerminalId, TerminalInput,
+    TerminalOpenedResult,
+};
 use pb_tui::{Left, Until};
 
 use crate::{Failure, naming};
@@ -33,6 +36,19 @@ pub(crate) fn run(client: &mut Client, patch: &str, word: Option<&str>) -> Resul
     match left {
         Left::Ended(how) => eprintln!("patchbay attach: run {key} ended: {how}"),
         _ => eprintln!("patchbay attach: detached; run {key} goes on"),
+    }
+    Ok(())
+}
+
+/// Opens the main Conductor and attaches to it (D56).
+pub(crate) fn main_conductor(client: &mut Client) -> Result<(), Failure> {
+    let opened: TerminalOpenedResult = client.call(Method::ConductorOpen)?;
+    // Its terminal outlives any run: only its program's end closes it.
+    let left = pb_tui::attach(opened.terminal, Until::Exit)
+        .map_err(|error| Failure::Daemon(format!("the main Conductor: {error}")))?;
+    match left {
+        Left::Ended(how) => eprintln!("patchbay attach: the main Conductor ended: {how}"),
+        _ => eprintln!("patchbay attach: detached; the main Conductor goes on"),
     }
     Ok(())
 }

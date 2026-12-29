@@ -34,9 +34,14 @@ pub fn link(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to).or_else(|_| fs::copy(from, to).map(drop))
 }
 
-/// The one launcher, kept under `target/` so a later run finds it scanned.
+/// The one launcher, kept under `target/` so a later run finds it scanned: in
+/// Cargo's folder for integration tests, or beside a unit test's program.
 fn launcher() -> io::Result<PathBuf> {
-    let launcher = Path::new(env!("CARGO_TARGET_TMPDIR")).join("test-launcher-v1");
+    let name = "test-launcher-v1";
+    let launcher = match option_env!("CARGO_TARGET_TMPDIR") {
+        Some(folder) => Path::new(folder).join(name),
+        None => std::env::current_exe()?.with_file_name(name),
+    };
     if launcher.exists() {
         return Ok(launcher);
     }

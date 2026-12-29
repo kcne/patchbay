@@ -132,19 +132,12 @@ impl PatchLog {
     /// Appends events, each as one line, and flushes them to disk. A torn last
     /// line goes first, so a new line never joins it.
     pub(crate) fn append(&mut self, events: &[PatchEvent]) -> Result<(), LogError> {
-        let io = |source| io_error(&self.path, source);
-        self.drop_torn_line().map_err(io)?;
         let mut lines = String::new();
         for event in events {
             lines.push_str(&event.to_json().to_string());
             lines.push('\n');
         }
-        let mut file = OpenOptions::new()
-            .append(true)
-            .open(&self.path)
-            .map_err(io)?;
-        file.write_all(lines.as_bytes()).map_err(io)?;
-        file.sync_data().map_err(io)
+        append_lines(&self.path, &lines).map_err(|source| io_error(&self.path, source))
     }
 
     /// Every event; a torn last line is dropped, any other bad line is an error naming it.
@@ -162,19 +155,45 @@ impl PatchLog {
             })
             .collect()
     }
+}
 
-    /// Cuts the file back to its last newline: what a crash mid-write left
-    /// after it never happened (D11).
-    fn drop_torn_line(&self) -> io::Result<()> {
-        let bytes = fs::read(&self.path)?;
-        let whole = whole_lines(&bytes);
-        if whole == bytes.len() {
-            return Ok(());
+/// Appends whole lines to the log at `path`, which is made when missing, and
+/// flushes them to disk. A torn last line goes first, so a new line never joins
+/// it.
+pub(crate) fn append_lines(path: &Path, lines: &str) -> io::Result<()> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .append(true)
+        .create(true)
+        .open(path)?;
+    drop_torn_line(path)?;
+    file.write_all(lines.as_bytes())?;
+    file.sync_data()
+}
+
+/// The whole lines of the log at `path`; none if there is no log.
+pub(crate) fn read_lines(path: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(path) {
+        Ok(mut bytes) => {
+            bytes.truncate(whole_lines(&bytes));
+            Ok(bytes)
         }
-        let file = OpenOptions::new().write(true).open(&self.path)?;
-        file.set_len(whole as u64)?;
-        file.sync_data()
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error),
     }
+}
+
+/// Cuts the file back to its last newline: what a crash mid-write left after it
+/// never happened (D11).
+fn drop_torn_line(path: &Path) -> io::Result<()> {
+    let bytes = fs::read(path)?;
+    let whole = whole_lines(&bytes);
+    if whole == bytes.len() {
+        return Ok(());
+    }
+    let file = OpenOptions::new().write(true).open(path)?;
+    file.set_len(whole as u64)?;
+    file.sync_data()
 }
 
 /// How many bytes the whole lines take, up to and with the last newline. A

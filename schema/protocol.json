@@ -547,6 +547,32 @@
           ]
         },
         {
+          "description": "Opens the main Conductor (D56), or returns the open one: the one\nharness session of the daemon's that belongs to no patch. Result:\n`TerminalOpenedResult`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "conductor.open"
+            }
+          },
+          "required": [
+            "method"
+          ]
+        },
+        {
+          "description": "Ends the main Conductor's session; the next open starts a fresh one.\nClosing a closed one changes nothing. Result: `Empty`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "conductor.close"
+            }
+          },
+          "required": [
+            "method"
+          ]
+        },
+        {
           "description": "A harness's hook payload, forwarded as read; a worker method (D47).\nResult: `RunHookResult`.",
           "type": "object",
           "properties": {
@@ -712,6 +738,10 @@
               "type": "null"
             }
           ]
+        },
+        "base": {
+          "description": "The patch's final diff: everything it changes against the commit its\nbranch was at when the patch opened, uncommitted and untracked files\nincluded. On a branch taken over with `reuse_branch`, the commits\nalready there are left out. Not with `run`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1365,12 +1395,12 @@
           "$ref": "#/$defs/PatchStatus"
         },
         "status_since": {
-          "description": "When the patch's status last changed (RFC 3339). The Unix epoch\nwhen `stuck` is set: the daemon can't read the patch, so the time is\nunknown and a client should not show an age.",
+          "description": "When the patch's status last changed (RFC 3339). The Unix epoch\nwhen the daemon can't read the patch: the time is unknown and a client\nshould not show an age.",
           "type": "string",
           "format": "date-time"
         },
         "stuck": {
-          "description": "Set while the daemon can't carry the patch on.",
+          "description": "Set while the daemon can't carry the patch on, or while its Conductor\nhasn't reached its session.",
           "anyOf": [
             {
               "$ref": "#/$defs/Stuck"
@@ -1378,6 +1408,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "remote_url": {
+          "description": "The URL of the repo's `origin` remote, without any credentials in it.",
+          "type": [
+            "string",
+            "null"
           ]
         }
       },
@@ -1454,7 +1491,7 @@
       ]
     },
     "Stuck": {
-      "description": "Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.",
+      "description": "Why a patch can't go on by itself: its carry loop ended, and it stays listed\nuntil `patch.resume` retries it, or its Conductor hasn't reached its session,\nwhich clears once it does.",
       "type": "object",
       "properties": {
         "error": {

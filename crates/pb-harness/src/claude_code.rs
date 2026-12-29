@@ -14,15 +14,19 @@ use std::path::{Path, PathBuf};
 use pb_core::{AgentStep, Autonomy, Effort, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use serde_json::Value;
 
-pub use conductor::{ConductorRun, conductor, conductor_settings};
+pub use conductor::{
+    ConductorRun, MainConductorRun, conductor, conductor_settings, main_conductor,
+    main_conductor_settings,
+};
 pub use question::{
     Question, QuestionInput, QuestionOption, ToolRanInput, question_input, question_reply,
     question_text,
 };
 pub use transcript::{
     QueueStep, Queued, TranscriptInterrupt, TranscriptUsage, TurnLine, TurnStep, is_loop_tick,
-    is_notification, is_sent_by_no_person, transcript_interrupts, transcript_refusal,
-    transcript_scheduled, transcript_turns, transcript_usage,
+    is_notification, is_sent_by_no_person, is_slash_command, transcript_began_turn,
+    transcript_interrupts, transcript_refusal, transcript_scheduled, transcript_turns,
+    transcript_usage,
 };
 
 pub use run_settings::{
@@ -126,14 +130,13 @@ pub fn interactive(run: &HeadlessRun<'_>) -> LaunchSpec {
     launch(run, args)
 }
 
-/// An interactive run's Continue: `--resume`, no `-p`. A message is the
-/// positional prompt; an empty one carries on, the session just reopens.
+/// An interactive run's Continue: `--resume`, no `-p`, the message as the
+/// positional prompt. An empty one sends [`CARRY_ON`]: a session resumed with
+/// no prompt waits at it, and the run would be live with nothing working.
 pub fn continue_interactive(run: &HeadlessRun<'_>, resume: Resume<'_>) -> LaunchSpec {
     let mut args = resume_args(run, resume);
     args.extend(shared_flags(run));
-    if !run.message.trim().is_empty() {
-        args.extend(message_args(run.message));
-    }
+    args.extend(message_args(or_carry_on(run.message)));
     launch(run, args)
 }
 
@@ -151,27 +154,30 @@ pub enum Resume<'a> {
     },
 }
 
-/// The message a continued run is sent when the person types none:
-/// `claude -p --resume` without a prompt exits at once.
+/// The message a continued run is sent when the person types none: without a
+/// prompt `claude -p --resume` exits at once, and a terminal's sits idle.
 pub const CARRY_ON: &str = "Carry on where you left off.";
 
 /// Continues a session from the run's own workdir, with the run's flags and
 /// env, so the run stays under its step's autonomy and rules and can still hand
 /// off and report. An empty message sends [`CARRY_ON`].
 pub fn continue_session(run: &HeadlessRun<'_>, resume: Resume<'_>) -> LaunchSpec {
-    let message = if run.message.trim().is_empty() {
-        CARRY_ON
-    } else {
-        run.message
-    };
     let run = &HeadlessRun {
-        message,
+        message: or_carry_on(run.message),
         ..run.clone()
     };
     let mut args = vec!["-p".to_string()];
     args.extend(resume_args(run, resume));
     args.extend(run_flags(run));
     launch(run, args)
+}
+
+fn or_carry_on(message: &str) -> &str {
+    if message.trim().is_empty() {
+        CARRY_ON
+    } else {
+        message
+    }
 }
 
 /// `--resume` of a continued run, forking when the session is a done run's.

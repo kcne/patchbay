@@ -51,6 +51,24 @@ pub(super) fn permit(method: &Method, own: PatchId, woken: bool) -> Result<(), R
     }
 }
 
+/// Whether the main Conductor's connection may ask `method`: the reads, and its
+/// hooks. Acting on patches comes with its own tools.
+pub(super) fn permit_main(method: &Method) -> Result<(), RpcError> {
+    match method {
+        Method::Initialize(_)
+        | Method::PatchList
+        | Method::PatchGet { .. }
+        | Method::PatchHandoff { .. }
+        | Method::PatchDiff(_)
+        | Method::WorkflowList { .. }
+        | Method::AskList
+        | Method::Subscribe(_)
+        | Method::Unsubscribe(_)
+        | Method::RunHook(_) => Ok(()),
+        _ => Err(refused("the main Conductor can't do that yet".to_string())),
+    }
+}
+
 /// Refuses a patch other than the Conductor's own.
 pub(super) fn on_own(patch: PatchId, own: PatchId) -> Result<(), RpcError> {
     if patch == own {
@@ -61,4 +79,27 @@ pub(super) fn on_own(patch: PatchId, own: PatchId) -> Result<(), RpcError> {
         message: format!("patch {patch} isn't this Conductor's own: it acts on {own} only"),
         data: Some(ErrorData::OtherPatch { patch }),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use pb_core::PatchId;
+    use pb_proto::Method;
+    use uuid::Uuid;
+
+    use super::permit_main;
+
+    #[test]
+    fn the_main_conductor_reads_and_acts_on_nothing_yet() {
+        let patch = PatchId::from_uuid(Uuid::nil());
+
+        assert!(permit_main(&Method::PatchList).is_ok());
+        for action in [
+            Method::PatchPause { patch },
+            Method::PatchForget { patch },
+            Method::ConductorClose,
+        ] {
+            assert!(permit_main(&action).is_err(), "{action:?}");
+        }
+    }
 }

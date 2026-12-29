@@ -166,7 +166,7 @@ Code: `TerminalKind::Conductor`, `by = "conductor"` (`By::Conductor`), `[conduct
 
 **Main Conductor**
 The one harness session per daemon that belongs to no patch (D56): the chat for starting patches, seeing open asks and acting on any patch, only when the person asks. It edits nothing; the work happens in patches, each with its own Conductor. "Conductor" alone means a patch's.
-Code: `by = "main-conductor"` (`By::MainConductor`), `conductor.open`, `conductor.close`. _Avoid:_ global conductor, root conductor, dispatcher, orchestrator (that one answers on its own).
+Code: `by = "main-conductor"` (`By::MainConductor`), `conductor.open`, `conductor.close`, `ConductorClosed`, its events in `daemon.jsonl`. _Avoid:_ global conductor, root conductor, dispatcher, orchestrator (that one answers on its own).
 
 **Milestone note**
 A short line the daemon tells the Conductor when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. A hook of the Conductor's `claude` waits for them and wakes it: nothing is typed, and those that came together arrive together. A workflow's `[conductor]` table picks which it gets. After one wakes it, or after it is reopened on its session, the Conductor can't act on the patch until the person types, unless the patch's first workflow gave it a prompt or skill.
@@ -181,7 +181,7 @@ Where a patch stands, as its badge in the Patches view shows, computed from its 
 Code: `PatchStatus`. _Avoid:_ work state, state, track status; `done` and `failed` for an open patch.
 
 **Stuck**
-A patch whose carry loop ended with an error (a failed cleanup, a rejected command); it stays listed with the error instead of vanishing, and `patch.resume` retries it. Shown next to the status, not a status of its own.
+A patch whose carry loop ended with an error (a failed cleanup, a rejected command); it stays listed with the error instead of vanishing, and `patch.resume` retries it. Also a patch whose Conductor hasn't reached its session in time, as on a login or trust screen: the patch carries on and the Conductor stays open for the person to answer, which clears it. Shown next to the status, not a status of its own.
 Code: `Stuck`, `PatchSummary::stuck`. _Avoid:_ crashed, broken, failed (a run fails).
 
 **`needs-you`**
@@ -235,6 +235,10 @@ Code: `terminal.open {patch, kind: shell}`, `terminal.close`, `TerminalKind::She
 **Preview tab**
 The one tab, in italics at the end of the patch page's tab bar, that shows a run that is over, opened from the graph or the Runs list. The next one opened replaces it; its × or ⌘W closes it, unless it is the only tab. A live run has a run tab instead, which takes the preview's place if the run goes live again.
 Code: `TabKind::Preview`. _Avoid:_ temporary tab, peek, ended tab.
+
+**Handoff tab**
+A tab of the window's own patch page that shows one handoff as markdown, when the Handoffs widget is set to open them in a tab. It has no terminal. One handoff is open at a time: the next one opened takes its place, and the tab's × or ⌘W closes it.
+Code: `TabKind::Handoff`. _Avoid:_ report tab, document tab.
 
 **Session**
 A harness's own conversation, which Continue resumes; a fork only for fan-out. As a driver, a phase that is one conversation and no graph. Bound to a run with its harness, version and directory.
@@ -303,7 +307,7 @@ Every open ask from every patch, in one list: the ⌘K layer over every view, an
 Code: `ask.list`. _Avoid:_ attention queue, inbox.
 
 **Home**
-The app's view of the ask queue: the pinned row at the top of the patch list (with the open-ask count), or ⌘←. With no patch picked, the right rail's ask card steps through every patch's asks, oldest first; a picked patch shows only its own.
+The app's view of the ask queue: the pinned row at the top of the patch list (with the open-ask count), or ⌘←. It picks no patch. The Asks widget lists every patch's asks, oldest first, unless its scope says otherwise.
 Code: `GoHome`, `Store::queue(None)`. _Avoid:_ inbox, all patches, dashboard.
 
 **Notification**
@@ -341,15 +345,19 @@ Code: `permissions = { allow = [...], ask = [...], deny = [...] }`, `Permissions
 ## App window
 
 **Toolbar**
-The strip across the top of the window, in the row of the traffic lights: the open patch's repo, title and branch, and Asks while no Asks widget is on screen (D55).
+The strip across the top of the window, in the row of the traffic lights: New patch, the open patch's repo, title and branch, and Asks while no Asks widget is on screen (D55).
 Code: `Toolbar`. _Avoid:_ title bar, header, status bar.
+
+**Composer**
+Where the person writes a new patch: repo, brief, driver and autonomy, with Start. It takes the patch page's place, and keeps its draft until the patch starts or the app quits.
+Code: `Composer`. _Avoid:_ new-patch dialog, wizard, form.
 
 **Dock**
 The app window under its toolbar: the widgets, resized and dragged beside, under and into each other, saved as `layout.json` (D55).
 Code: `Docked`, `DockArea`. _Avoid:_ workspace, pane grid.
 
 **Widget**
-One panel of the dock: Patches, the patch page or the rail. The layout holds instances of them, so a kind can show twice with its own scope and settings.
+One panel of the dock: Patches, the patch page, Asks or Handoffs. The layout holds instances of them, so a kind can show twice with its own scope and settings.
 Code: `Widget`, `Kind`. _Avoid:_ plugin, view, tool window.
 
 **Widget scope**
@@ -392,7 +400,7 @@ A git worktree: the `worktree` workdir provider, and each lane's workdir in a re
 Code: `Git` (the port that creates them), `GitCli`, `FakeGit`. _Avoid:_ worktree for any workdir.
 
 **Base**
-The commit a worktree's branch started from: the repo's HEAD when the worktree was created.
+The commit a worktree's branch was at when the worktree was created: the repo's HEAD for a new branch, the branch's own tip for one taken over (`reuse_branch`).
 Code: `Worktree::base`, a `CommitSha`. _Avoid:_ parent, origin.
 
 **Branch**
@@ -452,6 +460,10 @@ The macOS app, the daemon (one per user per machine; it owns every patch and ter
 **Host**
 A machine running `patchbayd`: the Mac itself, or a cloud or office machine reached remotely (D48). Its patches, workdirs and terminals live on it; clients are windows onto it, and the app can show several hosts at once.
 Code: `patchbay proxy`. _Avoid:_ server, remote, box, node, machine (for a host).
+
+**Final diff**
+Everything a patch changes against its base, uncommitted and untracked files included. On a branch it took over, the commits already there are not its own and are left out.
+Code: `patch.diff {base: true}`. _Avoid:_ total diff, patch diff.
 
 **Views**
 - **Plan**: where work is prepared, the inbox of briefs and the workflow editor.

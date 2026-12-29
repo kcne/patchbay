@@ -235,19 +235,33 @@ pub(crate) struct LiveInterrupt {
     pub(crate) reply: oneshot::Sender<Result<(), RpcError>>,
 }
 
-/// The run is over for its terminal: a valid stop passed the handoff gate, a
-/// review's answer ended the run, or its comments couldn't be typed. The carry sets
-/// it; the terminal the run is in reads it and ends.
+/// The run is over for its terminal: the turn of a valid stop ended, a
+/// review's answer ended the run, or Claude never took its comments. The carry
+/// sets it for a review, and says what it made of the latest stop; the terminal
+/// the run is in sets it once a valid stop's turn is over, and then ends.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct GatePassed(Arc<AtomicBool>);
+pub(crate) struct GatePassed {
+    over: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
 
 impl GatePassed {
     pub(crate) fn pass(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.over.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn passed(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.over.load(Ordering::SeqCst)
+    }
+
+    /// Whether the latest `Stop` passed the handoff gate. Its turn may still
+    /// go on: the repo's own `Stop` hooks can send the agent on.
+    pub(crate) fn judge_stop(&self, valid: bool) {
+        self.stop.store(valid, Ordering::SeqCst);
+    }
+
+    pub(crate) fn stop_passed(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
     }
 }
 
@@ -270,7 +284,7 @@ pub(crate) enum AgentSignal {
     Hook(HookCall),
     /// Something went wrong that doesn't end the run.
     Warned(String),
-    /// A message asked for was typed into the terminal, or why it wasn't.
+    /// Claude took the message asked to be typed into the terminal, or why not.
     Typed(Result<(), String>),
     /// The interrupt asked for was sent to the process, or why not.
     InterruptSent(Result<(), NotSent>),
@@ -731,6 +745,11 @@ impl CarriedPatch {
         self.workdir.clone()
     }
 
+    /// The commit the patch's branch was at when it opened, when the workdir has one.
+    pub(crate) fn base(&self) -> Option<CommitSha> {
+        self.base.clone()
+    }
+
     /// The repo the patch's worktree is of.
     pub(crate) fn repo(&self) -> anyhow::Result<PathBuf> {
         let plan = self
@@ -1050,6 +1069,7 @@ impl CarriedPatch {
         let restore_point = self.review_point(&key).flatten();
         let ask = world.ids.ask();
         let cmd = PatchCommand::TerminalExited {
+            reason: None,
             exit: None,
             key: key.clone(),
             terminal,
@@ -1418,6 +1438,7 @@ impl CarriedPatch {
             log,
             world,
             PatchCommand::TerminalExited {
+                reason: None,
                 exit: None,
                 key: key.clone(),
                 terminal,

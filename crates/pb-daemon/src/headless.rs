@@ -66,8 +66,7 @@ impl<'a> ForegroundClaude<'a> {
         };
         found.ok_or_else(|| {
             format!(
-                "agent steps run `{}`, which isn't there; put claude on your PATH or set \
-                 PATCHBAY_CLAUDE",
+                "`{}` isn't there; put claude on your PATH or set PATCHBAY_CLAUDE",
                 named.display()
             )
         })

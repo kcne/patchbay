@@ -13,6 +13,7 @@ actions!(
     [
         About,
         Quit,
+        NewPatch,
         ContinuePatch,
         FollowUpPatch,
         PausePatch,
@@ -26,9 +27,11 @@ actions!(
         TogglePatches,
         TogglePatchPage,
         ToggleRail,
+        ToggleHandoffs,
         AddPatches,
         AddPatchPage,
         AddRail,
+        AddHandoffs,
         ResetLayout,
         ThemeDark,
         ThemeLight,
@@ -121,10 +124,10 @@ pub(crate) fn menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Quit Patchbay", Quit),
         ]),
-        Menu::new("File").items([when(
-            state.close,
-            MenuItem::action("Close patch…", ClosePatch),
-        )]),
+        Menu::new("File").items([
+            MenuItem::action("New patch", NewPatch),
+            when(state.close, MenuItem::action("Close patch…", ClosePatch)),
+        ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
             MenuItem::os_action("Redo", Redo, OsAction::Redo),
@@ -139,10 +142,12 @@ pub(crate) fn menus(state: &MenuState) -> Vec<Menu> {
             MenuItem::action(Kind::PatchPage.title(), TogglePatchPage)
                 .checked(shown(Kind::PatchPage)),
             MenuItem::action(Kind::Rail.title(), ToggleRail).checked(shown(Kind::Rail)),
+            MenuItem::action(Kind::Handoffs.title(), ToggleHandoffs).checked(shown(Kind::Handoffs)),
             MenuItem::submenu(Menu::new("Add widget…").items([
                 MenuItem::action(Kind::Patches.title(), AddPatches),
                 MenuItem::action(Kind::PatchPage.title(), AddPatchPage),
                 MenuItem::action(Kind::Rail.title(), AddRail),
+                MenuItem::action(Kind::Handoffs.title(), AddHandoffs),
             ])),
             MenuItem::separator(),
             MenuItem::action("Search patches…", SearchPatches),

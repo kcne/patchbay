@@ -15,6 +15,7 @@ use gpui::prelude::FluentBuilder as _;
 
 use crate::card::Answering;
 use crate::components::{Key, Led, Tone};
+use crate::composer::Composer;
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::WorkflowGraph;
@@ -140,7 +141,7 @@ pub(crate) fn entries() -> Vec<Entry> {
             group: Group::Shell,
             slug: "dock",
             name: "Dock",
-            states: &["default", "bad-layout"],
+            states: &["default", "bad-layout", "one-line", "handoff"],
             render: dock_specimen,
         },
         entry(Group::Shell, "toolbar", "Toolbar", toolbar_specimen),
@@ -164,6 +165,21 @@ pub(crate) fn entries() -> Vec<Entry> {
             name: "Tab bar",
             states: &["runs", "ended", "preview", "overflow", "closed"],
             render: tab_bar_specimen,
+        },
+        Entry {
+            group: Group::PatchPage,
+            slug: "composer",
+            name: "New patch",
+            states: &[
+                "empty",
+                "filled",
+                "starting",
+                "refused",
+                "broken-workflow",
+                "lost-workflow",
+                "daemon-away",
+            ],
+            render: composer_specimen,
         },
         Entry {
             group: Group::PatchPage,
@@ -812,6 +828,66 @@ fn layer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) ->
         .into_any_element()
 }
 
+/// The new-patch composer: a draft in each of the states it can be seen in.
+fn composer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (theme, state) = (specimen.theme, specimen.state);
+    let key = format!("composer-{}-{state}", theme_name(specimen.appearance));
+    let composer = window.use_keyed_state(key, cx, |window, cx| {
+        let repo = "/work/patchbay";
+        let store = cx.new(|_| Store::default());
+        let mut patch = sample(1, "new-patch-composer", PatchStatus::Running);
+        patch.repo = repo.to_string();
+        store.update(cx, |store, _| {
+            if state != "daemon-away" {
+                store.hear(Heard::Back);
+            }
+            store.hear(Heard::Patches(vec![patch]));
+        });
+        let mut composer = Composer::new(store, None, window, cx);
+        composer.theme = Some(theme.clone());
+        let entry = |id: &str| {
+            let source = pb_proto::WorkflowSource {
+                text: String::new(),
+                path: format!("{repo}/.patchbay/workflows/{id}.toml"),
+            };
+            pb_proto::WorkflowEntry::new(id, source)
+        };
+        let mut ship = entry("ship");
+        ship.warnings = vec!["step \"qa\" has no handoff".to_string()];
+        let mut full = entry("ship-full");
+        if state == "broken-workflow" {
+            full.error = Some("step \"qa\" names no harness".to_string());
+        }
+        composer.listed(repo, Ok(vec![entry("ship-light"), ship, full]), cx);
+        if state != "empty" {
+            composer.set_brief(
+                "Build the new-patch composer in the middle pane of the window.\n\
+                 Keep the draft when the daemon refuses the start.",
+                window,
+                cx,
+            );
+        }
+        match state {
+            "starting" => composer.start(cx),
+            "refused" => composer.refused(
+                "the branch pb/new-patch-composer already exists".to_string(),
+                cx,
+            ),
+            "broken-workflow" => composer.pick_driver(Some("ship".to_string()), cx),
+            "lost-workflow" => {
+                composer.pick_driver(Some("ship".to_string()), cx);
+                composer.listed(repo, Ok(vec![entry("ship-light")]), cx);
+            }
+            _ => {}
+        }
+        composer
+    });
+    div()
+        .h(px(pb_theme::SIZE_GRAPH * 2.0))
+        .child(composer)
+        .into_any_element()
+}
+
 /// The right rail's states: each ask kind, a `next` ask with its close confirm and
 /// lost-work refusal, Home over a queue, an empty patch, and the answered-elsewhere notice.
 fn rail_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -1160,7 +1236,7 @@ fn tab_bar_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement
     };
     let tab = |kind: TabKind, label: &str| Tab {
         kind,
-        terminal,
+        terminal: Some(terminal),
         run: label
             .contains('#')
             .then(|| "p1/build#1".parse().ok())
@@ -1412,7 +1488,7 @@ fn sample_view() -> Result<PatchView, serde_json::Error> {
     let run = |key: &str, state: &str, outcome: Option<&str>, used: u32| {
         serde_json::json!({
             "key": key, "state": state, "outcome": outcome, "runs_used": used,
-            "terminal": null, "handoff": false
+            "terminal": null, "handoff": true
         })
     };
     let step = |id: &str, runs: Vec<serde_json::Value>| serde_json::json!({"id": id, "kind": "agent", "max_runs": 3, "runs": runs});
@@ -1460,8 +1536,48 @@ fn sample_view() -> Result<PatchView, serde_json::Error> {
     serde_json::from_value(view)
 }
 
-/// The window's shell over made-up patches: the three widgets as they open,
-/// and with the notice of a layout that couldn't be read.
+/// The asks the dock's Asks widget lists, one of each kind of row.
+fn dock_asks() -> Vec<pb_proto::AskView> {
+    let ask = |id: u8, patch: u8, kind: &str, run: &str, text: &str| {
+        serde_json::from_value::<pb_proto::AskView>(serde_json::json!({
+            "id": format!("00000000-0000-0000-0000-0000000001{id:02}"),
+            "patch": format!("00000000-0000-0000-0000-0000000000{patch:02}"),
+            "kind": kind, "why": null, "run": run, "text": text, "steps": [],
+            "opened": "2026-11-02T10:00:00Z"
+        }))
+    };
+    [
+        ask(
+            1,
+            1,
+            "question",
+            "p1/plan#1",
+            "Which database should the history use?",
+        ),
+        ask(
+            2,
+            1,
+            "permission",
+            "p1/build#1",
+            "Bash(cargo nextest run -p pb-tui)",
+        ),
+        ask(3, 4, "next", "p1/check#1", "check#1 failed: 2 tests red"),
+        ask(
+            4,
+            3,
+            "review",
+            "p1/build#1",
+            "3 files changed, checks green",
+        ),
+    ]
+    .into_iter()
+    .filter_map(Result::ok)
+    .collect()
+}
+
+/// The window's shell over made-up patches: the widgets as they open, with the
+/// notice of a layout that couldn't be read, with one-line ask rows, and with
+/// a handoff open.
 fn dock_specimen(s: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
     let state = s.state;
     let key = gpui::SharedString::from(format!("dock-{state}-{:?}", s.appearance));
@@ -1481,10 +1597,21 @@ fn dock_specimen(s: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElem
             if let Ok(view) = sample_view() {
                 store.hear(Heard::Patch(Box::new(view)));
             }
+            store.hear(Heard::Asks(dock_asks()));
             store.hear(Heard::Back);
             store.pick = Some(sample(3, "", PatchStatus::Running).id);
             cx.notify();
         });
+        if state == "one-line" {
+            shell.set_settings("rail", serde_json::json!({ "one_line": true }), cx);
+        }
+        if state == "handoff" {
+            shell.show_handoff(
+                sample(3, "", PatchStatus::Running).id,
+                "## What I did\n\n- built the **ask list**\n- added `handoffs.rs`\n\n\
+                 ## For the next step\n\nLook at the settings menu.",
+            );
+        }
         if state == "bad-layout" {
             shell.dock.notice = Some(crate::layout::UNREADABLE.to_string());
         }
@@ -1492,7 +1619,7 @@ fn dock_specimen(s: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElem
     });
     div()
         .w_full()
-        .h(px(pb_theme::SIZE_PATCH_LIST * 2.0))
+        .h(px(pb_theme::SIZE_PATCH_LIST * 3.0))
         .child(shell.clone())
         .into_any_element()
 }
@@ -1525,6 +1652,7 @@ fn sample(n: u128, name: &str, status: PatchStatus) -> PatchSummary {
         status,
         status_since: "2026-11-02T10:00:00Z".parse().unwrap_or_default(),
         stuck: None,
+        remote_url: None,
     }
 }
 

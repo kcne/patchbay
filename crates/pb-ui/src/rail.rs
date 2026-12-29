@@ -6,7 +6,7 @@ use std::time::Duration;
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Entity, EventEmitter,
     FocusHandle, Focusable, InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
-    StatefulInteractiveElement, Styled, Task, Window, div, relative,
+    ScrollHandle, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, PatchId, PatchStatus, Resolution,
@@ -14,10 +14,12 @@ use pb_proto::{
 };
 use pb_theme::Theme;
 
-mod runs;
+pub(crate) mod runs;
 
 use crate::card::{Answering, CardHost, CardView, Returns, card};
-use crate::components::identity_color;
+use crate::components::{Key, Led, Tone, identity_color};
+use crate::layer::age_text;
+use crate::settings::{AskGroup, AsksSettings};
 use crate::skin::{tokens, typeset};
 use crate::store::{Step, Store, identity_mark};
 
@@ -33,6 +35,8 @@ pub enum RailEvent {
     PickStep(StepId),
     /// Open the review page on this run.
     Review(PatchId, RunKey),
+    /// Show this patch.
+    Open(PatchId),
 }
 
 /// The modes of the right side. Only the ask card now; no tab bar until a second mode.
@@ -384,6 +388,11 @@ pub struct AskRail {
     /// The patch this card is for, when not the picked one: `Some(None)` is
     /// every patch.
     pin: Option<Option<PatchId>>,
+    /// Only the asks of this repo's patches.
+    repo: Option<String>,
+    settings: AsksSettings,
+    /// The ask list's place.
+    scroll: ScrollHandle,
     /// The name this card holds its draft and sends its answers under.
     holds: String,
     /// Its widget is not in the dock.
@@ -402,7 +411,8 @@ pub struct AskRail {
     /// Where `now` comes from: the wall clock, a fixed time in the gallery,
     /// the test executor's clock in tests.
     clock: Rc<dyn Fn() -> i64>,
-    /// The timer that rereads `clock` each second; present only while a shown run is live.
+    /// The timer that rereads `clock` each second; present only while a shown
+    /// run is live or ask rows show their age.
     ticker: Option<Task<()>>,
 }
 
@@ -443,6 +453,9 @@ impl AskRail {
             place: 0,
             form: Form::Main,
             pin: None,
+            repo: None,
+            settings: AsksSettings::default(),
+            scroll: ScrollHandle::new(),
             holds: holds.to_string(),
             removed: false,
             returns: Returns::from_now(answering.read(cx)),
@@ -474,6 +487,26 @@ impl AskRail {
         }
     }
 
+    /// The patch the Patch and Runs sections are about: the pinned one, else
+    /// the picked one, whatever patches the ask list has.
+    pub(crate) fn about(&self, cx: &App) -> Option<PatchId> {
+        self.pin.flatten().or_else(|| self.store.read(cx).pick)
+    }
+
+    pub(crate) fn set_repo(&mut self, repo: Option<String>, cx: &mut Context<'_, Self>) {
+        if self.repo != repo {
+            self.repo = repo;
+            self.sync(cx);
+        }
+    }
+
+    pub(crate) fn set_settings(&mut self, settings: AsksSettings, cx: &mut Context<'_, Self>) {
+        if self.settings != settings {
+            self.settings = settings;
+            self.sync(cx);
+        }
+    }
+
     /// The card's widget left the dock, or came back: a card nobody can bring
     /// up keeps no draft.
     pub(crate) fn set_removed(&mut self, removed: bool, cx: &mut Context<'_, Self>) {
@@ -488,6 +521,17 @@ impl AskRail {
         self.focus.contains_focused(window, cx) || self.draft_focus.contains_focused(window, cx)
     }
 
+    /// How many asks the list has.
+    pub(crate) fn count(&self, cx: &App) -> usize {
+        self.queue(cx).len()
+    }
+
+    /// Whether Esc does something in the card: it goes back a form, or closes
+    /// the notice.
+    pub(crate) fn takes_escape(&self) -> bool {
+        self.form != Form::Main || self.gone.is_some()
+    }
+
     /// The asks the card steps through: the filtered queue less the ones answered.
     fn queue(&self, cx: &App) -> Vec<AskView> {
         let store = self.store.read(cx);
@@ -496,13 +540,27 @@ impl AskRail {
             .queue(self.filter(cx))
             .into_iter()
             .filter(|ask| !answering.is_sent(ask.id))
+            .filter(|ask| self.lists(ask, store))
             .cloned()
             .collect()
+    }
+
+    /// Whether the repo and kind filters let `ask` through.
+    fn lists(&self, ask: &AskView, store: &Store) -> bool {
+        let in_repo = self.repo.as_ref().is_none_or(|repo| {
+            store
+                .patches
+                .iter()
+                .any(|patch| patch.id == ask.patch && &patch.repo == repo)
+        });
+        let shown = AskGroup::of(ask).is_none_or(|group| !self.settings.hidden.contains(&group));
+        in_repo && shown
     }
 
     /// Brings the card in line with the store: finds the ask it is on, notices
     /// one that left, brings back a refused one.
     fn sync(&mut self, cx: &mut Context<'_, Self>) {
+        self.now = (self.clock)();
         self.keep_clock(cx);
         let open: Vec<AskId> = self
             .store
@@ -599,27 +657,37 @@ impl AskRail {
         });
     }
 
-    /// The patch of the ask the card is on left the list, and the filter went
-    /// to another one by itself. Its ask closes too, but can be heard later:
-    /// without this, a note being typed would go on in the next patch's ask.
+    /// The patch of the ask the card is on left the list, so the filter lost
+    /// it: the pick went to another patch by itself, or the repo scope finds
+    /// the patch no more. Its ask closes too, but can be heard later: without
+    /// this, a note being typed would go on in the next patch's ask.
     fn patch_left(&self, cx: &App) -> bool {
         let Some(patch) = self.shown.as_ref().map(|ask| ask.patch) else {
             return false;
         };
-        let filter = self.filter(cx);
-        filter.is_some_and(|filter| filter != patch)
-            && !self
-                .store
-                .read(cx)
-                .patches
-                .iter()
-                .any(|one| one.id == patch && one.status != PatchStatus::Closed)
+        let patches = &self.store.read(cx).patches;
+        let listed = patches.iter().find(|one| one.id == patch);
+        let moved = self.filter(cx).is_some_and(|filter| filter != patch);
+        (moved && listed.is_none_or(|one| one.status == PatchStatus::Closed))
+            || (self.repo.is_some() && listed.is_none())
+    }
+
+    /// The settings the ask list draws by.
+    #[cfg(test)]
+    pub(crate) fn settings(&self) -> &AsksSettings {
+        &self.settings
+    }
+
+    /// The asks listed, oldest first.
+    #[cfg(test)]
+    pub(crate) fn listed(&self, cx: &App) -> Vec<AskView> {
+        self.queue(cx)
     }
 
     /// The rows of the Runs section of the picked patch, at the rail's clock.
     pub(crate) fn run_lines(&self, cx: &App) -> Vec<runs::RunLine> {
         let store = self.store.read(cx);
-        self.filter(cx)
+        self.about(cx)
             .and_then(|patch| store.view(patch))
             .map(|view| runs::run_lines(view, self.now))
             .unwrap_or_default()
@@ -627,7 +695,7 @@ impl AskRail {
 
     /// The Patch section's facts of the picked patch.
     pub(crate) fn patch_facts(&self, cx: &App) -> Option<runs::PatchFacts> {
-        let pick = self.filter(cx)?;
+        let pick = self.about(cx)?;
         let store = self.store.read(cx);
         // The patch's own view is the freshest; the list row stands in until it arrives.
         let summary = match store.view(pick) {
@@ -643,10 +711,12 @@ impl AskRail {
     fn keep_clock(&mut self, cx: &mut Context<'_, Self>) {
         let store = self.store.read(cx);
         let live = self
-            .filter(cx)
+            .about(cx)
             .and_then(|patch| store.view(patch))
             .is_some_and(runs::has_live_clock);
-        if !live {
+        // A row's age moves on too.
+        let ageing = self.settings.age && self.queue(cx).iter().any(|ask| Some(ask.id) != self.at);
+        if !live && !ageing {
             self.ticker = None;
         } else if self.ticker.is_none() {
             self.now = (self.clock)();
@@ -772,16 +842,33 @@ impl AskRail {
             .unwrap_or_default()
     }
 
-    /// What the card says when the filtered queue is empty.
+    /// What the card says when the filtered queue is empty: the asks its
+    /// settings hide, and those of the patches it isn't about. None when
+    /// nothing asks anywhere.
     pub(crate) fn empty_hint(&self, cx: &App) -> Option<String> {
-        if self.filter(cx).is_none() || !self.queue(cx).is_empty() || self.gone.is_some() {
+        if !self.queue(cx).is_empty() || self.gone.is_some() {
             return None;
         }
-        let store = self.store.read(cx);
-        Some(match store.open_total() {
+        let filter = self.filter(cx);
+        let answering = self.answering.read(cx);
+        let (here, elsewhere): (Vec<_>, Vec<_>) = self
+            .store
+            .read(cx)
+            .queue(None)
+            .into_iter()
+            .filter(|ask| !answering.is_sent(ask.id))
+            .partition(|ask| filter.is_none_or(|patch| ask.patch == patch));
+        // Nothing is listed, so every open ask here is a hidden one.
+        let here = match here.len() {
+            0 if filter.is_none() => return None,
             0 => "Nothing asking here".to_string(),
-            1 => "Nothing asking here · 1 in another patch →".to_string(),
-            other => format!("Nothing asking here · {other} in other patches →"),
+            1 => "1 ask hidden by this widget's settings".to_string(),
+            hidden => format!("{hidden} asks hidden by this widget's settings"),
+        };
+        Some(match elsewhere.len() {
+            0 => here,
+            1 => format!("{here} · 1 in another patch →"),
+            other => format!("{here} · {other} in other patches →"),
         })
     }
 
@@ -793,9 +880,14 @@ impl AskRail {
         }
     }
 
-    fn has_draft_box(&self) -> bool {
+    /// The ask on the card: the one its notice is about, if it has one.
+    fn on_card(&self) -> Option<&AskView> {
         let gone = self.gone.as_ref().map(|gone| &gone.ask);
         gone.or(self.shown.as_ref())
+    }
+
+    fn has_draft_box(&self) -> bool {
+        self.on_card()
             .is_some_and(|ask| takes_text(ask, &self.form))
     }
 
@@ -835,26 +927,117 @@ impl AskRail {
             Step::Down => (at + 1).min(queue.len() - 1),
             Step::Up => at.saturating_sub(1),
         };
-        let left = self.at != Some(queue[to].id);
+        self.go_to(&queue, to, cx);
+    }
+
+    /// Puts the card on the ask at `to`, by the person's own action.
+    fn go_to(&mut self, queue: &[AskView], to: usize, cx: &mut Context<'_, Self>) {
+        let Some(ask) = queue.get(to) else { return };
+        let left = self.at != Some(ask.id);
         if left {
             self.turned_away(cx);
         }
-        self.move_to(Some(queue[to].id), cx);
-        self.land(&queue);
+        self.move_to(Some(ask.id), cx);
+        self.land(queue);
+        self.scroll.scroll_to_item(to);
         if left && self.returns.leave() {
             self.sync(cx);
         }
     }
 
-    /// The ask at `place` in the queue, or the last one: what comes up after
-    /// the ask that stood there.
-    fn take_place(&mut self, place: usize, cx: &mut Context<'_, Self>) {
+    /// The person picked `patch`: a card that lists every patch goes to that
+    /// patch's first ask, unless it is on one of its asks already or a note is
+    /// being typed.
+    pub(crate) fn turn_to(&mut self, patch: PatchId, window: &Window, cx: &mut Context<'_, Self>) {
+        let there = self.shown.as_ref().is_some_and(|ask| ask.patch == patch);
+        if self.pin != Some(None)
+            || there
+            || self.gone.is_some()
+            || self.draft_focus.is_focused(window)
+        {
+            return;
+        }
         let queue = self.queue(cx);
-        self.move_to(queue.get(place).or(queue.last()).map(|ask| ask.id), cx);
+        if let Some(to) = queue.iter().position(|ask| ask.patch == patch) {
+            self.go_to(&queue, to, cx);
+        }
+    }
+
+    /// Whether the keys go to the card itself, not its draft box, while its ask
+    /// is another patch's than `patch`.
+    pub(crate) fn keyed_elsewhere(&self, patch: PatchId, window: &Window) -> bool {
+        let there = self.on_card().is_some_and(|ask| ask.patch == patch);
+        self.focus.is_focused(window) && !there
+    }
+
+    /// Whether a bare key may act on the card. One without the focus takes no
+    /// key while another patch than its ask's is picked: the person is looking
+    /// at that patch. A notice only gets dismissed.
+    fn takes_keys(&self, window: &Window, cx: &App) -> bool {
+        let pick = self.store.read(cx).pick;
+        let elsewhere = self
+            .shown
+            .as_ref()
+            .is_some_and(|ask| pick.is_some_and(|pick| pick != ask.patch));
+        self.gone.is_some() || !elsewhere || self.has_focus(window, cx)
+    }
+
+    /// A click on a row: the card opens on its ask.
+    fn select(&mut self, id: AskId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.gone.is_some() {
+            return;
+        }
+        let queue = self.queue(cx);
+        if let Some(to) = queue.iter().position(|ask| ask.id == id) {
+            self.go_to(&queue, to, cx);
+            self.focus_card(window, cx);
+        }
+    }
+
+    /// An answer picked on a row: the card stays where it is, and the patch
+    /// is not opened.
+    fn quick(&mut self, id: AskId, press: Press, cx: &mut Context<'_, Self>) {
+        let Some(ask) = self.queue(cx).into_iter().find(|ask| ask.id == id) else {
+            return;
+        };
+        self.answering.update(cx, |answering, cx| {
+            if answering.turned_away(&self.holds, id) {
+                cx.notify();
+            }
+        });
+        let draft = self.answering.read(cx).draft(id);
+        match pressed(&ask, &Form::Main, press, &draft) {
+            Did::Send(_) if self.answering.read(cx).agent_answering(id) => {
+                self.error = Some(AGENT_ANSWERING.into());
+            }
+            Did::Send(answer) => {
+                self.answering.update(cx, |answering, cx| {
+                    answering.send(&self.holds, &ask, &answer);
+                    cx.notify();
+                });
+                cx.emit(RailEvent::Answer(answer));
+                self.sync(cx);
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    /// What comes up after the ask that stood at `place` in the queue: the
+    /// next one of `patch`, if given and it asks, else the one at `place` now,
+    /// or the last one.
+    fn take_place(&mut self, place: usize, patch: Option<PatchId>, cx: &mut Context<'_, Self>) {
+        let queue = self.queue(cx);
+        let after = queue.iter().skip(place).chain(&queue);
+        let next = patch
+            .and_then(|patch| after.into_iter().find(|ask| ask.patch == patch))
+            .or(queue.get(place))
+            .or(queue.last());
+        self.move_to(next.map(|ask| ask.id), cx);
         self.land(&queue);
     }
 
-    fn dismiss(&mut self, cx: &mut Context<'_, Self>) {
+    fn dismiss(&mut self, patch: Option<PatchId>, cx: &mut Context<'_, Self>) {
         let Some(gone) = self.gone.take() else { return };
         self.at = None;
         self.form = Form::Main;
@@ -862,7 +1045,7 @@ impl AskRail {
         if self.raise_lost(cx) {
             return;
         }
-        self.take_place(gone.place, cx);
+        self.take_place(gone.place, patch, cx);
         self.returns.dismissed();
         self.sync(cx);
     }
@@ -890,9 +1073,14 @@ impl AskRail {
 
     /// A key or click on a button: does what the card says it does.
     pub(crate) fn press(&mut self, press: Press, cx: &mut Context<'_, Self>) {
+        self.press_for(None, press, cx);
+    }
+
+    /// `press`, with the card going on to the next ask of `patch` if it has one.
+    fn press_for(&mut self, patch: Option<PatchId>, press: Press, cx: &mut Context<'_, Self>) {
         if self.gone.is_some() {
             if matches!(press, Press::Enter | Press::Escape) {
-                self.dismiss(cx);
+                self.dismiss(patch, cx);
             }
             return;
         }
@@ -913,7 +1101,7 @@ impl AskRail {
                     cx.notify();
                 });
                 cx.emit(RailEvent::Answer(answer));
-                self.take_place(self.place, cx);
+                self.take_place(self.place, patch, cx);
                 if self.returns.leave() {
                     self.sync(cx);
                 }
@@ -953,8 +1141,17 @@ impl AskRail {
             return;
         }
         // A key held down answers once, not the ask that comes up next too.
-        if let Some(press) = key_press(keystroke).filter(|_| !event.is_held) {
-            self.press(press, cx);
+        let Some(press) = key_press(keystroke).filter(|_| !event.is_held) else {
+            return;
+        };
+        // Without the focus the card serves the picked patch, not the queue.
+        let pick = self.store.read(cx).pick;
+        let patch = pick.filter(|_| !self.has_focus(window, cx));
+        if self.takes_keys(window, cx) {
+            self.press_for(patch, press, cx);
+        } else if let Some(patch) = patch {
+            // Shows that patch's ask, and leaves the answer to the next press.
+            self.turn_to(patch, window, cx);
         }
     }
 
@@ -1015,26 +1212,232 @@ impl Render for AskRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         self.returns.typing = self.draft_focus.is_focused(window);
         let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
-        let body = if let Some(gone) = &self.gone {
-            self.card(&gone.ask, Some(&gone.notice), &theme, window, cx)
-        } else if let Some(ask) = self.shown.clone() {
-            self.card(&ask, None, &theme, window, cx)
+        let card = if let Some(gone) = &self.gone {
+            Some(self.card(&gone.ask, Some(&gone.notice), &theme, window, cx))
         } else {
-            self.empty(&theme, cx)
+            let ask = self.shown.clone();
+            ask.map(|ask| self.card(&ask, None, &theme, window, cx))
         };
+        let body = self.list(card, &theme, cx);
         div()
             .id("ask-rail")
             .key_context("AskRail")
             .track_focus(&self.focus)
             .size_full()
-            .flex()
-            .flex_col()
-            .child(div().flex_1().min_h_0().child(body))
-            .children(self.sections(&theme, cx))
+            .child(body)
     }
 }
 
 impl AskRail {
+    /// Every listed ask in order, the card's own as the card, the rest as
+    /// rows; the picked patch's Patch and Runs sections after them.
+    fn list(
+        &self,
+        card: Option<AnyElement>,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let queue = self.queue(cx);
+        let held = self.shown(cx);
+        let sections = self.sections(theme, cx);
+        // Where the card goes: its ask's place, or where the gone one stood.
+        let here = queue
+            .iter()
+            .position(|ask| Some(ask.id) == held)
+            .unwrap_or(self.place);
+        let mut rows: Vec<AnyElement> = queue
+            .iter()
+            .enumerate()
+            .filter(|(_, ask)| Some(ask.id) != held)
+            .map(|(at, ask)| self.row(at, ask, theme, cx))
+            .collect();
+        match card {
+            Some(card) => {
+                let card = div().flex_none().child(card).into_any_element();
+                rows.insert(here.min(rows.len()), card);
+            }
+            None if rows.is_empty() => {
+                let empty = self.empty(theme, cx);
+                // Alone, the hint has the whole widget.
+                let hint = match sections {
+                    Some(_) => div().flex_none().h(px(pb_theme::SIZE_CODE_BOX)),
+                    None => div().flex_1().min_h_0(),
+                };
+                rows.push(hint.child(empty).into_any_element());
+            }
+            None => {}
+        }
+        div()
+            .id("asks-list")
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .children(rows)
+            .children(sections)
+            .into_any_element()
+    }
+
+    /// One ask that isn't the card's: a card of its own, or one line.
+    fn row(
+        &self,
+        at: usize,
+        ask: &AskView,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let settings = &self.settings;
+        let id = ask.id;
+        let name = settings.title.then(|| {
+            let store = self.store.read(cx);
+            store
+                .patches
+                .iter()
+                .find(|one| one.id == ask.patch)
+                .map(crate::tree::name)
+        });
+        let name = name.flatten();
+        // One line has no room for both: the patch says more than the kind,
+        // which the answers beside it show.
+        let kind = (!settings.one_line || name.is_none()).then(|| {
+            typeset(div(), pb_theme::SMALL)
+                .flex_none()
+                .text_color(theme.text_2)
+                .child(ask.kind.to_string())
+        });
+        let meta = |text: String| {
+            typeset(div(), pb_theme::MONO_XS)
+                .flex_none()
+                .text_color(theme.text_3)
+                .child(text)
+        };
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(px(pb_theme::SPACE_2))
+            .min_w_0()
+            .child(Led::new(Tone::NeedsYou).theme(theme.clone()))
+            .children(kind)
+            .children(name.map(|name| {
+                typeset(div(), pb_theme::SMALL_STRONG)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_1)
+                    .child(name)
+            }))
+            .child(div().flex_1())
+            .children(
+                ask.run
+                    .as_ref()
+                    .filter(|_| settings.run)
+                    .map(|run| meta(run.to_string())),
+            )
+            .children(
+                settings
+                    .age
+                    .then(|| meta(age_text(self.now, ask.opened.as_second()))),
+            );
+        let text = ask
+            .text
+            .clone()
+            .or_else(|| ask.why.clone())
+            .filter(|_| settings.text)
+            .map(|text| {
+                typeset(div(), pb_theme::MONO_XS)
+                    .min_w_0()
+                    .truncate()
+                    .text_color(theme.text_1)
+                    .child(text)
+            });
+        let keys = settings.quick.then(|| self.row_keys(at, ask, theme, cx));
+        let hover = theme.bg_hover;
+        let row = div()
+            .id(("asks-row", at))
+            .debug_selector(|| format!("asks-row-{at}"))
+            .flex_none()
+            .min_w_0()
+            .flex()
+            .gap(px(pb_theme::SPACE_2))
+            .px(px(pb_theme::SPACE_3))
+            .py(px(pb_theme::SPACE_2))
+            .border_b_1()
+            .border_color(theme.line)
+            .cursor_pointer()
+            .hover(move |row| row.bg(hover))
+            .on_click(cx.listener(move |rail, _: &ClickEvent, window, cx| {
+                rail.select(id, window, cx);
+            }));
+        if settings.one_line {
+            // What the line has no room for is cut, never drawn over the keys.
+            row.items_center()
+                .child(head.flex_1().overflow_hidden())
+                .children(text.map(|text| text.flex_1()))
+                .children(keys)
+        } else {
+            row.flex_col().child(head).children(text).children(keys)
+        }
+        .into_any_element()
+    }
+
+    /// The answers a row takes without opening anything, and Open.
+    fn row_keys(
+        &self,
+        at: usize,
+        ask: &AskView,
+        theme: &Theme,
+        cx: &mut Context<'_, Self>,
+    ) -> AnyElement {
+        let quick: &[(&'static str, Press)] = match ask.kind {
+            AskKind::Permission => &[("Allow", Press::Enter), ("Deny", Press::Letter('d'))],
+            AskKind::Next => &[("Continue", Press::Enter), ("Rerun", Press::Letter('r'))],
+            _ => &[],
+        };
+        let (id, patch) = (ask.id, ask.patch);
+        let review = ask.run.clone().filter(|_| ask.kind == AskKind::Review);
+        let open = if review.is_some() {
+            "Open review"
+        } else {
+            "Open"
+        };
+        let compact = self.settings.one_line;
+        let key = |label: &'static str| {
+            let face = if compact {
+                typeset(div(), pb_theme::SMALL_STRONG)
+                    .text_color(theme.text_1)
+                    .child(label)
+            } else {
+                div().child(Key::new(label).theme(theme.clone()))
+            };
+            face.id((label, at))
+                .debug_selector(move || format!("asks-row-{at}-{label}"))
+        };
+        let mut keys = div().flex().flex_none().gap(px(pb_theme::SPACE_2));
+        for &(label, press) in quick {
+            keys = keys.child(key(label).on_click(cx.listener(
+                move |rail, _: &ClickEvent, _, cx| {
+                    // The row's own click would open the card on it.
+                    cx.stop_propagation();
+                    rail.quick(id, press, cx);
+                },
+            )));
+        }
+        // One line has room for the answers only.
+        if compact && !quick.is_empty() {
+            return keys.into_any_element();
+        }
+        keys.child(
+            key(open).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                cx.emit(match &review {
+                    Some(run) => RailEvent::Review(patch, run.clone()),
+                    None => RailEvent::Open(patch),
+                });
+            })),
+        )
+        .into_any_element()
+    }
+
     /// The Patch and Runs sections of the picked patch, under the card.
     fn sections(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Option<AnyElement> {
         let facts = self.patch_facts(cx)?;
@@ -1043,12 +1446,10 @@ impl AskRail {
             div()
                 .id("rail-sections")
                 .flex_none()
-                .max_h(relative(0.6))
-                .overflow_y_scroll()
                 .border_t_1()
                 .border_color(theme.line)
                 .child(runs::patch_section(&facts, theme))
-                .child(runs::runs_section(self.filter(cx), &lines, theme, cx))
+                .child(runs::runs_section(self.about(cx), &lines, theme, cx))
                 .into_any_element(),
         )
     }
@@ -1061,6 +1462,11 @@ impl AskRail {
             .justify_center()
             .text_color(theme.text_3);
         match self.empty_hint(cx) {
+            // Every patch is listed already: Home has nothing more to show.
+            Some(hint) if self.filter(cx).is_none() => base
+                .debug_selector(|| "ask-hidden".to_string())
+                .child(hint)
+                .into_any_element(),
             Some(hint) => base
                 .id("ask-empty-home")
                 .debug_selector(|| "ask-empty-home".to_string())
@@ -1203,6 +1609,14 @@ pub(crate) mod tests {
         cx.update(|_, cx| rail.read(cx).shown(cx))
     }
 
+    /// Scopes the rail to the picked patch; it lists every patch by default.
+    pub(crate) fn follow_pick(rig: &Rig, cx: &mut VisualTestContext) {
+        rig.shell.update(cx, |shell, cx| {
+            shell.set_scope("rail", crate::layout::Scope::Selected, cx);
+        });
+        cx.run_until_parked();
+    }
+
     pub(crate) fn pick(rig: &Rig, n: u8, cx: &mut VisualTestContext) {
         let id = patch(n, "running").id;
         rig.shell.update_in(cx, |shell, _, cx| shell.pick(id, cx));
@@ -1268,6 +1682,7 @@ pub(crate) mod tests {
         ];
         let (rig, cx) = open(cx, vec![patch(1, "needs-you"), patch(2, "needs-you")], asks);
 
+        follow_pick(&rig, cx);
         pick(&rig, 2, cx);
 
         assert_eq!(position(&rig, cx), Some((1, 1)));
@@ -1279,6 +1694,7 @@ pub(crate) mod tests {
         let asks = vec![ask(1, 1, "permission"), ask(2, 1, "question")];
         let (rig, cx) = open(cx, vec![patch(1, "needs-you"), patch(2, "running")], asks);
 
+        follow_pick(&rig, cx);
         pick(&rig, 2, cx);
 
         let rail = rail(&rig, cx);
@@ -2065,6 +2481,7 @@ pub(crate) mod tests {
     fn cmd_left_goes_home(cx: &mut TestAppContext) {
         let asks = vec![ask(1, 1, "permission"), ask(2, 2, "question")];
         let (rig, cx) = open(cx, vec![patch(1, "needs-you"), patch(2, "needs-you")], asks);
+        follow_pick(&rig, cx);
         pick(&rig, 1, cx);
         assert_eq!(position(&rig, cx), Some((1, 1)));
 

@@ -1,9 +1,11 @@
 //! Agent and route steps with `mode = "interactive"`: Claude Code in a
 //! terminal the daemon owns (D14). Its output is recorded byte for byte, its
 //! hooks answered as a headless run's are, and its end is told clean or crash
-//! by `SessionEnd`. The carry ends the terminal itself (`GatePassed`) once a
-//! `Stop` passed the handoff gate, a review's answer ended the run (D46), or
-//! a review's comments couldn't be typed. Its turns and tokens come from the session's transcript
+//! by `SessionEnd`. The daemon ends the terminal itself (`GatePassed`) once the
+//! turn of a `Stop` that passed the handoff gate is over, a review's answer
+//! ended the run (D46), or a review's comments were never taken. The repo's
+//! own `Stop` hooks run beside Patchbay's and can send the agent on, so the
+//! transcript says when the turn is over, as for the Conductor. Its turns and tokens come from the session's transcript
 //! and its cost from the statusline: the `done` frame has no `result` line to
 //! read them from. Its version comes from `claude --version`, run once
 //! before the terminal starts. A client's interrupt is Esc typed into it;
@@ -23,7 +25,10 @@ use std::time::{Duration, Instant};
 
 use jiff::Timestamp;
 use pb_core::{StepMode, TerminalId};
-use pb_harness::claude_code::{Signal, TranscriptUsage, transcript_interrupts, transcript_usage};
+use pb_harness::claude_code::{
+    Signal, TranscriptUsage, TurnStep, transcript_began_turn, transcript_interrupts,
+    transcript_turns, transcript_usage,
+};
 use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, Output, TerminalHost, TerminalSize, TerminalSpec};
 use tokio::runtime::Handle;
@@ -34,11 +39,18 @@ use crate::carry::{
 use crate::headless::ForegroundClaude;
 use crate::hooks::{HookCall, Hooks, RunToken};
 use crate::login_env::StepEnvironment;
-use crate::stop::Ending;
+use crate::stop::{Ending, delay};
 
 mod conductor;
+#[cfg(test)]
+#[path = "../tests/common/program.rs"]
+mod program;
+mod sent;
+mod typed;
 
 pub(crate) use conductor::{Conductor, ConductorTools, Escapes, close_conductor, type_in};
+use sent::{Due, SentComments};
+pub(crate) use typed::Typed;
 
 /// Runs agent and route steps in terminals, in exactly the login shell's
 /// environment, with the step env and token on top.
@@ -51,6 +63,11 @@ pub(crate) struct TerminalClaude<'a> {
     hooks: Hooks,
     /// The home folder Claude Code keeps its transcripts under.
     home: Option<PathBuf>,
+    /// How long a resumed session gets to take a turn, and typed comments to
+    /// be taken.
+    taken_within: Duration,
+    /// Where clients' typing is noted.
+    typed: Typed,
 }
 
 impl<'a> TerminalClaude<'a> {
@@ -68,12 +85,28 @@ impl<'a> TerminalClaude<'a> {
             ending: ending.clone(),
             hooks,
             home: None,
+            taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", conductor::TAKEN_WITHIN),
+            typed: Typed::default(),
         }
     }
 
     /// Where Claude Code's transcripts are looked for: `<home>/.claude/projects`.
     pub(crate) fn with_home(mut self, home: Option<PathBuf>) -> Self {
         self.home = home;
+        self
+    }
+
+    /// Where `terminal.input` notes what a client types.
+    pub(crate) fn with_typed(mut self, typed: Typed) -> Self {
+        self.typed = typed;
+        self
+    }
+
+    /// How long a resumed session gets to take a turn, and typed comments to
+    /// be taken.
+    #[cfg(test)]
+    fn with_taken_within(mut self, within: Duration) -> Self {
+        self.taken_within = within;
         self
     }
 }
@@ -124,6 +157,19 @@ impl AgentRuns for ClaudeRuns<'_, '_> {
     }
 }
 
+/// Passes a hook on, then says that the comments it shows Claude Code took are
+/// typed: in that order, so the run is live only once its message is.
+fn pass_hook(call: HookCall, comments: &mut Option<SentComments>, on: &mut dyn FnMut(AgentSignal)) {
+    let taken = comments
+        .as_mut()
+        .is_some_and(|comments| comments.hear(&call.params));
+    on(AgentSignal::Hook(call));
+    if taken {
+        *comments = None;
+        on(AgentSignal::Typed(Ok(())));
+    }
+}
+
 /// How often a run's output is set aside to look for a hook that waits.
 const HOOK_POLL: Duration = Duration::from_millis(20);
 
@@ -139,8 +185,192 @@ const TRANSCRIPT_POLL: Duration = Duration::from_millis(250);
 /// The key a person presses to interrupt Claude Code's turn.
 const ESC: u8 = 0x1b;
 
-/// Reads the interrupts Claude Code appends to the run's transcript. The
-/// session can change under a run (`/clear`, `/resume`), and its file with it.
+/// Ends a terminal's title.
+const BEL: u8 = 0x07;
+
+/// The most an idle Claude Code draws in 10 s, a third of
+/// [`conductor::TAKEN_WITHIN`]. Behind a `SessionStart` hook 2.1.358 draws about
+/// 3000 bytes in that time, 530 with `prefersReducedMotion`; at its prompt 63.
+const IDLE_DRAWS: usize = 250;
+
+/// Watches a resumed session that has shown no turn. A person's slow
+/// `SessionStart` hooks and `/compact` hold its first line back for as long as
+/// they take, but Claude Code shows that it works all the while: so it is idle
+/// only once its time is over and its terminal looks idle too. Its last title
+/// says so; where that tells nothing (a dialog sets none, and a person can turn
+/// titles off), what it drew in the last window decides. Not the other way
+/// round: a status line with a clock draws as much as reduced motion at work.
+/// A session a person typed into is not judged again: they are in it, and
+/// ending it would lose what they wrote.
+struct Untaken {
+    /// How long the terminal is watched at a time.
+    window: Duration,
+    ends: Instant,
+    /// Windows until its time is over.
+    left: u32,
+    /// Bytes drawn in this window.
+    drawn: usize,
+    title: Title,
+}
+
+impl Untaken {
+    const WINDOWS: u32 = 3;
+
+    /// Of a session whose terminal started at `now` and that gets `within`.
+    fn from(now: Instant, within: Duration) -> Self {
+        let window = within / Self::WINDOWS;
+        Self {
+            window,
+            ends: now + window,
+            left: Self::WINDOWS,
+            drawn: 0,
+            title: Title::default(),
+        }
+    }
+
+    /// Takes what its terminal shows.
+    fn shown(&mut self, bytes: &[u8]) {
+        self.drawn += bytes.len();
+        self.title.read(bytes);
+    }
+
+    /// Whether, at `now`, its time is over and it looks idle: by its title, else
+    /// by having drawn no more than an idle one in the window that ended.
+    fn idle(&mut self, now: Instant) -> bool {
+        if now < self.ends {
+            return false;
+        }
+        let still = match self.title.says {
+            Some(Activity::Idle) => true,
+            Some(Activity::Working) => false,
+            None => self.drawn <= IDLE_DRAWS,
+        };
+        self.drawn = 0;
+        self.ends = now + self.window;
+        self.left = self.left.saturating_sub(1);
+        self.left == 0 && still
+    }
+}
+
+/// What Claude Code says of itself in its terminal's title.
+#[derive(Clone, Copy)]
+enum Activity {
+    Idle,
+    Working,
+}
+
+impl Activity {
+    /// By the title's first character, as 2.1.358 writes it; none for any other.
+    fn of(title: &str) -> Option<Self> {
+        match title.chars().next()? {
+            '✳' => Some(Self::Idle),
+            '◐' | '◑' => Some(Self::Working),
+            _ => None,
+        }
+    }
+}
+
+/// Reads the titles a terminal is given: `ESC ] 0 ; <title>` or `ESC ] 2 ; …`,
+/// up to a BEL or the next ESC. A write can end anywhere in one.
+#[derive(Default)]
+struct Title {
+    at: Escape,
+    /// What the last whole title says. Kept, since with `prefersReducedMotion`
+    /// it is written once.
+    says: Option<Activity>,
+}
+
+/// Where in an escape sequence the last write ended.
+#[derive(Default)]
+enum Escape {
+    #[default]
+    Outside,
+    /// After an ESC.
+    Begun,
+    /// After `ESC ]`, with the start of what followed.
+    Command(Vec<u8>),
+}
+
+impl Title {
+    /// As much of a command as is kept: `0;`, and the title's first character.
+    const KEPT: usize = 8;
+
+    fn read(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.at = match (std::mem::take(&mut self.at), byte) {
+                (Escape::Begun, b']') => Escape::Command(Vec::new()),
+                (Escape::Command(command), BEL | ESC) => {
+                    self.set(&command);
+                    if byte == ESC {
+                        Escape::Begun
+                    } else {
+                        Escape::Outside
+                    }
+                }
+                (Escape::Command(mut command), _) => {
+                    if command.len() < Self::KEPT {
+                        command.push(byte);
+                    }
+                    Escape::Command(command)
+                }
+                (_, ESC) => Escape::Begun,
+                _ => Escape::Outside,
+            };
+        }
+    }
+
+    /// Takes a whole command; any but a title says nothing of one.
+    fn set(&mut self, command: &[u8]) {
+        if let [b'0' | b'2', b';', title @ ..] = command {
+            // Lossy: the cut can split a later character.
+            self.says = Activity::of(&String::from_utf8_lossy(title));
+        }
+    }
+}
+
+/// Whether the turn of the latest `Stop` is over, by what the transcript
+/// tells of its `Stop` hooks. A turn an interrupt or an API error cut off
+/// isn't: the person has the terminal then.
+#[derive(Default)]
+struct StopHooks {
+    /// One blocked: the turn goes on once all of them ran.
+    blocked: bool,
+    over: bool,
+}
+
+impl StopHooks {
+    /// A `Stop` is heard: what ran before it says nothing of its turn. A block
+    /// stays, as a hook can be faster than Patchbay's.
+    fn stops(&mut self) {
+        self.over = false;
+    }
+
+    fn tells(&mut self, step: TurnStep) {
+        match step {
+            TurnStep::Blocked => self.blocked = true,
+            TurnStep::StopsRan => {
+                self.over |= !self.blocked;
+                self.blocked = false;
+            }
+            // `Over` ends it whatever the hooks said, as at the most blocks in
+            // a row Claude Code takes.
+            TurnStep::Over => {
+                self.over = true;
+                self.blocked = false;
+            }
+            // Claude Code doesn't write a summary for every block, so a reply
+            // after one spends it too.
+            TurnStep::GoesOn | TurnStep::Replied | TurnStep::Interrupted | TurnStep::Failed => {
+                self.blocked = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reads what Claude Code appends to the run's transcript: its interrupts,
+/// and what became of its stops. The session can change under a run
+/// (`/clear`, `/resume`), and its file with it.
 struct Tail {
     /// Where the next read of each transcript starts, by file name, which is
     /// its session: past the last whole line read. The one the run launched
@@ -153,6 +383,9 @@ struct Tail {
     read: Instant,
     /// An unreadable file is warned about once.
     warned: bool,
+    /// Whether what was appended shows a turn.
+    began_turn: bool,
+    stop_hooks: StopHooks,
 }
 
 impl Tail {
@@ -166,6 +399,8 @@ impl Tail {
             launched: Timestamp::now(),
             read: Instant::now(),
             warned: false,
+            began_turn: false,
+            stop_hooks: StopHooks::default(),
         }
     }
 
@@ -176,6 +411,12 @@ impl Tail {
     /// Tells `on` of each interrupt appended to `path` since the last read.
     fn read(&mut self, path: &Path, on: &mut dyn FnMut(AgentSignal)) {
         let lines = self.appended(path, &mut |text| on(AgentSignal::Warned(text)));
+        self.began_turn |= transcript_began_turn(lines.as_slice());
+        for line in transcript_turns(lines.as_slice()) {
+            if line.at.as_millisecond() >= self.launched.as_millisecond() {
+                self.stop_hooks.tells(line.step);
+            }
+        }
         for line in transcript_interrupts(lines.as_slice()) {
             if line.at >= self.launched {
                 on(AgentSignal::TranscriptInterrupted(line));
@@ -298,6 +539,11 @@ impl TerminalClaude<'_> {
             .as_deref()
             .map_or(0, |path| fs::metadata(path).map_or(0, |meta| meta.len()));
         let mut tail = Tail::from(launched_on.as_deref(), launch_offset);
+        // A resumed session is judged by its transcript, so only one that is
+        // where we look: else a working agent would look idle.
+        let judged = spec.args.iter().any(|arg| arg == "--resume")
+            && launched_on.as_deref().is_some_and(Path::is_file);
+        let mut took_no_turn = false;
         let mut env: Vec<(String, String)> = self
             .environment
             .get()
@@ -310,11 +556,14 @@ impl TerminalClaude<'_> {
             })
             .collect();
         env.extend(spec.env.iter().cloned());
-        let version = claude_version(&spec.program, &env).unwrap_or_else(|| {
-            on(AgentSignal::Warned(format!(
-                "{} --version told no version",
-                spec.program.display()
-            )));
+        let version = claude_version(&spec.program, &env, &self.ending).unwrap_or_else(|| {
+            // One that was cut short says nothing about `claude`.
+            if !self.ending.asked() {
+                on(AgentSignal::Warned(format!(
+                    "{} --version told no version",
+                    spec.program.display()
+                )));
+            }
             "unknown".to_string()
         });
         env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
@@ -326,6 +575,9 @@ impl TerminalClaude<'_> {
             exact_env: true,
             size: START_SIZE,
         };
+        // Before the terminal is there to type into; until the run ends.
+        let watched = self.typed.watch(terminal);
+        let mut sent_comments: Option<SentComments> = None;
         self.ending.spawning();
         let mut subscription = match self.host.spawn(terminal, terminal_spec) {
             Ok(subscription) => subscription,
@@ -340,6 +592,8 @@ impl TerminalClaude<'_> {
                 };
             }
         };
+        // From here, not from the version check: that takes its own time.
+        let mut untaken = judged.then(|| Untaken::from(Instant::now(), self.taken_within));
         on(AgentSignal::Spawned);
         // A fresh interactive run is launched with its session's id: no
         // stream says it, nor Claude Code's version.
@@ -348,11 +602,25 @@ impl TerminalClaude<'_> {
             version,
         }));
         let mut told = Told::default();
+        let mut hooked = false;
         let mut killed = false;
         let report = loop {
             while let Ok(call) = hook_calls.try_recv() {
                 if let Some(call) = told.hear(call) {
-                    on(AgentSignal::Hook(call));
+                    // A `Stop` or a permission: the session is in a turn.
+                    hooked = true;
+                    if call.params.event == "stop" {
+                        // What is there now came before this stop's end.
+                        if let Some(path) = self.transcript_of(
+                            &spec.cwd,
+                            session.as_str(),
+                            told.transcript.as_deref(),
+                        ) {
+                            tail.read(&path, on);
+                        }
+                        tail.stop_hooks.stops();
+                    }
+                    pass_hook(call, &mut sent_comments, on);
                 }
             }
             if tail.due()
@@ -365,12 +633,60 @@ impl TerminalClaude<'_> {
             if interrupt.take() {
                 let sent = self.host.write(&terminal, &[ESC]);
                 on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
+                if let Some(comments) = &mut sent_comments {
+                    comments.interrupted(Instant::now());
+                }
             }
             if let Some(message) = typing.take() {
-                let typed = type_in(self.host, terminal, &message);
-                on(AgentSignal::Typed(typed.map_err(|error| error.to_string())));
+                watched.forget();
+                match type_in(self.host, terminal, &message) {
+                    Ok(()) => sent_comments = Some(SentComments::typed(&message, Instant::now())),
+                    Err(error) => on(AgentSignal::Typed(Err(error.to_string()))),
+                }
             }
-            if (self.ending.asked() || gate.passed()) && !killed {
+            if let Some(comments) = &mut sent_comments {
+                if watched.typed() {
+                    comments.leave();
+                }
+                match comments.due(Instant::now(), self.taken_within) {
+                    Due::Enter => {
+                        // One that ended is heard of next.
+                        let _ = self.host.write(&terminal, b"\r");
+                    }
+                    Due::GiveUp => {
+                        sent_comments = None;
+                        let why = "claude didn't take them".to_string();
+                        on(AgentSignal::Typed(Err(why)));
+                    }
+                    Due::Nothing => {}
+                }
+            }
+            if watched.typed() {
+                // For good: a person who stops to think keeps their draft.
+                untaken = None;
+            }
+            if untaken
+                .as_mut()
+                .is_some_and(|untaken| untaken.idle(Instant::now()))
+            {
+                if let Some(path) =
+                    self.transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
+                {
+                    tail.read(&path, on);
+                }
+                took_no_turn = !hooked && !tail.began_turn;
+                untaken = None;
+            }
+            if gate.stop_passed() {
+                // With no transcript there is nothing to tell by.
+                let told_of = self
+                    .transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
+                    .is_some_and(|path| path.is_file());
+                if tail.stop_hooks.over || !told_of {
+                    gate.pass();
+                }
+            }
+            if (self.ending.asked() || gate.passed() || took_no_turn) && !killed {
                 killed = true;
                 // A terminal that already ended is the goal.
                 let _ = self.host.kill(&terminal);
@@ -380,7 +696,12 @@ impl TerminalClaude<'_> {
                 .handle
                 .block_on(async { tokio::time::timeout(HOOK_POLL, subscription.next()).await });
             match next {
-                Ok(Some(Output::Bytes(bytes))) => on(AgentSignal::Shown(bytes)),
+                Ok(Some(Output::Bytes(bytes))) => {
+                    if let Some(untaken) = &mut untaken {
+                        untaken.shown(&bytes);
+                    }
+                    on(AgentSignal::Shown(bytes));
+                }
                 Ok(Some(Output::Exited(report))) => break Some(report),
                 // Only a subscriber that reads too slowly misses output, and
                 // the spawning one never does.
@@ -392,7 +713,7 @@ impl TerminalClaude<'_> {
         // A hook may have come as the program exited.
         while let Ok(call) = hook_calls.try_recv() {
             if let Some(call) = told.hear(call) {
-                on(AgentSignal::Hook(call));
+                pass_hook(call, &mut sent_comments, on);
             }
         }
         // Before the exit is recorded: only a live run records an interrupt.
@@ -415,8 +736,15 @@ impl TerminalClaude<'_> {
         if !stopped && gate.passed() {
             // The carry ended the terminal: its Stop passed the handoff gate,
             // a review's answer ended the run, or the review's comments
-            // couldn't be typed. However the program went, it's no crash.
+            // weren't taken. However the program went, it's no crash.
             return ShellEnd::Exit(0);
+        }
+        if !stopped && took_no_turn {
+            // However the terminal we ended went: its run isn't done.
+            return ShellEnd::Unread(
+                "the resumed session took no turn and sat still, so its terminal was ended"
+                    .to_string(),
+            );
         }
         ended(report, told.session_ended, stopped, on)
     }
@@ -503,8 +831,13 @@ const VERSION_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The version `program --version` tells (`2.1.296 (Claude Code)` →
 /// `2.1.296`), run once in the run's environment before its terminal starts.
-/// None when it doesn't start, fails, says no version or takes too long.
-fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
+/// None when it doesn't start, fails, says no version, takes too long or is cut
+/// short by `ending`.
+pub(crate) fn claude_version(
+    program: &Path,
+    env: &[(String, String)],
+    ending: &Ending,
+) -> Option<String> {
     let mut child = Command::new(program)
         .arg("--version")
         .env_clear()
@@ -518,7 +851,7 @@ fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < until => thread::sleep(HOOK_POLL),
+            Ok(None) if Instant::now() < until && !ending.asked() => thread::sleep(HOOK_POLL),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -558,7 +891,7 @@ pub(crate) fn transcript_path(home: &Path, cwd: &Path, session: &str) -> PathBuf
 /// Whether Claude Code kept a transcript of `session`, in any folder: it names
 /// one by the session's id. In `CLAUDE_CONFIG_DIR` where `environment` sets it.
 /// None if nobody can look.
-fn has_transcript(
+pub(crate) fn has_transcript(
     environment: &[(OsString, OsString)],
     home: Option<&Path>,
     session: &str,
@@ -730,6 +1063,9 @@ mod tests {
         ending: Ending,
         terminal: TerminalId,
         session: SessionId,
+        typed: Typed,
+        /// How long a session gets to take what it was given.
+        within: Duration,
     }
 
     impl Rig {
@@ -746,6 +1082,8 @@ mod tests {
                 ending: Ending::new(),
                 terminal: TerminalId::from_uuid(Uuid::new_v4()),
                 session: SessionId::new(Uuid::new_v4().to_string()).expect("session"),
+                typed: Typed::default(),
+                within: conductor::TAKEN_WITHIN,
             }
         }
 
@@ -1602,6 +1940,297 @@ mod tests {
         );
     }
 
+    // What the repo's own `Stop` hooks make of a valid stop (#465).
+
+    /// What the transcript says of a `Stop` whose hooks all let the turn end.
+    fn stops_ran() -> Value {
+        json!({"type": "system", "subtype": "stop_hook_summary",
+               "preventedContinuation": false, "hookAdditionalContext": []})
+    }
+
+    /// Of a hook that blocked the `Stop`.
+    fn hook_blocked() -> Value {
+        json!({"type": "user", "isMeta": true, "hookFeedback": {"event": "Stop"}})
+    }
+
+    /// A workflow step's run whose handoff is valid, with a transcript to
+    /// tell what became of its stops.
+    struct Stops<'a> {
+        scene: &'a Scene,
+        handoff: PathBuf,
+        transcript: PathBuf,
+    }
+
+    impl<'a> Stops<'a> {
+        fn new(scene: &'a Scene, dir: &Path) -> Self {
+            let (_, spec) = spawned(&scene.host);
+            let handoff = handoff_of(&spec);
+            fs::create_dir_all(handoff.parent().expect("a folder")).expect("folder");
+            fs::write(&handoff, "## Summary\nDone.\n").expect("handoff");
+            let transcript = dir.join("session.jsonl");
+            fs::write(&transcript, "").expect("transcript");
+            Self {
+                scene,
+                handoff,
+                transcript,
+            }
+        }
+
+        fn hook(&self, event: &str) -> Option<Value> {
+            let payload = json!({"transcript_path": self.transcript});
+            let answer = wait_for(self.scene.hook(event, payload));
+            answer.expect("answered").reply
+        }
+
+        /// Appends `lines` to the transcript, stamped now.
+        fn tells(&self, lines: &[Value]) {
+            for line in lines {
+                let mut line = line.clone();
+                line["timestamp"] = json!(Timestamp::now().to_string());
+                append(&self.transcript, &format!("{line}\n"));
+            }
+        }
+
+        /// The terminal is still there once the run has looked at all it
+        /// was told: two more round trips through its loop, a poll apart.
+        fn keeps_its_terminal(&self) {
+            self.hook("statusline");
+            thread::sleep(TRANSCRIPT_POLL * 2);
+            self.hook("statusline");
+            self.hook("statusline");
+            if was_killed(&self.scene.host) {
+                // Ends the run, which a panic here would wait for.
+                self.scene.exit(0);
+                panic!("the terminal was ended");
+            }
+        }
+
+        fn loses_its_terminal(&self) {
+            let until = Instant::now() + PATIENCE;
+            while !was_killed(&self.scene.host) {
+                if Instant::now() > until {
+                    self.scene.exit(0);
+                    panic!("the terminal was never ended");
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            self.scene
+                .host
+                .exit(&self.scene.terminal, ExitReport::Signal("HUP".to_string()));
+        }
+    }
+
+    /// The outcome of the run that finished, and whether it exited instead.
+    fn done_as(events: &[PatchEvent]) -> Option<pb_core::Outcome> {
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PatchEvent::RunExited { .. })),
+            "a passed gate is a clean end: {events:#?}"
+        );
+        events.iter().find_map(|event| match event {
+            PatchEvent::RunDone { outcome, .. } => outcome.clone(),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_step_the_repos_stop_hook_sends_on_keeps_its_terminal() {
+        let mut goes_on = stops_ran();
+        goes_on["hookAdditionalContext"] = json!(["run the tests too"]);
+        // A hook that blocks, and one that gives the agent more.
+        for sent_on in [vec![hook_blocked(), stops_ran()], vec![goes_on]] {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let dir = tmp.path().canonicalize().expect("canonical");
+            let rig = Rig::new();
+
+            let events = carry_playing(&dir, &rig, |scene| {
+                let run = Stops::new(scene, &dir);
+                assert_eq!(run.hook("stop"), None);
+                run.tells(&sent_on);
+                run.keeps_its_terminal();
+
+                // The next stop is judged anew: this one is refused.
+                fs::remove_file(&run.handoff).expect("removed");
+                assert!(run.hook("stop").is_some());
+                run.tells(&[stops_ran()]);
+                run.keeps_its_terminal();
+                scene.ends_cleanly("prompt_input_exit");
+            });
+
+            assert!(!was_killed(&rig.host), "{sent_on:#?}\n{events:#?}");
+        }
+    }
+
+    #[test]
+    fn a_step_ends_once_no_stop_hook_sends_it_on() {
+        let at_the_limit = json!({"type": "system", "subtype": "informational",
+            "content": "A hook blocked the turn from ending 9 times in a row"});
+        // At once, after a block, and after all the blocks a hook gets.
+        let ends: [Vec<Vec<Value>>; 3] = [
+            vec![vec![stops_ran()]],
+            vec![vec![hook_blocked(), stops_ran()], vec![stops_ran()]],
+            vec![vec![hook_blocked(), stops_ran(), at_the_limit]],
+        ];
+        for stops in ends {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let dir = tmp.path().canonicalize().expect("canonical");
+            let rig = Rig::new();
+
+            let events = carry_playing(&dir, &rig, |scene| {
+                let run = Stops::new(scene, &dir);
+                for told in &stops {
+                    assert_eq!(run.hook("stop"), None);
+                    // Its hooks still run.
+                    run.keeps_its_terminal();
+                    run.tells(told);
+                }
+                run.loses_its_terminal();
+            });
+
+            assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+        }
+    }
+
+    #[test]
+    fn a_block_told_before_the_stop_is_heard_keeps_the_terminal() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            // The repo's hook was faster than Patchbay's.
+            run.tells(&[hook_blocked()]);
+            assert_eq!(run.hook("stop"), None);
+            run.tells(&[stops_ran()]);
+            run.keeps_its_terminal();
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!was_killed(&rig.host));
+    }
+
+    #[test]
+    fn an_interrupt_while_the_stop_hooks_run_keeps_the_terminal() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+        let interrupted = serde_json::from_str(include_str!(
+            "../../pb-harness/tests/fixtures/claude-code/2.1.296/transcript-interrupted.json"
+        ))
+        .expect("a JSON fixture");
+
+        carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            assert_eq!(run.hook("stop"), None);
+            run.tells(&[interrupted]);
+            run.keeps_its_terminal();
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!was_killed(&rig.host));
+    }
+
+    /// A reply of the model's, which only a turn that goes on has.
+    fn replied() -> Value {
+        json!({"type": "assistant", "message": {"id": "msg_1", "model": "claude-opus-4-1",
+               "content": [{"type": "text", "text": "On it."}],
+               "usage": {"input_tokens": 1, "output_tokens": 1}}})
+    }
+
+    /// A reply an API error stands in for.
+    fn api_failed() -> Value {
+        json!({"type": "assistant", "isApiErrorMessage": true,
+               "message": {"id": "msg_2", "model": "<synthetic>",
+                           "content": [{"type": "text", "text": "API Error"}]}})
+    }
+
+    /// Claude Code 2.1.358 doesn't write a `stop_hook_summary` for every
+    /// blocked stop: a first turn that waited for the network has none.
+    #[test]
+    fn qa_a_block_with_no_summary_says_nothing_of_the_next_stop() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            // Patchbay's own gate refuses the first stop.
+            let handoff = fs::read(&run.handoff).expect("read");
+            fs::remove_file(&run.handoff).expect("removed");
+            assert!(run.hook("stop").is_some());
+            run.tells(&[hook_blocked(), replied()]);
+            run.keeps_its_terminal();
+
+            fs::write(&run.handoff, handoff).expect("handoff");
+            assert_eq!(run.hook("stop"), None);
+            run.tells(&[stops_ran()]);
+            run.loses_its_terminal();
+        });
+
+        assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+    }
+
+    #[test]
+    fn qa_a_stop_that_passes_after_a_refused_one_ends_only_once_its_own_hooks_ran() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            let handoff = fs::read(&run.handoff).expect("read");
+            fs::remove_file(&run.handoff).expect("removed");
+            assert!(run.hook("stop").is_some());
+            // Written, and not read yet when the next stop comes.
+            run.tells(&[hook_blocked(), stops_ran(), replied()]);
+            fs::write(&run.handoff, handoff).expect("handoff");
+            assert_eq!(run.hook("stop"), None);
+            run.keeps_its_terminal();
+
+            run.tells(&[stops_ran()]);
+            run.loses_its_terminal();
+        });
+
+        assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+    }
+
+    #[test]
+    fn qa_a_sent_on_turn_that_is_cut_off_ends_with_the_next_clean_stop() {
+        let interrupted: Value = serde_json::from_str(include_str!(
+            "../../pb-harness/tests/fixtures/claude-code/2.1.296/transcript-interrupted.json"
+        ))
+        .expect("a JSON fixture");
+        // Before the hooks all ran, and in the turn that went on.
+        for cut_off in [
+            vec![hook_blocked(), interrupted.clone()],
+            vec![hook_blocked(), api_failed()],
+            vec![hook_blocked(), stops_ran(), replied(), interrupted],
+            vec![hook_blocked(), stops_ran(), api_failed()],
+        ] {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let dir = tmp.path().canonicalize().expect("canonical");
+            let rig = Rig::new();
+
+            let events = carry_playing(&dir, &rig, |scene| {
+                let run = Stops::new(scene, &dir);
+                assert_eq!(run.hook("stop"), None);
+                run.tells(&cut_off);
+                run.keeps_its_terminal();
+
+                // The person sends it on.
+                run.tells(&[replied()]);
+                assert_eq!(run.hook("stop"), None);
+                run.keeps_its_terminal();
+                run.tells(&[stops_ran()]);
+                run.loses_its_terminal();
+            });
+
+            assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+        }
+    }
+
     #[test]
     fn a_refused_stop_leaves_the_terminal_running() {
         let tmp = tempfile::tempdir().expect("temp dir");
@@ -1733,6 +2362,662 @@ mod tests {
             .position(|arg| arg == "--resume")
             .expect("--resume");
         assert_eq!(args[at + 1], session);
+    }
+
+    /// A run stopped with the daemon as its agent waits for a background
+    /// command: its session's transcript under `home` ends with that command.
+    struct LostATask {
+        home: PathBuf,
+        stopped: Stopped,
+    }
+
+    impl AgentRuns for LostATask {
+        fn run(&mut self, run: AgentRun, on: &mut dyn FnMut(AgentSignal)) -> AgentDone {
+            let transcript = transcript_path(&self.home, &run.spec.cwd, run.session.as_str());
+            fs::create_dir_all(transcript.parent().expect("a folder")).expect("folder");
+            let command = json!({"type": "assistant", "message": {"id": "m1", "model": "claude",
+                "content": [{"type": "tool_use", "id": "t1", "name": "Bash",
+                    "input": {"command": "sleep 600", "run_in_background": true}}]}});
+            fs::write(&transcript, format!("{}{command}\n", user_line("start")))
+                .expect("transcript");
+            self.stopped.run(run, on)
+        }
+    }
+
+    fn user_line(content: &str) -> String {
+        format!(
+            "{}\n",
+            json!({"type": "user", "timestamp": Timestamp::now().to_string(),
+                "message": {"role": "user", "content": content}})
+        )
+    }
+
+    /// What came of a Continue in [`continue_in_a_terminal`].
+    struct Continued {
+        /// The log at the end.
+        events: Vec<PatchEvent>,
+        /// The arguments its terminal was started with.
+        args: Vec<String>,
+        /// Whether the terminal was ended within the time it was watched.
+        ended: bool,
+    }
+
+    /// Continues a run the daemon's restart cut, in a real terminal runner whose
+    /// session lost a background task: its transcript gets the lines of that
+    /// once its terminal is up, then `appended`.
+    fn continue_in_a_terminal(appended: &str, watched: Duration) -> Continued {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let home = dir.join("home");
+        let rig = Rig::new();
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        )
+        .with_home(Some(home.clone()))
+        .with_taken_within(QA_WITHIN);
+        let mut before = LostATask {
+            home,
+            stopped: Stopped::default(),
+        };
+        let transcript = || {
+            let (_, spec) = spawned(&rig.host);
+            let at = spec.args.iter().position(|arg| arg == "--resume");
+            let session = &spec.args[at.expect("--resume") + 1];
+            transcript_path(&dir.join("home"), &spec.workdir, session)
+        };
+        let killed = || {
+            rig.host
+                .calls()
+                .iter()
+                .any(|call| matches!(call, Call::Kill { .. }))
+        };
+
+        thread::scope(|scope| {
+            let script = scope.spawn(|| {
+                let (id, _) = spawned(&rig.host);
+                append(&transcript(), &lost_task_lines());
+                append(&transcript(), appended);
+                let until = Instant::now() + watched;
+                while !killed() && Instant::now() < until {
+                    thread::sleep(Duration::from_millis(5));
+                }
+                let ended = killed();
+                rig.host.exit(&id, ExitReport::Signal("HUP".to_string()));
+                ended
+            });
+            let (events, _) = carry_rounds(
+                &dir,
+                vec![
+                    (&mut before, Before::Nothing),
+                    (&mut Never, Before::Nothing),
+                    (&mut claude, Before::Continue),
+                ],
+                None,
+            );
+            Continued {
+                events,
+                args: spawned(&rig.host).1.args,
+                ended: script.join().expect("the script"),
+            }
+        })
+    }
+
+    #[test]
+    fn continue_after_a_restart_reaches_a_session_that_had_a_background_task() {
+        let args = continue_in_a_terminal("", Duration::ZERO).args;
+
+        assert_eq!(
+            args[args.len() - 2..],
+            [
+                "--".to_string(),
+                pb_harness::claude_code::CARRY_ON.to_string()
+            ],
+            "{args:?}"
+        );
+    }
+
+    #[test]
+    fn a_continued_run_that_takes_no_turn_is_not_shown_as_running() {
+        let Continued { events, ended, .. } = continue_in_a_terminal("", PATIENCE);
+
+        assert!(ended, "the idle terminal stayed");
+        let continued = events
+            .iter()
+            .rposition(|event| matches!(event, PatchEvent::RunContinued { .. }))
+            .expect("continued");
+        let after = &events[continued..];
+        assert!(
+            after
+                .iter()
+                .any(|event| matches!(event, PatchEvent::RunExited { exit: None, .. })),
+            "{events:#?}"
+        );
+        let asked = after.iter().find_map(|event| match event {
+            PatchEvent::AskOpened {
+                why: Some(pb_core::Why::Exited),
+                text,
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        });
+        assert!(
+            asked.is_some_and(|text| text.contains("took no turn")),
+            "the ask doesn't say why: {asked:?}"
+        );
+    }
+
+    #[test]
+    fn a_continued_run_that_takes_a_turn_is_left_running() {
+        let line = user_line(pb_harness::claude_code::CARRY_ON);
+
+        let ended = continue_in_a_terminal(&line, 2 * QA_WITHIN).ended;
+
+        assert!(!ended, "a working session's terminal was ended");
+    }
+
+    /// A resumed session as `script` plays it, in a terminal runner that gives
+    /// it [`QA_WITHIN`] to take a turn: `program` is launched with `message` on a
+    /// transcript that ends with `before`.
+    struct Resumed<'a> {
+        program: Option<PathBuf>,
+        message: &'a str,
+        before: String,
+    }
+
+    impl Default for Resumed<'_> {
+        fn default() -> Self {
+            Self {
+                program: None,
+                message: pb_harness::claude_code::CARRY_ON,
+                before: user_line("start"),
+            }
+        }
+    }
+
+    /// Long enough for a script thread that a loaded machine holds up.
+    const QA_WITHIN: Duration = Duration::from_secs(2);
+
+    impl Resumed<'_> {
+        fn play(self, rig: &Rig, script: impl FnOnce(&Scene, &Path) + Send) -> ShellEnd {
+            let session = rig.session.as_str().to_string();
+            let transcript = transcript_path(rig.home.path(), &rig.cwd(), &session);
+            fs::create_dir_all(transcript.parent().expect("a folder")).expect("folder");
+            fs::write(&transcript, &self.before).expect("transcript");
+            let mut run = rig.run(&["--resume", &session, "--", self.message]);
+            if let Some(program) = self.program {
+                run.spec.program = program;
+            }
+            let environment = StepEnvironment::fixed(Vec::new());
+            let hooks = Hooks {
+                socket: PathBuf::from("/tmp/patchbayd.sock"),
+                tokens: Box::new(Tokens(rig.calls.clone())),
+            };
+            let mut claude = TerminalClaude::new(
+                &*rig.host,
+                rig.runtime.handle().clone(),
+                &environment,
+                &rig.ending,
+                hooks,
+            )
+            .with_home(Some(rig.home.path().to_path_buf()))
+            .with_typed(rig.typed.clone())
+            .with_taken_within(QA_WITHIN);
+            thread::scope(|scope| {
+                scope.spawn(|| {
+                    let (terminal, _) = spawned(&rig.host);
+                    let scene = Scene {
+                        host: rig.host.clone(),
+                        terminal,
+                        calls: rig.calls.clone(),
+                    };
+                    script(&scene, &transcript);
+                });
+                claude
+                    .run(run, &mut |signal| {
+                        if let AgentSignal::Hook(call) = signal {
+                            let _ = call.reply.send(Ok(RunHookResult::new(None)));
+                        }
+                    })
+                    .end
+            })
+        }
+    }
+
+    /// Whether the terminal was ended while its session drew, for twice the time
+    /// a turn may take; then its program exits.
+    fn ended_while_drawing(scene: &Scene) -> bool {
+        draws(scene, 2 * QA_WITHIN);
+        let ended = was_killed(&scene.host);
+        scene
+            .host
+            .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        ended
+    }
+
+    /// Draws as Claude Code does at work, only faster, for `time` or until the
+    /// terminal is ended.
+    fn draws(scene: &Scene, time: Duration) {
+        let until = Instant::now() + time;
+        while !was_killed(&scene.host) && Instant::now() < until {
+            scene.print(&"*".repeat(100));
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Whether the terminal was ended by twice the time a turn may take; then
+    /// its program exits, so the run ends whatever the answer.
+    fn qa_ended(scene: &Scene) -> bool {
+        let until = Instant::now() + 2 * QA_WITHIN;
+        while !was_killed(&scene.host) && Instant::now() < until {
+            thread::sleep(Duration::from_millis(5));
+        }
+        let ended = was_killed(&scene.host);
+        scene
+            .host
+            .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        ended
+    }
+
+    /// What Claude Code 2.1.358 writes as it resumes a session that lost a
+    /// background task, before any message.
+    fn lost_task_lines() -> String {
+        let task = "<task-notification>\n<task-id>b</task-id>\n</task-notification>";
+        [
+            json!({"type": "queue-operation", "operation": "enqueue", "content": task}),
+            json!({"type": "queue-operation", "operation": "dequeue"}),
+            json!({"type": "assistant", "message": {"model": "<synthetic>",
+                "content": [{"type": "text", "text": "No response requested."}]}}),
+            json!({"type": "user", "message": {"role": "user", "content": task}}),
+        ]
+        .iter()
+        .map(|line| format!("{line}\n"))
+        .collect()
+    }
+
+    // Seen with Claude Code 2.1.358: `claude --resume <id> -- /compact` writes
+    // no line for the command until the summary is there, which takes a long
+    // session minutes.
+    #[test]
+    fn qa_a_continue_with_compact_is_not_ended_while_it_compacts() {
+        let rig = Rig::new();
+        let mut ended = None;
+        let resumed = Resumed {
+            message: "/compact",
+            ..Resumed::default()
+        };
+
+        resumed.play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            ended = Some(ended_while_drawing(scene));
+        });
+
+        assert_eq!(ended, Some(false), "ended a session that was compacting");
+    }
+
+    // As Claude Code 2.1.358 writes it: the message left the queue at once, and
+    // its `user` line comes only when the person's own `SessionStart` hooks
+    // are done.
+    #[test]
+    fn qa_a_message_held_by_a_session_start_hook_is_not_ended() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            for operation in ["enqueue", "dequeue"] {
+                let line = json!({"type": "queue-operation", "operation": operation,
+                    "timestamp": Timestamp::now().to_string()});
+                append(transcript, &format!("{line}\n"));
+            }
+            ended = Some(ended_while_drawing(scene));
+        });
+
+        assert_eq!(ended, Some(false), "ended a session that has its message");
+    }
+
+    // Measured with Claude Code 2.1.358 behind a `SessionStart` hook, with
+    // `prefersReducedMotion`: 531 bytes in 10 s, and 63 once at its prompt.
+    #[test]
+    fn a_session_with_reduced_motion_is_told_from_an_idle_one() {
+        let start = Instant::now();
+        let window = Duration::from_secs(10);
+        let mut untaken = Untaken::from(start, 3 * window);
+
+        let mut idle_after = |windows: u32, drawn| {
+            untaken.drawn = drawn;
+            untaken.idle(start + windows * window)
+        };
+
+        assert!(!idle_after(1, 63), "its time isn't over");
+        assert!(!idle_after(2, 63), "its time isn't over");
+        assert!(!idle_after(3, 531), "it draws");
+        assert!(!idle_after(4, 531), "it draws");
+        assert!(idle_after(5, 63), "it is still");
+    }
+
+    /// Whether a session that wrote `output`, one write each, and then drew
+    /// `drawn` bytes in every window is idle once its time is over.
+    fn idle_after_writing(output: &[&[u8]], drawn: usize) -> bool {
+        let start = Instant::now();
+        let window = Duration::from_secs(10);
+        let mut untaken = Untaken::from(start, 3 * window);
+        for bytes in output {
+            untaken.shown(bytes);
+        }
+        [1, 2, 3].map(|windows| {
+            untaken.drawn = drawn;
+            untaken.idle(start + windows * window)
+        })[2]
+    }
+
+    #[test]
+    fn a_title_of_a_session_at_work_keeps_it_though_it_draws_little() {
+        for title in ["\x1b]0;◐ Claude Code\x07", "\x1b]2;◑ Claude Code\x1b\\"] {
+            assert!(!idle_after_writing(&[title.as_bytes()], 0), "{title:?}");
+        }
+    }
+
+    #[test]
+    fn the_last_title_decides() {
+        let (work, prompt) = ("\x1b]0;◐ Claude Code\x07", "\x1b]0;✳ Claude Code\x07");
+
+        assert!(idle_after_writing(
+            &[work.as_bytes(), prompt.as_bytes()],
+            9000
+        ));
+        assert!(!idle_after_writing(
+            &[prompt.as_bytes(), work.as_bytes()],
+            0
+        ));
+        assert!(!idle_after_writing(
+            &[format!("{prompt}{work}").as_bytes()],
+            0
+        ));
+    }
+
+    #[test]
+    fn a_title_split_anywhere_over_two_writes_is_read() {
+        let title = "text\x1b]0;✳ Claude Code\x07text".as_bytes();
+
+        for at in 0..=title.len() {
+            let (first, second) = title.split_at(at);
+            assert!(idle_after_writing(&[first, second], 9000), "split at {at}");
+        }
+    }
+
+    // A dialog sets no title, nor does a person who turned them off.
+    #[test]
+    fn without_a_title_that_tells_what_it_draws_decides() {
+        for output in [
+            "",
+            "✳ no title",
+            "\x1b]0;my shell\x07",
+            "\x1b]0;✳ Claude Code\x07\x1b]0;\x07",
+            "\x1b]8;;✳\x07",
+        ] {
+            assert!(idle_after_writing(&[output.as_bytes()], 250), "{output:?}");
+            assert!(!idle_after_writing(&[output.as_bytes()], 251), "{output:?}");
+        }
+    }
+
+    #[test]
+    fn a_session_that_stops_drawing_with_no_turn_is_ended() {
+        let rig = Rig::new();
+        let mut ended = (None, None);
+
+        let end = Resumed::default().play(&rig, |scene, _| {
+            draws(scene, QA_WITHIN * 3 / 2);
+            ended.0 = Some(was_killed(&scene.host));
+            // What Claude Code draws at an idle prompt in half a minute.
+            scene.print(&"*".repeat(63));
+            ended.1 = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, (Some(false), Some(true)));
+        assert!(matches!(end, ShellEnd::Unread(_)), "{end:?}");
+    }
+
+    // Measured with Claude Code 2.1.358 and `statusLine.refreshInterval: 1` in
+    // the person's settings, which Patchbay's own `statusLine` doesn't undo: at
+    // its prompt it draws 417 to 584 bytes in 10 s, as much as one at work with
+    // `prefersReducedMotion`. Its title does tell them apart: `✳` at the prompt,
+    // `◐` or `◑` behind a hook and while it compacts.
+    #[test]
+    fn qa_an_idle_session_whose_status_line_has_a_clock_is_ended() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            scene.print("\x1b]0;✳ Claude Code\x07");
+            let until = Instant::now() + 3 * QA_WITHIN;
+            let mut second = 0;
+            while !was_killed(&scene.host) && Instant::now() < until {
+                let path = json!({"transcript_path": transcript});
+                let _ = wait_for(scene.hook("statusline", path));
+                scene.print(&format!(
+                    "\x1b[H\r\x1b[9C\x1b[47B\x1b[38;2;168;168;168m{}\x1b[39m\x1b[50;1H\x1b[46;3H",
+                    second % 10
+                ));
+                second += 1;
+                // A second, in a session that gets `QA_WITHIN` and not 30 s.
+                thread::sleep(QA_WITHIN / 30);
+            }
+            ended = Some(was_killed(&scene.host));
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert_eq!(ended, Some(true), "an idle session is shown as running");
+    }
+
+    #[test]
+    fn qa_a_turn_that_came_late_keeps_a_session_that_then_sits_still() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            draws(scene, QA_WITHIN * 3 / 2);
+            append(transcript, &user_line("go on"));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false), "ended a session that took its turn");
+    }
+
+    #[test]
+    fn qa_only_the_last_window_decides_and_the_limit_itself_is_idle() {
+        let start = Instant::now();
+        let window = Duration::from_secs(10);
+        let idle = |drawn: [usize; 3]| {
+            let mut untaken = Untaken::from(start, 3 * window);
+            let mut windows = 0;
+            drawn.map(|bytes| {
+                windows += 1;
+                untaken.drawn = bytes;
+                untaken.idle(start + windows * window)
+            })
+        };
+
+        assert_eq!(idle([9000, 9000, IDLE_DRAWS]), [false, false, true]);
+        assert_eq!(idle([0, 0, IDLE_DRAWS + 1]), [false, false, false]);
+    }
+
+    // Seen with Claude Code 2.1.358: while a person types at its prompt the
+    // title stays `✳`, and each key redraws, about 1000 bytes in 10 s.
+    #[test]
+    fn qa_a_session_a_person_is_typing_into_is_not_ended() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            scene.print("\x1b]0;✳ Claude Code\x07");
+            let until = Instant::now() + 2 * QA_WITHIN;
+            while !was_killed(&scene.host) && Instant::now() < until {
+                rig.typed.sent(scene.terminal, b"a");
+                scene.print(&"a".repeat(40));
+                thread::sleep(Duration::from_millis(20));
+            }
+            ended = Some(was_killed(&scene.host));
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert_eq!(ended, Some(false), "ended while a person was typing");
+    }
+
+    /// Whether a session at its prompt is ended when a client sends it `input`
+    /// once and then nothing more.
+    fn ended_after_input(input: &str) -> bool {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, _| {
+            scene.print("\x1b]0;✳ Claude Code\x07");
+            rig.typed.sent(scene.terminal, input.as_bytes());
+            ended = Some(qa_ended(scene));
+        });
+
+        ended.expect("the script ran")
+    }
+
+    #[test]
+    fn a_session_a_person_typed_into_once_is_not_ended_while_they_think() {
+        assert!(!ended_after_input("a"));
+    }
+
+    #[test]
+    fn a_session_that_only_got_a_focus_report_is_ended() {
+        assert!(ended_after_input("\x1b[I"));
+    }
+
+    // The titles Claude Code 2.1.358 sets as it starts behind a hook, between
+    // other sequences, one byte a write.
+    #[test]
+    fn qa_the_titles_of_a_start_behind_a_hook_are_read_byte_by_byte() {
+        let start = "\x1b[?2004h\x1b]0;Claude Code\x07\x1b]0;✳ Claude Code\x07\x1b[2J\
+            \x1b]8;;https://a.b\x1b\\link\x1b]8;;\x1b\\\x1b]0;◐ Claude Code\x07";
+        let done = format!("{start}\x1b[H\x1b]0;✳ Claude Code\x1b\\\x1b]9;4;0;\x07");
+        let bytes = |text: &str| -> Vec<Vec<u8>> { text.bytes().map(|b| vec![b]).collect() };
+
+        for (text, idle) in [(start, false), (done.as_str(), true)] {
+            let bytes = bytes(text);
+            let writes: Vec<&[u8]> = bytes.iter().map(Vec::as_slice).collect();
+            assert_eq!(idle_after_writing(&writes, 0), idle, "few bytes drawn");
+            assert_eq!(idle_after_writing(&writes, 9000), idle, "many bytes drawn");
+        }
+    }
+
+    #[test]
+    fn qa_a_slow_version_check_does_not_count_against_the_session() {
+        let rig = Rig::new();
+        let program = rig.home.path().join("claude");
+        let slow = QA_WITHIN.as_secs() + 1;
+        let script = format!("sleep {slow}\necho '2.1.358 (Claude Code)'\n");
+        program::write(&program, script).expect("program");
+        let mut ended = None;
+        let resumed = Resumed {
+            program: Some(program),
+            ..Resumed::default()
+        };
+
+        resumed.play(&rig, |scene, transcript| {
+            append(transcript, &user_line("go on"));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false), "ended before its time was over");
+    }
+
+    #[test]
+    fn qa_what_a_resume_writes_and_a_statusline_are_no_turn() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        let end = Resumed::default().play(&rig, |scene, transcript| {
+            append(transcript, &lost_task_lines());
+            let path = json!({"transcript_path": transcript});
+            let _ = wait_for(scene.hook("statusline", path));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(true), "an idle session stayed");
+        assert!(matches!(end, ShellEnd::Unread(_)), "{end:?}");
+    }
+
+    #[test]
+    fn qa_a_stop_or_a_permission_shows_a_turn_the_transcript_does_not() {
+        for event in ["stop", "permission-request"] {
+            let rig = Rig::new();
+            let mut ended = None;
+
+            Resumed::default().play(&rig, |scene, _| {
+                let _ = wait_for(scene.hook(event, json!({})));
+                ended = Some(qa_ended(scene));
+            });
+
+            assert_eq!(ended, Some(false), "{event}");
+        }
+    }
+
+    #[test]
+    fn qa_a_message_after_a_line_the_restart_cut_is_a_turn() {
+        let rig = Rig::new();
+        let mut ended = None;
+        let resumed = Resumed {
+            before: format!("{}{{\"type\":\"assis", user_line("start")),
+            ..Resumed::default()
+        };
+
+        resumed.play(&rig, |scene, transcript| {
+            append(transcript, &user_line("go on"));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false));
+    }
+
+    #[test]
+    fn qa_a_message_after_a_clear_is_a_turn() {
+        let rig = Rig::new();
+        let mut ended = None;
+
+        Resumed::default().play(&rig, |scene, transcript| {
+            let cleared = transcript.with_file_name("another.jsonl");
+            append(&cleared, &user_line("something else"));
+            let path = json!({"transcript_path": cleared});
+            let _ = wait_for(scene.hook("statusline", path));
+            ended = Some(qa_ended(scene));
+        });
+
+        assert_eq!(ended, Some(false));
+    }
+
+    #[test]
+    fn qa_an_idle_session_the_daemon_stops_with_is_stopped_not_exited() {
+        let rig = Rig::new();
+
+        let end = Resumed::default().play(&rig, |scene, _| {
+            until("the idle terminal is ended", || was_killed(&scene.host));
+            rig.ending.end_for_close();
+            scene
+                .host
+                .exit(&scene.terminal, ExitReport::Signal("HUP".to_string()));
+        });
+
+        assert!(matches!(end, ShellEnd::Stopped), "{end:?}");
     }
 
     #[test]
@@ -2052,12 +3337,7 @@ mod tests {
 
         /// A permission request, once its ask is in the queue.
         fn ask_permission(&self) -> oneshot::Receiver<Result<RunHookResult, pb_proto::RpcError>> {
-            let hook = self.scene.hook(
-                "permission-request",
-                json!({"session_id": "s", "tool_name": "Bash",
-                    "tool_input": {"command": "ls"}, "cwd": "/work",
-                    "permission_mode": "default"}),
-            );
+            let hook = self.permission_request();
             until("a permission ask", || self.desk.has_permission_ask());
             hook
         }
@@ -2070,13 +3350,14 @@ mod tests {
         }
     }
 
-    /// Ends the terminal of a script that panicked, so its test fails rather
-    /// than waits for ever.
-    struct EndsOnPanic<'a>(&'a Scene);
+    /// Ends the run of a script that panicked, with no session resumed after
+    /// it, so its test fails rather than waits for ever.
+    struct EndsOnPanic<'a>(&'a Scene, &'a Ending);
 
     impl Drop for EndsOnPanic<'_> {
         fn drop(&mut self) {
             if thread::panicking() {
+                self.1.end();
                 self.0.exit(1);
             }
         }
@@ -2123,7 +3404,9 @@ mod tests {
             &rig.ending,
             hooks,
         )
-        .with_home(Some(rig.home.path().to_path_buf()));
+        .with_home(Some(rig.home.path().to_path_buf()))
+        .with_taken_within(rig.within)
+        .with_typed(rig.typed.clone());
         let desk = Desk::default();
         let mut clients = desk.clone();
         thread::scope(|scope| {
@@ -2139,7 +3422,7 @@ mod tests {
                     .iter()
                     .position(|arg| arg == "--session-id")
                     .expect("--session-id");
-                let _ends = EndsOnPanic(&scene);
+                let _ends = EndsOnPanic(&scene, &rig.ending);
                 script(&Playing {
                     scene: &scene,
                     desk,
@@ -2171,6 +3454,587 @@ mod tests {
             fs::write(&self.handoff, format!("## Summary\n{summary}\n")).expect("handoff");
             let reply = wait_for(self.scene.hook("stop", json!({})));
             assert_eq!(reply.expect("answered").reply, None, "the stop is let go");
+        }
+    }
+
+    impl Playing<'_> {
+        /// Claude Code takes `prompt`: its `UserPromptSubmit` fires.
+        fn takes(&self, prompt: &str) {
+            let reply = wait_for(
+                self.scene
+                    .hook("user-prompt-submit", json!({"prompt": prompt})),
+            );
+            assert_eq!(reply.expect("answered").reply, None, "nothing is added");
+        }
+
+        /// Stops, then gets Changes whose comments Claude Code hasn't taken yet.
+        fn comments_wait(&self) {
+            self.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(self.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&self.scene.host).len() >= 2);
+        }
+
+        /// Claude Code asks permission for a tool; the reply is what it waits on.
+        fn permission_request(
+            &self,
+        ) -> oneshot::Receiver<Result<RunHookResult, pb_proto::RpcError>> {
+            self.scene.hook(
+                "permission-request",
+                json!({"session_id": "s", "tool_name": "Bash",
+                    "tool_input": {"command": "ls"}, "cwd": "/work",
+                    "permission_mode": "default"}),
+            )
+        }
+    }
+
+    fn enters(host: &FakeHost) -> usize {
+        written(host).iter().filter(|bytes| *bytes == b"\r").count()
+    }
+
+    fn resumed_with_the_comments(host: &FakeHost, first: TerminalId) -> TerminalId {
+        let mut relaunch = None;
+        until("the session resumed", || {
+            relaunch = host.calls().into_iter().find_map(|call| match call {
+                Call::Spawn { id, spec } if id != first => Some((id, spec)),
+                _ => None,
+            });
+            relaunch.is_some()
+        });
+        let (second, spec) = relaunch.expect("a second terminal");
+        // Ended first: an assertion that fails leaves no run waiting.
+        host.exit(&second, ExitReport::Code(1));
+        assert!(spec.args.iter().any(|arg| arg == "--resume"), "{spec:?}");
+        assert!(
+            spec.args.iter().any(|arg| arg.contains("rename X")),
+            "{spec:?}"
+        );
+        second
+    }
+
+    #[test]
+    fn changes_claude_never_took_are_sent_again() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(3);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+
+            until("Enter pressed again", || enters(&run.scene.host) == 2);
+            assert_eq!(run.logged("TerminalStarted"), 1, "not taken yet");
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
+    // `/model` opens a picker and fires no hook: an Enter would pick from it.
+    #[test]
+    fn changes_that_are_a_command_get_no_second_enter() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(3);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("/model rename X")), Ok(()));
+
+            run.dies_killed();
+            assert_eq!(enters(&run.scene.host), 1, "an Enter would pick a model");
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
+    #[test]
+    fn changes_count_once_claude_took_them() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
+            run.a_moment();
+            assert_eq!(run.logged("TerminalStarted"), 1, "not taken yet");
+
+            run.takes("rename X");
+
+            until("the run live again", || run.logged("TerminalStarted") == 2);
+            run.scene.exit(1);
+        });
+    }
+
+    #[test]
+    fn a_background_tasks_notification_is_not_the_comments_taken() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
+
+            run.takes("<task-notification>\n<task-id>b</task-id>");
+
+            run.a_moment();
+            assert_eq!(run.logged("TerminalStarted"), 1, "not taken yet");
+            run.takes("rename X");
+            until("the run live again", || run.logged("TerminalStarted") == 2);
+            run.scene.exit(1);
+        });
+    }
+
+    #[test]
+    fn no_enter_is_pressed_while_a_permission_is_asked_for() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            let _hook = run.permission_request();
+            // A tool that ran beside it answers nothing.
+            let _ran = run.scene.hook("post-tool-use", json!({}));
+
+            run.dies_killed();
+            assert_eq!(enters(&run.scene.host), 1, "an Enter would grant it");
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
+    // They see the dialog, and what is in the input box is theirs to send.
+    #[test]
+    fn a_terminal_a_person_types_into_is_left_to_them() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            rig.typed.sent(run.scene.terminal, b"and");
+            let _hook = run.permission_request();
+            run.a_moment();
+
+            assert_eq!(enters(&run.scene.host), 1, "their draft stays theirs");
+            assert!(!was_killed(&run.scene.host));
+            run.takes("rename Xand");
+            until("the run live again", || run.logged("TerminalStarted") == 2);
+            run.scene.exit(1);
+        });
+    }
+
+    #[test]
+    fn a_message_in_the_session_tab_counts_a_reviewed_run_as_working() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            until("idle", || running() == 0);
+
+            run.takes("one more thing");
+
+            assert_eq!(running(), 1, "claude works again");
+            run.stops("Did that.");
+            until("idle again", || running() == 0);
+            run.scene.exit(1);
+        });
+    }
+
+    #[test]
+    fn a_reviewed_run_interrupted_in_the_session_tab_idles_again() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            until("idle", || running() == 0);
+            run.takes("one more thing");
+            assert_eq!(running(), 1, "claude works again");
+
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED, Some(Timestamp::now())),
+            );
+
+            until("idle again", || running() == 0);
+            run.scene.exit(1);
+        });
+    }
+
+    // Esc with a message queued: Claude Code goes on with that one at once,
+    // and its hook is heard before the interrupt's line is read.
+    #[test]
+    fn a_message_after_the_interrupt_keeps_a_reviewed_run_working() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            let interrupted = Timestamp::now();
+            run.takes("one more thing");
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED, Some(interrupted)),
+            );
+
+            until("the line read", || run.logged("Interrupted") == 1);
+            run.a_moment();
+            assert_eq!(running(), 1, "claude works on the message");
+            run.scene.exit(1);
+        });
+    }
+
+    // ── qa: comments that wait to be taken (#510) ────────────────────────
+
+    // A turn of Claude Code's own (a background task ended) can ask while the
+    // comments' Enter was lost. The run isn't live, so the queue can't show it.
+    #[test]
+    fn qa_a_permission_asked_while_the_comments_wait_resumes_with_them() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            run.takes("<task-notification>\n<task-id>b</task-id>");
+            let _hook = run.permission_request();
+
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+
+        assert_eq!(exits(&events), 1, "only the second terminal's");
+    }
+
+    // A client's interrupt, not a person's typing: nobody has to be at the
+    // terminal to send what is in its input box.
+    #[test]
+    fn qa_an_interrupt_while_the_comments_wait_doesnt_strand_the_run() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(1);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            let told = wait_for(run.desk.interrupt(Some("p1/work#1"), Via::Cli));
+            assert!(told.is_ok(), "{told:?}");
+
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
+    #[test]
+    fn qa_a_terminal_that_ends_while_the_comments_wait_resumes_with_them() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            run.scene.exit(1);
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+
+        assert_eq!(
+            count(&events, |e| matches!(e, PatchEvent::RunContinued { .. })),
+            1
+        );
+        assert_eq!(exits(&events), 1, "only the second terminal's");
+    }
+
+    #[test]
+    fn qa_comments_taken_as_the_program_exits_are_not_sent_twice() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            let _hook = run
+                .scene
+                .hook("user-prompt-submit", json!({"prompt": "rename X"}));
+            run.scene.exit(1);
+        });
+
+        let spawns = rig
+            .host
+            .calls()
+            .into_iter()
+            .filter(|call| matches!(call, Call::Spawn { .. }))
+            .count();
+        assert_eq!((spawns, exits(&events)), (1, 1), "{events:#?}");
+    }
+
+    #[test]
+    fn qa_a_stop_while_the_comments_wait_neither_takes_them_nor_asks_again() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            run.stops("The turn before.");
+            run.a_moment();
+            assert_eq!(run.logged("TerminalStarted"), 1, "not taken");
+            assert!(run.desk.review_ask().is_none());
+            assert!(!was_killed(&run.scene.host));
+
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            run.stops("Renamed.");
+            until("asked again", || run.desk.review_ask().is_some());
+            assert_eq!(run.desk.review(ReviewAnswer::Approve, None), Ok(()));
+            run.dies_killed();
+        });
+    }
+
+    #[test]
+    fn qa_a_draft_from_before_changes_doesnt_keep_the_comments_waiting() {
+        let (_tmp, dir) = carried_dir();
+        let mut rig = Rig::new();
+        rig.within = Duration::from_secs(1);
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            rig.typed.sent(run.scene.terminal, b"a draft");
+            run.comments_wait();
+            run.dies_killed();
+            resumed_with_the_comments(&run.scene.host, run.scene.terminal);
+        });
+    }
+
+    #[test]
+    fn qa_messages_under_review_count_the_run_once() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.takes("before any review");
+            assert_eq!(running(), 1, "counted since its start");
+            run.stops("Done.");
+            until("idle", || running() == 0);
+            run.takes("one");
+            run.takes("two");
+            assert_eq!(running(), 1);
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("typed", || written(&run.scene.host).len() == 2);
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            assert_eq!(running(), 1);
+            run.stops("Renamed.");
+            until("idle again", || running() == 0);
+            run.scene.exit(1);
+        });
+        assert_eq!(running(), 0);
+    }
+
+    // The question's hook is let go, the session resumed, and what the resumed
+    // one asks reaches the queue: only the first terminal's dialog was unseen.
+    #[test]
+    fn qa_a_question_while_the_comments_wait_resumes_and_the_next_ask_is_queued() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            let question = run.scene.hook(
+                "question",
+                json!({"session_id": "s", "tool_name": "AskUserQuestion",
+                    "tool_input": {"questions": [{"question": "Which?", "header": "Which",
+                        "multiSelect": false, "options": [
+                            {"label": "A", "description": "a"},
+                            {"label": "B", "description": "b"}]}]}}),
+            );
+            assert_eq!(wait_for(question).expect("answered").reply, None);
+            run.dies_killed();
+
+            let mut second = None;
+            until("the session resumed", || {
+                second = rig.host.calls().into_iter().find_map(|call| match call {
+                    Call::Spawn { id, .. } if id != run.scene.terminal => Some(id),
+                    _ => None,
+                });
+                second.is_some()
+            });
+            until("live again", || run.logged("TerminalStarted") == 2);
+            let resumed = Scene {
+                host: rig.host.clone(),
+                terminal: second.expect("a second terminal"),
+                calls: rig.calls.clone(),
+            };
+            let _ends = EndsOnPanic(&resumed, &rig.ending);
+            let _hook = run.ask_permission();
+            resumed.exit(1);
+        });
+
+        assert_eq!(exits(&events), 1, "{events:#?}");
+    }
+
+    // The Enter was lost and a client interrupts: the next Enter still sends
+    // the comments, in the same terminal, and the run goes on to its review.
+    #[test]
+    fn qa_an_enter_after_an_interrupt_still_sends_the_comments() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.comments_wait();
+            for _ in 0..2 {
+                let told = wait_for(run.desk.interrupt(None, Via::Cli));
+                assert!(told.is_ok(), "{told:?}");
+            }
+            until("Enter pressed again", || enters(&run.scene.host) == 2);
+            let last = written(&run.scene.host).pop();
+            assert_eq!(last.as_deref(), Some(b"\r".as_slice()));
+
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            assert!(!was_killed(&run.scene.host));
+            run.stops("Renamed.");
+            until("asked again", || run.desk.review_ask().is_some());
+            run.scene.exit(1);
+        });
+    }
+
+    // Interrupted under review by a client, in a tool use: idle once, then
+    // Changes, a message and a stop count it as any other run.
+    #[test]
+    fn qa_a_clients_interrupt_under_review_idles_the_run_until_its_changes() {
+        use crate::carry::agent::running;
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            until("idle", || running() == 0);
+            run.takes("one more thing");
+            let _hook = run.ask_permission();
+            let told = wait_for(run.desk.interrupt(None, Via::App));
+            assert!(told.is_ok(), "{told:?}");
+            let line = interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(Timestamp::now()));
+            append(&run.transcript, &line);
+            until("idle again", || running() == 0);
+            until("the permission closed", || !run.desk.has_permission_ask());
+            assert!(run.desk.review_ask().is_some(), "still to be reviewed");
+
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("Enter", || enters(&run.scene.host) == 1);
+            assert_eq!(running(), 0, "not taken yet");
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            assert_eq!(running(), 1);
+            // The first interrupt's line, once more, is not this turn's.
+            append(&run.transcript, &line);
+            run.a_moment();
+            assert_eq!(running(), 1);
+            run.stops("Renamed.");
+            until("idle at last", || running() == 0);
+            run.scene.exit(1);
+        });
+        assert_eq!(running(), 0);
+    }
+
+    // A permission is in the queue under review (a message in the Session tab
+    // asked it), and the person answers the review first.
+    #[test]
+    fn qa_changes_with_a_permission_already_in_the_queue_dont_answer_it() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        carry_live_step(&dir, &rig, REVIEWED, |run| {
+            run.stops("Done.");
+            run.takes("one more thing");
+            let _hook = run.ask_permission();
+            let changes = ReviewAnswer::Changes { fresh: false };
+            let told = run.desk.review(changes, Some("rename X"));
+            assert!(told.is_err_and(|why| why.contains("answer that first")));
+            run.a_moment();
+            assert_eq!(enters(&run.scene.host), 0, "an Enter would grant it");
+
+            // Answered, it is no reason to give up on the comments.
+            let permission = run.desk.permission_ask().expect("still open").id;
+            assert_eq!(run.chooses(permission, "deny"), Ok(()));
+            let changes = ReviewAnswer::Changes { fresh: false };
+            assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            until("Enter", || enters(&run.scene.host) == 1);
+            run.a_moment();
+            assert!(!was_killed(&run.scene.host));
+            run.takes("rename X");
+            until("live again", || run.logged("TerminalStarted") == 2);
+            run.scene.exit(1);
+        });
+    }
+
+    /// Changes whose comments wait as the daemon stops, then the patch carried
+    /// again with `before` done first: what it launches, and the log.
+    fn qa_cut_while_the_comments_wait(before: Before) -> (Stopped, Vec<PatchEvent>) {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+        let environment = StepEnvironment::fixed(Vec::new());
+        let hooks = Hooks {
+            socket: dir.join("patchbayd.sock"),
+            tokens: Box::new(Tokens(rig.calls.clone())),
+        };
+        let mut claude = TerminalClaude::new(
+            &*rig.host,
+            rig.runtime.handle().clone(),
+            &environment,
+            &rig.ending,
+            hooks,
+        );
+        let desk = Desk::default();
+        let mut clients = desk.clone();
+        let mut after = Stopped::default();
+        let events = thread::scope(|scope| {
+            scope.spawn(|| {
+                let (id, spec) = spawned(&rig.host);
+                let scene = Scene {
+                    host: rig.host.clone(),
+                    terminal: id,
+                    calls: rig.calls.clone(),
+                };
+                let _ends = EndsOnPanic(&scene, &rig.ending);
+                let run = Playing {
+                    scene: &scene,
+                    desk,
+                    dir: &dir,
+                    transcript: PathBuf::new(),
+                    handoff: handoff_of(&spec),
+                };
+                run.comments_wait();
+                let _ = rig.ending.end();
+                run.dies_killed();
+            });
+            let rounds: Vec<(&mut dyn AgentRuns, Before)> =
+                vec![(&mut claude, Before::Nothing), (&mut after, before)];
+            carry_step_rounds(
+                &dir,
+                None,
+                (REVIEWED, &mut Passes),
+                rounds,
+                Some(&mut clients),
+            )
+            .0
+        });
+        (after, events)
+    }
+
+    #[test]
+    fn qa_a_restart_or_a_pause_while_the_comments_wait_resumes_with_them() {
+        for before in [Before::Nothing, Before::PauseResume] {
+            let (after, events) = qa_cut_while_the_comments_wait(before);
+
+            let relaunch = after.launched.first().expect("the session resumed");
+            let args = &relaunch.spec.args;
+            assert!(args.iter().any(|arg| arg == "--resume"), "{args:?}");
+            assert!(args.iter().any(|arg| arg.contains("rename X")), "{args:?}");
+            assert_eq!(exits(&events), 0, "{events:#?}");
         }
     }
 
@@ -2287,6 +4151,7 @@ mod tests {
             until("the comments typed", || {
                 written(&run.scene.host) == [b"\x1b[200~rename X\x1b[201~".to_vec(), b"\r".to_vec()]
             });
+            run.takes("rename X");
             until("the run live again", || run.logged("TerminalStarted") == 2);
             assert!(run.desk.review_ask().is_none());
             assert!(!was_killed(&run.scene.host));
@@ -2441,6 +4306,7 @@ mod tests {
 
             let changes = ReviewAnswer::Changes { fresh: false };
             assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            run.takes("rename X");
             until("working again", || running() == 1);
             run.stops("Renamed.");
             until("idle again", || running() == 0);
@@ -2506,7 +4372,7 @@ mod tests {
                     terminal: id,
                     calls: rig.calls.clone(),
                 };
-                let _ends = EndsOnPanic(&scene);
+                let _ends = EndsOnPanic(&scene, &rig.ending);
                 let handoff = handoff_of(&spec);
                 fs::create_dir_all(handoff.parent().expect("a folder")).expect("folder");
                 fs::write(&handoff, "## Summary\nDone.\n").expect("handoff");
@@ -2659,6 +4525,7 @@ mod tests {
             // An exit before that resumes the session, in a terminal this
             // script doesn't play.
             until("typed", || written(&run.scene.host).len() == 2);
+            run.takes("rename X");
             drop(hook);
             run.scene.exit(1);
         });
@@ -2687,6 +4554,7 @@ mod tests {
             );
             assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
             until("typed", || written(&run.scene.host).len() == 2);
+            run.takes("rename X");
             run.scene.exit(1);
         });
     }
@@ -2767,6 +4635,7 @@ mod tests {
             let changes = ReviewAnswer::Changes { fresh: false };
             assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
             until("typed", || written(&run.scene.host).len() == 2);
+            run.takes("rename X");
             run.scene.exit(1);
         });
     }
@@ -2781,6 +4650,7 @@ mod tests {
             let stale = run.desk.review_ask().expect("an ask");
             let changes = ReviewAnswer::Changes { fresh: false };
             assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
+            run.takes("rename X");
             until("live again", || run.logged("TerminalStarted") == 2);
             run.desk.asks.lock().expect("lock").push(stale);
             assert!(run.desk.review(ReviewAnswer::Approve, None).is_err());
@@ -2826,6 +4696,7 @@ mod tests {
             let changes = ReviewAnswer::Changes { fresh: false };
             run.stops("Done.");
             assert_eq!(run.desk.review(changes, Some("one")), Ok(()));
+            run.takes("rename X");
             until("live again", || run.logged("TerminalStarted") == 2);
             run.stops("Done again.");
             assert_eq!(run.desk.review(changes, Some("two")), Ok(()));
@@ -3038,6 +4909,7 @@ mod tests {
             let changes = ReviewAnswer::Changes { fresh: false };
             assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
             until("typed", || written(&run.scene.host).len() == 2);
+            run.takes("rename X");
             run.scene.exit(1);
         });
     }
@@ -3066,6 +4938,7 @@ mod tests {
             let changes = ReviewAnswer::Changes { fresh: false };
             assert_eq!(run.desk.review(changes, Some("rename X")), Ok(()));
             until("typed", || written(&run.scene.host).len() == 2);
+            run.takes("rename X");
             run.a_moment();
             assert_eq!(running(), 1, "one run, counted once");
 

@@ -138,6 +138,12 @@ pub enum TurnStep {
     /// What a turn answers: it began. The one sign that a message which left
     /// the queue got its turn.
     Began,
+    /// The model replied, so the turn goes on: a [`Blocked`] before it is
+    /// spent, even if no [`StopsRan`] followed.
+    ///
+    /// [`Blocked`]: TurnStep::Blocked
+    /// [`StopsRan`]: TurnStep::StopsRan
+    Replied,
     /// A `Stop` hook blocked: the turn goes on once all of them have run.
     Blocked,
     /// All `Stop` hooks have run. The turn is over, unless one [`Blocked`].
@@ -190,15 +196,10 @@ pub enum Queued {
 impl Queued {
     /// A line with no `content` is a message.
     fn of(content: Option<&str>) -> Self {
-        let text = content.unwrap_or_default().trim_start();
-        // A path has a second slash in its first word; a command hasn't.
-        let command = text
-            .strip_prefix('/')
-            .and_then(|rest| rest.split_whitespace().next())
-            .is_some_and(|name| !name.contains('/'));
+        let text = content.unwrap_or_default();
         if is_notification(text) {
             Self::Notification
-        } else if command {
+        } else if is_slash_command(text) {
             Self::SlashCommand
         } else {
             Self::Message
@@ -231,6 +232,8 @@ fn turn_line_of(line: &[u8]) -> Option<TurnLine> {
         "queue-operation" => TurnStep::Queue(queue_step_of(&entry)?),
         "user" => user_step_of(&entry)?,
         "assistant" if entry["isApiErrorMessage"] == true => TurnStep::Failed,
+        // "<synthetic>" are Claude Code's own words.
+        "assistant" if entry["message"]["model"].as_str()? != "<synthetic>" => TurnStep::Replied,
         "system" => system_step_of(&entry)?,
         _ => return None,
     };
@@ -335,6 +338,34 @@ fn system_step_of(entry: &Value) -> Option<TurnStep> {
     }
 }
 
+/// Whether the whole lines of `reader` show a turn: a message the session got,
+/// or a reply of its model's. What Claude Code writes on its own as it resumes
+/// a session is neither.
+pub fn transcript_began_turn(reader: impl BufRead) -> bool {
+    reader
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_slice::<Value>(&line).ok())
+        .any(|entry| began_turn(&entry))
+}
+
+fn began_turn(entry: &Value) -> bool {
+    if entry["isSidechain"] == true || entry["isMeta"] == true {
+        return false;
+    }
+    match entry["type"].as_str() {
+        // "No response requested.", written on a resume, is no model's.
+        Some("assistant") => entry["message"]["model"] != "<synthetic>",
+        Some("user") => {
+            let task = entry["message"]["content"]
+                .as_str()
+                .is_some_and(is_notification);
+            !task && user_step_of(entry) == Some(TurnStep::Began)
+        }
+        _ => false,
+    }
+}
+
 /// Whether `prompt` is Claude Code telling itself that a background task
 /// ended: it starts a turn with it, and fires `UserPromptSubmit`, though
 /// nobody sent anything.
@@ -363,6 +394,17 @@ pub fn is_sent_by_no_person(prompt: &str) -> bool {
     ]
     .iter()
     .any(|start| prompt.starts_with(start))
+}
+
+/// Whether `prompt` is a slash command. One that Claude Code runs itself, as
+/// `/model`, fires no `UserPromptSubmit`, and may open a dialog.
+pub fn is_slash_command(prompt: &str) -> bool {
+    // A path has a second slash in its first word; a command hasn't.
+    prompt
+        .trim_start()
+        .strip_prefix('/')
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_some_and(|name| !name.contains('/'))
 }
 
 #[cfg(test)]
@@ -492,6 +534,21 @@ mod tests {
         failed["isSidechain"] = true.into();
         assert_eq!(step(failed), None);
         assert_eq!(step(json!({"type": "assistant"})), None);
+    }
+
+    #[test]
+    fn a_transcript_tells_of_a_models_reply() {
+        let reply = |model: &str| json!({"type": "assistant", "message": {"model": model}});
+
+        assert_eq!(step(reply("claude-opus-4-1")), Some(TurnStep::Replied));
+        // Claude Code's own words, as on a resume.
+        assert_eq!(step(reply("<synthetic>")), None);
+        let mut failed = reply("claude-opus-4-1");
+        failed["isApiErrorMessage"] = true.into();
+        assert_eq!(step(failed), Some(TurnStep::Failed));
+        let mut sidechain = reply("claude-opus-4-1");
+        sidechain["isSidechain"] = true.into();
+        assert_eq!(step(sidechain), None);
     }
 
     #[test]
@@ -667,5 +724,34 @@ mod tests {
         let found = transcript_scheduled(transcript.as_bytes());
 
         assert_eq!(found, ["say PING", "/loop check it"]);
+    }
+
+    fn began(entries: &[Value]) -> bool {
+        let lines: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+        transcript_began_turn(lines.as_bytes())
+    }
+
+    #[test]
+    fn what_a_resume_writes_on_its_own_is_no_turn() {
+        let interrupted = json!({"type": "user", "message": {"role": "user",
+            "content": [{"type": "tool_result", "content": "[Tool call interrupted]"}]}});
+        let synthetic = json!({"type": "assistant",
+            "message": {"model": "<synthetic>", "content": "No response requested."}});
+        let task = json!({"type": "user", "message": {"role": "user",
+            "content": "<task-notification>\n<task-id>b</task-id>"}});
+        let meta = json!({"type": "user", "isMeta": true,
+            "message": {"role": "user", "content": "Caveat"}});
+
+        assert!(!began(&[interrupted, synthetic, task, meta]));
+    }
+
+    #[test]
+    fn a_message_or_a_models_reply_is_a_turn() {
+        let message = json!({"type": "user", "message": {"role": "user", "content": "go on"}});
+        let reply = json!({"type": "assistant",
+            "message": {"model": "claude-sonnet-5-6", "content": []}});
+
+        assert!(began(&[message]));
+        assert!(began(&[reply]));
     }
 }

@@ -43,7 +43,7 @@ use crate::shell::ForegroundShell;
 use crate::skills::user_home;
 use crate::stop::{Ending, Endings};
 use crate::terminal_claude::{
-    ClaudeRuns, Conductor, ConductorTools, Escapes, TerminalClaude, close_conductor,
+    ClaudeRuns, Conductor, ConductorTools, Escapes, TerminalClaude, Typed, close_conductor,
 };
 use crate::workflow_file::warnings;
 use crate::world::{RandomIds, RepoRestorePoints, SystemClock};
@@ -63,6 +63,8 @@ pub(super) struct Actors {
     pub(super) terminals: Arc<dyn TerminalHost>,
     /// The Escs sent to them.
     pub(super) escapes: Escapes,
+    /// Which of them a person typed into.
+    pub(super) typed: Typed,
     /// Tells a person an ask opened.
     pub(super) notify: Arc<dyn Notify>,
 }
@@ -517,6 +519,7 @@ fn carry(
         environment: &environment,
         tools,
     };
+    let inbox = tools.inbox.clone();
     let conductor = RefCell::new(Conductor::new(ConductorTools {
         patch,
         host: &*tools.terminals,
@@ -533,6 +536,9 @@ fn carry(
             if let Some(commands) = wake.upgrade() {
                 let _ = commands.send(Command::Wake);
             }
+        }),
+        stuck: Box::new(move |error| {
+            let _ = inbox.send(Inbox::ConductorStuck(patch, error));
         }),
     }));
     let mut live = Live {
@@ -558,7 +564,8 @@ fn carry(
                 ending,
                 hooks(),
             )
-            .with_home(home.clone()),
+            .with_home(home.clone())
+            .with_typed(tools.typed.clone()),
             conductor: Some(&conductor),
         },
         claude: &program,
@@ -1264,8 +1271,10 @@ impl EventSink for Reporting {
         {
             self.tell(&ask_line(why.as_ref(), *kind, text));
         }
-        if let PatchEvent::WorkdirReady { path, .. } = event {
-            let _ = self.inbox.send(Inbox::Workdir(self.patch, path.clone()));
+        if let PatchEvent::WorkdirReady { path, base, .. } = event {
+            let _ = self
+                .inbox
+                .send(Inbox::Workdir(self.patch, path.clone(), base.clone()));
         }
         if let Some(driver) = &self.driver {
             let _ = self.inbox.send(Inbox::Shape(
