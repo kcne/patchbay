@@ -127,7 +127,7 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 14 cra
 | `pb-cli` | `patchbay`: hook and statusline shims (`statusline` shows the open asks, `--then-user` then the user's own line), recording export, `init`, `start`, `status`, `watch`, `asks`, `answer`, `rename`, `tui`, `attach`, `report`; `mcp` from v0.1 | `pb-proto`, `pb-harness`, `pb-client`, `pb-tui` | — |
 | `pb-theme` | Generated from `tokens.json`: Rust consts + gpui-component theme | nothing internal | — |
 | `pb-term` | `alacritty_terminal` state → GPUI element | `pb-theme` | — |
-| `pb-ui` | Patchbay.app views and components. Talks only RPC, through the daemon connection `pb-client` holds. | `pb-proto`, `pb-client`, `pb-theme`, `pb-term` | — |
+| `pb-ui` | Patchbay.app views and components. Talks only RPC, through two daemon connections `pb-client` holds: one for typing and resizes, one for the rest. | `pb-proto`, `pb-client`, `pb-theme`, `pb-term` | — |
 
 **Tools:** `tools/fake-agent` (scripted agent firing hook events from YAML) · `tools/mock-anthropic` (scripted Messages API for e2e) · `tools/mock-daemon` (serves scripted `pb-proto` events on a socket, so the UI workstream runs without the real daemon) · `tools/tokens2rust` (codegen for `pb-theme`).
 

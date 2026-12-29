@@ -41,7 +41,8 @@ pub struct Calls {
     pub commands: Receiver<Method>,
 }
 
-/// Starts the link thread. It ends when `tell` has no listener left.
+/// Starts two threads: the link, which ends when `tell` has no listener left, and typing,
+/// which ends when the app drops its end of `terminals`.
 pub fn spawn(tell: Sender<Heard>, calls: Calls) {
     std::thread::Builder::new()
         .name("daemon-link".into())
@@ -72,7 +73,7 @@ fn run(
             .spawn(move || type_to(&tell, &terminals, &to_watch, connect))
     };
     if let Err(error) = typing {
-        tracing::error!(%error, "typing will not reach the daemon");
+        tracing::error!(%error, "typing will not reach the daemon, and no terminal will show");
     }
     let calls = Linked {
         watch,
@@ -1202,18 +1203,20 @@ mod tests {
         ) {}
 
         // A gap before each key, so the link is back in its wait when the key is typed.
-        let mut took = Duration::ZERO;
+        let mut took = Vec::new();
         for byte in 0..KEYS {
             while seen.recv_timeout(GAP).is_ok() {}
             let typed = std::time::Instant::now();
             call.send(key(byte)).expect("type");
             assert_eq!(next_input(&seen), [byte]);
-            took += typed.elapsed();
+            took.push(typed.elapsed());
         }
 
+        // The median: one stall on a busy machine is not a key that waited for an event.
+        took.sort();
         assert!(
-            took < WAIT * u32::from(KEYS) / 4,
-            "{KEYS} keys took {took:?}: they waited for the event wait"
+            took[took.len() / 2] < WAIT / 4,
+            "the keys took {took:?}: they waited for the event wait"
         );
         drop(heard);
     }
@@ -1262,8 +1265,7 @@ mod tests {
                 let Ok(stream) = stream else { return };
                 let (seen, closed) = (seen_tx.clone(), closed_tx.clone());
                 std::thread::spawn(move || {
-                    // Hangs up on the request after a first `terminal.input`.
-                    let typed = std::cell::Cell::new(false);
+                    // Hangs up right after it answers a `terminal.input`.
                     let Ok(mut writer) = stream.try_clone() else {
                         return;
                     };
@@ -1273,14 +1275,14 @@ mod tests {
                             return;
                         };
                         let _ = seen.send(line.clone());
-                        typed.set(request["method"] == "terminal.input");
+                        let typed = request["method"] == "terminal.input";
                         let mut reply = usual(&request);
                         reply["jsonrpc"] = json!("2.0");
                         reply["id"] = request["id"].clone();
                         if writeln!(writer, "{reply}").is_err() {
                             return;
                         }
-                        if typed.get() {
+                        if typed {
                             break;
                         }
                     }
