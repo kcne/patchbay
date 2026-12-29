@@ -106,6 +106,7 @@ fn asks_lists_every_patchs_asks_with_a_count(cx: &mut TestAppContext) {
     assert_eq!(listed(&rig, cx), all);
     let count = cx.update(|_, cx| rig.shell.read(cx).asks_count("rail", cx));
     assert_eq!(count, Some(3));
+    assert!(drawn(cx, "asks-count-3"));
     assert!(drawn(cx, "asks-row-1"));
     assert!(drawn(cx, "asks-row-2"));
 }
@@ -327,4 +328,165 @@ fn a_click_on_a_row_puts_the_card_on_its_ask(cx: &mut TestAppContext) {
         Some(three_asks()[2].id)
     );
     assert!(rig.answers.try_recv().is_err());
+}
+
+/// `patch(n)` in the repo at `repo`.
+fn patch_of(n: u8, repo: &str) -> PatchSummary {
+    PatchSummary {
+        repo: repo.into(),
+        ..patch(n, "needs-you")
+    }
+}
+
+fn only(repo: &str) -> Scope {
+    Scope::All {
+        repo: Some(repo.into()),
+    }
+}
+
+fn draft(rig: &Rig, cx: Cx<'_>) -> String {
+    let rail = rail(rig, cx);
+    cx.update(|_, cx| rail.read(cx).draft(cx))
+}
+
+fn focus_draft(rig: &Rig, cx: Cx<'_>) {
+    let rail = rail(rig, cx);
+    rail.update_in(cx, |rail, window, cx| rail.focus_draft(window, cx));
+    cx.run_until_parked();
+}
+
+fn empty_hint(rig: &Rig, cx: Cx<'_>) -> Option<String> {
+    let rail = rail(rig, cx);
+    cx.update(|_, cx| rail.read(cx).empty_hint(cx))
+}
+
+fn two_permissions() -> Vec<AskView> {
+    vec![ask(1, 1, "permission"), ask(2, 2, "permission")]
+}
+
+#[gpui::test]
+fn the_repo_scope_lists_only_that_repos_asks(cx: &mut TestAppContext) {
+    let patches = vec![patch_of(1, "/work/one"), patch_of(2, "/work/two")];
+    let (rig, cx) = open(cx, patches, three_asks());
+
+    set_scope(&rig.shell, cx, "rail", only("/work/one"));
+    assert_eq!(listed(&rig, cx), [three_asks()[0].id]);
+    set_scope(&rig.shell, cx, "rail", only("/work/two"));
+
+    assert_eq!(listed(&rig, cx), [three_asks()[1].id, three_asks()[2].id]);
+    assert!(drawn(cx, "asks-count-2"));
+}
+
+#[gpui::test]
+fn a_key_after_a_pick_answers_the_picked_patchs_ask(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), two_permissions());
+
+    pick(&rig, 2, cx);
+    cx.simulate_keystrokes("d");
+
+    let sent = rig.answers.try_recv().expect("an answer");
+    assert_eq!(sent.ask, two_permissions()[1].id);
+}
+
+#[gpui::test]
+fn picking_a_patch_keeps_the_card_on_the_ask_of_it_that_it_shows(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), three_asks());
+    click(cx, "asks-row-2");
+
+    pick(&rig, 2, cx);
+
+    assert_eq!(
+        crate::rail::tests::shown(&rig, cx),
+        Some(three_asks()[2].id)
+    );
+}
+
+#[gpui::test]
+fn no_bare_key_answers_another_patchs_ask(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), vec![ask(1, 1, "permission")]);
+
+    pick(&rig, 2, cx);
+    cx.simulate_keystrokes("d enter");
+    assert!(rig.answers.try_recv().is_err());
+    let rail = rail(&rig, cx);
+    rail.update_in(cx, |rail, window, cx| rail.focus_card(window, cx));
+    cx.simulate_keystrokes("d");
+
+    let sent = rig
+        .answers
+        .try_recv()
+        .expect("the card with the focus answers");
+    assert_eq!(sent.ask, ask(1, 1, "permission").id);
+}
+
+#[gpui::test]
+fn a_pick_leaves_the_card_on_the_note_being_typed(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), two_permissions());
+    focus_draft(&rig, cx);
+    cx.simulate_input("hi");
+
+    pick(&rig, 2, cx);
+    cx.simulate_input("x");
+
+    assert_eq!(
+        crate::rail::tests::shown(&rig, cx),
+        Some(two_permissions()[0].id)
+    );
+    assert_eq!(draft(&rig, cx), "hix");
+}
+
+#[gpui::test]
+fn asks_the_settings_hide_are_not_called_nothing(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), vec![ask(1, 1, "permission")]);
+
+    set_settings(&rig.shell, cx, "rail", json!({"hidden": ["permission"]}));
+
+    assert_eq!(
+        empty_hint(&rig, cx).as_deref(),
+        Some("1 ask hidden by this widget's settings")
+    );
+    assert!(drawn(cx, "ask-hidden"));
+    assert!(!drawn(cx, "ask-empty"));
+}
+
+#[gpui::test]
+fn only_other_patches_asks_count_as_elsewhere(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), three_asks());
+    let hide = json!({"hidden": ["question", "failed"]});
+    set_settings(&rig.shell, cx, "rail", hide);
+    set_scope(&rig.shell, cx, "rail", Scope::Selected);
+
+    pick(&rig, 2, cx);
+
+    assert_eq!(
+        empty_hint(&rig, cx).as_deref(),
+        Some("2 asks hidden by this widget's settings · 1 in another patch →")
+    );
+}
+
+#[gpui::test]
+fn a_note_stays_on_its_ask_when_its_patch_leaves_the_repo_scope(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), two_permissions());
+    set_scope(&rig.shell, cx, "rail", only(&patch(1, "running").repo));
+    focus_draft(&rig, cx);
+    cx.simulate_input("hi");
+
+    hear(&rig, Heard::Patches(vec![patch(2, "needs-you")]), cx);
+    cx.simulate_input("x");
+
+    assert_eq!(
+        crate::rail::tests::shown(&rig, cx),
+        Some(two_permissions()[0].id)
+    );
+    assert_eq!(draft(&rig, cx), "hix");
+}
+
+#[gpui::test]
+fn the_arrows_do_not_move_the_pick_behind_a_handoff_modal(cx: &mut TestAppContext) {
+    let (rig, cx) = open_handoff(cx, "modal", Vec::new());
+
+    cx.simulate_keystrokes("down");
+
+    let picked = cx.update(|_, cx| rig.shell.read(cx).store.read(cx).pick);
+    assert_eq!(picked, Some(patch(1, "running").id));
 }
