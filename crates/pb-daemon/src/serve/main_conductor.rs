@@ -6,6 +6,7 @@
 //! A session outlives its terminal. One whose program ended, or whose daemon
 //! stopped, is resumed by the next open; `conductor.close` ends it.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -14,12 +15,11 @@ use std::thread;
 use anyhow::Context;
 use jiff::Timestamp;
 use pb_core::{HarnessId, SessionId, TerminalId, TerminalKind};
-use pb_harness::claude_code::{
-    MainConductorRun, claude_program, main_conductor, main_conductor_settings,
-};
+use pb_harness::claude_code::{MainConductorRun, main_conductor, main_conductor_settings};
 use pb_proto::{Empty, RpcError, RunHookParams, RunHookResult, TerminalOpenedResult};
 use pb_pty::{ExitReport, Output, Subscription, TerminalSpec};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tracing::warn;
@@ -130,8 +130,7 @@ fn run(tools: &Actors, ending: &Ending, heard: &Sender<Heard>, received: &Receiv
     let mut conductor = MainConductor {
         tools,
         ending,
-        environment: StepEnvironment::new(ending),
-        log: tools.data.join("daemon.jsonl"),
+        log: log_in(&tools.data),
         heard: heard.clone(),
         live: None,
     };
@@ -168,6 +167,31 @@ fn run(tools: &Actors, ending: &Ending, heard: &Sender<Heard>, received: &Receiv
     conductor.kill();
 }
 
+/// The daemon's log.
+fn log_in(data: &Path) -> PathBuf {
+    data.join("daemon.jsonl")
+}
+
+/// The terminals the main Conductor had under earlier daemons: all ended with
+/// them. A log nobody can read is told by the next `conductor.open`; it
+/// doesn't keep the daemon from its patches.
+pub(super) fn ended_terminals(data: &Path) -> HashMap<TerminalId, RunOf> {
+    let events = read_events(&log_in(data)).unwrap_or_else(|error| {
+        warn!("the main Conductor's earlier terminals aren't known: {error:#}");
+        Vec::new()
+    });
+    events
+        .into_iter()
+        .filter_map(|event| match event {
+            DaemonEvent::TerminalOpened { terminal, .. } => Some((terminal, RunOf::Ended)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The version of the events this build writes, and the only one it reads.
+const EVENT_VERSION: u32 = 1;
+
 /// An event of the daemon's log, with `type` and `v` as a patch's have.
 #[derive(Serialize, Deserialize)]
 struct Stored {
@@ -203,6 +227,30 @@ enum DaemonEvent {
     },
 }
 
+/// Every event of the daemon's log. A line this build can't read is an error
+/// that names it, never skipped.
+fn read_events(log: &Path) -> anyhow::Result<Vec<DaemonEvent>> {
+    let lines = read_lines(log).with_context(|| format!("couldn't read {}", log.display()))?;
+    (1..)
+        .zip(lines.split_inclusive(|byte| *byte == b'\n'))
+        .map(|(number, line): (usize, _)| {
+            read_event(line).with_context(|| format!("line {number} of {}", log.display()))
+        })
+        .collect()
+}
+
+fn read_event(line: &[u8]) -> anyhow::Result<DaemonEvent> {
+    let json: Value = serde_json::from_slice(line).context("not JSON")?;
+    // Before the fields, which another version may have changed.
+    match json["v"].as_u64() {
+        Some(v) if v == u64::from(EVENT_VERSION) => {}
+        Some(v) => anyhow::bail!("an event of version {v}, which this patchbayd can't read"),
+        None => anyhow::bail!("`v` is missing or not a number"),
+    }
+    let stored: Stored = serde_json::from_value(json)?;
+    Ok(stored.event)
+}
+
 /// What the daemon's log says of the main Conductor.
 #[derive(Default)]
 struct Logged {
@@ -210,23 +258,26 @@ struct Logged {
     open: Option<TerminalId>,
     /// The session the next open resumes.
     session: Option<SessionId>,
+    /// Whether that session got a message: a hook of a turn named it.
+    messaged: bool,
 }
 
 impl Logged {
     fn read(log: &Path) -> anyhow::Result<Self> {
-        let lines = read_lines(log).with_context(|| format!("couldn't read {}", log.display()))?;
         let mut logged = Self::default();
-        for line in lines.split_inclusive(|byte| *byte == b'\n') {
-            let stored: Stored = serde_json::from_slice(line)
-                .with_context(|| format!("a bad line in {}", log.display()))?;
-            match stored.event {
+        for event in read_events(log)? {
+            match event {
                 DaemonEvent::TerminalOpened {
                     terminal, session, ..
                 } => {
                     logged.open = Some(terminal);
+                    logged.messaged &= logged.session.as_ref() == Some(&session);
                     logged.session = Some(session);
                 }
-                DaemonEvent::SessionBound { session, .. } => logged.session = Some(session),
+                DaemonEvent::SessionBound { session, .. } => {
+                    logged.session = Some(session);
+                    logged.messaged = true;
+                }
                 DaemonEvent::TerminalClosed { .. } => logged.open = None,
                 DaemonEvent::ConductorClosed { .. } => logged.session = None,
             }
@@ -248,7 +299,6 @@ struct Live {
 struct MainConductor<'a> {
     tools: &'a Actors,
     ending: &'a Ending,
-    environment: StepEnvironment,
     log: PathBuf,
     heard: Sender<Heard>,
     live: Option<Live>,
@@ -256,7 +306,10 @@ struct MainConductor<'a> {
 
 impl MainConductor<'_> {
     fn record(&self, event: DaemonEvent) -> anyhow::Result<()> {
-        let mut line = serde_json::to_string(&Stored { v: 1, event })?;
+        let mut line = serde_json::to_string(&Stored {
+            v: EVENT_VERSION,
+            event,
+        })?;
         line.push('\n');
         append_lines(&self.log, &line)
             .with_context(|| format!("couldn't write {}", self.log.display()))
@@ -271,6 +324,16 @@ impl MainConductor<'_> {
             });
         }
         let logged = Logged::read(&self.log)?;
+        // Read again for each launch: what the person changed since the last
+        // one, a PATH or a key, counts.
+        let environment = StepEnvironment::new(self.ending);
+        environment.get();
+        // A stop frees a login shell that is being read: open nothing.
+        self.stay_open()?;
+        // Before anything is recorded: its error says what to do.
+        let claude = ForegroundClaude::new(&environment, self.ending)
+            .find()
+            .map_err(anyhow::Error::msg)?;
         // A daemon before this one had it, and it ended with that daemon.
         if let Some(terminal) = logged.open {
             self.record(DaemonEvent::TerminalClosed {
@@ -287,17 +350,13 @@ impl MainConductor<'_> {
                 fs::write(&settings, file.to_string())
             })
             .with_context(|| format!("couldn't write {}", settings.display()))?;
-        let claude = ForegroundClaude::new(&self.environment, self.ending)
-            .find()
-            .unwrap_or_else(|_| claude_program(std::env::var_os("PATCHBAY_CLAUDE").as_deref()));
         let home = user_home();
         // `claude` keeps a session only once it got a message, and refuses to
-        // resume any other. Where nobody can look, one that was opened counts.
+        // resume any other. Where nobody can look, its hooks told of a message.
         let (session, resume) = match logged.session {
             Some(session) => {
-                let resume =
-                    has_transcript(self.environment.get(), home.as_deref(), session.as_str())
-                        .unwrap_or(true);
+                let resume = has_transcript(environment.get(), home.as_deref(), session.as_str())
+                    .unwrap_or(logged.messaged);
                 (session, resume)
             }
             None => (SessionId::new(Uuid::new_v4().to_string())?, false),
@@ -310,8 +369,7 @@ impl MainConductor<'_> {
             settings: &settings,
             socket: &self.tools.data.join("patchbayd.sock"),
         });
-        let mut env: Vec<(String, String)> = self
-            .environment
+        let mut env: Vec<(String, String)> = environment
             .get()
             .iter()
             .map(|(name, value)| {
@@ -323,9 +381,10 @@ impl MainConductor<'_> {
             .filter(|(name, _)| !NOT_ITS_OWN.contains(&name.as_str()))
             .collect();
         env.extend(spec.env.iter().cloned());
-        let version = claude_version(&spec.program, &env).unwrap_or_else(|| "unknown".to_string());
-        // A stop may have come while the login shell was read: open nothing.
-        anyhow::ensure!(!self.ending.asked(), "the daemon is shutting down");
+        let version = claude_version(&spec.program, &env, self.ending)
+            .unwrap_or_else(|| "unknown".to_string());
+        // A stop cuts the version short too.
+        self.stay_open()?;
 
         let terminal = TerminalId::from_uuid(Uuid::new_v4());
         let token = self.issue_token(terminal);
@@ -377,6 +436,12 @@ impl MainConductor<'_> {
         }
     }
 
+    /// An error once the daemon was asked to stop.
+    fn stay_open(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(!self.ending.asked(), "the daemon is shutting down");
+        Ok(())
+    }
+
     /// Ends the session, open or not. With none, nothing is recorded.
     fn close(&mut self) -> anyhow::Result<()> {
         if let Some(terminal) = self.live.as_ref().map(|live| live.terminal) {
@@ -418,8 +483,13 @@ impl MainConductor<'_> {
     }
 
     /// Records the session its hooks say it is on, when that changed, as on
-    /// `/clear`.
+    /// `/clear`. Only a turn's start and end count: `claude` waits for those
+    /// hooks, where one of a tool may arrive after the next session's prompt,
+    /// and a session's end may come without a message ever sent.
     fn hook(&mut self, terminal: TerminalId, hook: &RunHookParams) -> anyhow::Result<()> {
+        if !matches!(hook.event.as_str(), "user-prompt-submit" | "stop") {
+            return Ok(());
+        }
         let Some(session) = hook.payload["session_id"]
             .as_str()
             .and_then(|id| SessionId::new(id).ok())
@@ -488,8 +558,9 @@ impl MainConductor<'_> {
                     _ => {}
                 }
             }
-            recording.exited(clock.now(), ended.0, ended.1);
+            // First, so a client that saw the end never opens this one again.
             let _ = heard.send(Heard::Exited(terminal));
+            recording.exited(clock.now(), ended.0, ended.1);
         });
     }
 }

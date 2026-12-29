@@ -566,12 +566,14 @@ impl<'a> Conductor<'a> {
             })
             .filter(|(name, _)| !RUN_VARIABLES.contains(&name.as_str()))
             .collect();
-        // A stop may have come while the login shell was read: open nothing.
+        env.extend(spec.env.iter().cloned());
+        let version = claude_version(&spec.program, &env, &self.tools.ending)
+            .unwrap_or_else(|| "unknown".to_string());
+        // A stop may have come while the login shell or the version was read:
+        // open nothing.
         if self.tools.ending.asked() {
             return Ok(());
         }
-        env.extend(spec.env.iter().cloned());
-        let version = claude_version(&spec.program, &env).unwrap_or_else(|| "unknown".to_string());
         let (sender, events) = channel();
         let token = self.issue_token(sender.clone());
         env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));

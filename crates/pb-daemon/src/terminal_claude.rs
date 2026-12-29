@@ -489,11 +489,14 @@ impl TerminalClaude<'_> {
             })
             .collect();
         env.extend(spec.env.iter().cloned());
-        let version = claude_version(&spec.program, &env).unwrap_or_else(|| {
-            on(AgentSignal::Warned(format!(
-                "{} --version told no version",
-                spec.program.display()
-            )));
+        let version = claude_version(&spec.program, &env, &self.ending).unwrap_or_else(|| {
+            // One that was cut short says nothing about `claude`.
+            if !self.ending.asked() {
+                on(AgentSignal::Warned(format!(
+                    "{} --version told no version",
+                    spec.program.display()
+                )));
+            }
             "unknown".to_string()
         });
         env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
@@ -717,8 +720,13 @@ const VERSION_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The version `program --version` tells (`2.1.296 (Claude Code)` →
 /// `2.1.296`), run once in the run's environment before its terminal starts.
-/// None when it doesn't start, fails, says no version or takes too long.
-pub(crate) fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
+/// None when it doesn't start, fails, says no version, takes too long or is cut
+/// short by `ending`.
+pub(crate) fn claude_version(
+    program: &Path,
+    env: &[(String, String)],
+    ending: &Ending,
+) -> Option<String> {
     let mut child = Command::new(program)
         .arg("--version")
         .env_clear()
@@ -732,7 +740,7 @@ pub(crate) fn claude_version(program: &Path, env: &[(String, String)]) -> Option
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < until => thread::sleep(HOOK_POLL),
+            Ok(None) if Instant::now() < until && !ending.asked() => thread::sleep(HOOK_POLL),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();

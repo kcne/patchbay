@@ -434,8 +434,10 @@ struct Registry {
 
 /// Owns the list until the daemon stops: it carries every patch `found`
 /// says to, and starts, pauses and resumes the others as clients ask.
+/// `main_terminals` are those the main Conductor had under earlier daemons.
 pub(super) async fn keep(
     found: Vec<Found>,
+    main_terminals: HashMap<TerminalId, RunOf>,
     mut inbox: mpsc::UnboundedReceiver<Inbox>,
     tools: Actors,
 ) {
@@ -452,7 +454,7 @@ pub(super) async fn keep(
         fetching: None,
         fetches: Fetches::default(),
         main_conductor: None,
-        main_terminals: HashMap::new(),
+        main_terminals,
         actors: JoinSet::new(),
         checks: JoinSet::new(),
         checks_ending: Ending::new(),
