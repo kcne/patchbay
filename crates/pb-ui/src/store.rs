@@ -58,6 +58,12 @@ pub enum Heard {
         patch: PatchId,
         terminal: pb_proto::TerminalId,
     },
+    /// The main Conductor's terminal, opened or already open (D56).
+    ConductorOpened {
+        terminal: pb_proto::TerminalId,
+    },
+    /// The daemon ended the main Conductor's session.
+    ConductorClosed,
     Lost(String),
     Back,
     /// The daemon's reply to the composer's `workflow.list`.
@@ -155,7 +161,9 @@ impl Store {
             | Heard::Handoff { .. }
             | Heard::CommandRefused { .. }
             | Heard::Workflows { .. }
-            | Heard::PatchStarted { .. } => {}
+            | Heard::PatchStarted { .. }
+            | Heard::ConductorOpened { .. }
+            | Heard::ConductorClosed => {}
             Heard::Back => self.link = Link::Connected,
         }
     }
