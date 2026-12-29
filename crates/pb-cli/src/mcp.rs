@@ -771,6 +771,11 @@ fn follow_up(
 
 const RESUME_FIRST: &str = "the patch is paused: call `resume` first, then this again";
 
+/// For a message to a paused patch with no open `next` ask: resumed mid-run, it
+/// takes one only when that run is done.
+const RESUME_THEN_SEND: &str =
+    "the patch is paused: call `resume` first, then send this once its phase has finished";
+
 /// What the main Conductor does first when `patch` refused its next message:
 /// resume it, or answer its open ask with `line`.
 fn instead(
@@ -783,10 +788,12 @@ fn instead(
     if !main || !is_invalid(error) {
         return None;
     }
+    let ask = next_ask(client, patch);
     if has_status(client, patch, PatchStatus::Paused) {
-        return Some(RESUME_FIRST.to_string());
+        let told = ask.map_or(RESUME_THEN_SEND, |_| RESUME_FIRST);
+        return Some(told.to_string());
     }
-    let ask = next_ask(client, patch)?;
+    let ask = ask?;
     Some(format!(
         "{error}\nit waits on ask {ask}: answer that with the `answer` tool, `line` as `{line}`"
     ))
