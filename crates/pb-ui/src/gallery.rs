@@ -1460,7 +1460,7 @@ fn sample_view() -> Result<PatchView, serde_json::Error> {
     serde_json::from_value(view)
 }
 
-/// The asks the dock's inbox lists, one of each kind of row.
+/// The asks the dock's Asks widget lists, one of each kind of row.
 fn dock_asks() -> Vec<pb_proto::AskView> {
     let ask = |id: u8, patch: u8, kind: &str, run: &str, text: &str| {
         serde_json::from_value::<pb_proto::AskView>(serde_json::json!({
@@ -1532,7 +1532,7 @@ fn dock_specimen(s: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElem
         if state == "handoff" {
             shell.show_handoff(
                 sample(3, "", PatchStatus::Running).id,
-                "## What I did\n\n- built the **inbox**\n- added `handoffs.rs`\n\n\
+                "## What I did\n\n- built the **ask list**\n- added `handoffs.rs`\n\n\
                  ## For the next step\n\nLook at the settings menu.",
             );
         }

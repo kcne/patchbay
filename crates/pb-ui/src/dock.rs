@@ -112,7 +112,7 @@ impl Panel for WidgetPanel {
             .child(self.kind.title());
         title.children(count.filter(|count| *count > 0).map(|count| {
             typeset(div(), pb_theme::MONO_XS)
-                .debug_selector(|| "asks-count".to_string())
+                .debug_selector(move || format!("asks-count-{count}"))
                 .child(count.to_string())
         }))
     }

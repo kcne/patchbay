@@ -391,7 +391,7 @@ pub struct AskRail {
     /// Only the asks of this repo's patches.
     repo: Option<String>,
     settings: AsksSettings,
-    /// The inbox's place.
+    /// The ask list's place.
     scroll: ScrollHandle,
     /// The name this card holds its draft and sends its answers under.
     holds: String,
@@ -411,7 +411,8 @@ pub struct AskRail {
     /// Where `now` comes from: the wall clock, a fixed time in the gallery,
     /// the test executor's clock in tests.
     clock: Rc<dyn Fn() -> i64>,
-    /// The timer that rereads `clock` each second; present only while a shown run is live.
+    /// The timer that rereads `clock` each second; present only while a shown
+    /// run is live or ask rows show their age.
     ticker: Option<Task<()>>,
 }
 
@@ -487,7 +488,7 @@ impl AskRail {
     }
 
     /// The patch the Patch and Runs sections are about: the pinned one, else
-    /// the picked one, whatever patches the inbox lists.
+    /// the picked one, whatever patches the ask list has.
     pub(crate) fn about(&self, cx: &App) -> Option<PatchId> {
         self.pin.flatten().or_else(|| self.store.read(cx).pick)
     }
@@ -520,7 +521,7 @@ impl AskRail {
         self.focus.contains_focused(window, cx) || self.draft_focus.contains_focused(window, cx)
     }
 
-    /// How many asks the inbox lists.
+    /// How many asks the list has.
     pub(crate) fn count(&self, cx: &App) -> usize {
         self.queue(cx).len()
     }
@@ -650,30 +651,28 @@ impl AskRail {
         });
     }
 
-    /// The patch of the ask the card is on left the list, and the filter went
-    /// to another one by itself. Its ask closes too, but can be heard later:
-    /// without this, a note being typed would go on in the next patch's ask.
+    /// The patch of the ask the card is on left the list, so the filter lost
+    /// it: the pick went to another patch by itself, or the repo scope finds
+    /// the patch no more. Its ask closes too, but can be heard later: without
+    /// this, a note being typed would go on in the next patch's ask.
     fn patch_left(&self, cx: &App) -> bool {
         let Some(patch) = self.shown.as_ref().map(|ask| ask.patch) else {
             return false;
         };
-        let filter = self.filter(cx);
-        filter.is_some_and(|filter| filter != patch)
-            && !self
-                .store
-                .read(cx)
-                .patches
-                .iter()
-                .any(|one| one.id == patch && one.status != PatchStatus::Closed)
+        let patches = &self.store.read(cx).patches;
+        let listed = patches.iter().find(|one| one.id == patch);
+        let moved = self.filter(cx).is_some_and(|filter| filter != patch);
+        (moved && listed.is_none_or(|one| one.status == PatchStatus::Closed))
+            || (self.repo.is_some() && listed.is_none())
     }
 
-    /// The settings the inbox draws by.
+    /// The settings the ask list draws by.
     #[cfg(test)]
     pub(crate) fn settings(&self) -> &AsksSettings {
         &self.settings
     }
 
-    /// The asks the inbox lists, oldest first.
+    /// The asks listed, oldest first.
     #[cfg(test)]
     pub(crate) fn listed(&self, cx: &App) -> Vec<AskView> {
         self.queue(cx)
@@ -837,16 +836,33 @@ impl AskRail {
             .unwrap_or_default()
     }
 
-    /// What the card says when the filtered queue is empty.
+    /// What the card says when the filtered queue is empty: the asks its
+    /// settings hide, and those of the patches it isn't about. None when
+    /// nothing asks anywhere.
     pub(crate) fn empty_hint(&self, cx: &App) -> Option<String> {
-        if self.filter(cx).is_none() || !self.queue(cx).is_empty() || self.gone.is_some() {
+        if !self.queue(cx).is_empty() || self.gone.is_some() {
             return None;
         }
-        let store = self.store.read(cx);
-        Some(match store.open_total() {
+        let filter = self.filter(cx);
+        let answering = self.answering.read(cx);
+        let (here, elsewhere): (Vec<_>, Vec<_>) = self
+            .store
+            .read(cx)
+            .queue(None)
+            .into_iter()
+            .filter(|ask| !answering.is_sent(ask.id))
+            .partition(|ask| filter.is_none_or(|patch| ask.patch == patch));
+        // Nothing is listed, so every open ask here is a hidden one.
+        let here = match here.len() {
+            0 if filter.is_none() => return None,
             0 => "Nothing asking here".to_string(),
-            1 => "Nothing asking here · 1 in another patch →".to_string(),
-            other => format!("Nothing asking here · {other} in other patches →"),
+            1 => "1 ask hidden by this widget's settings".to_string(),
+            hidden => format!("{hidden} asks hidden by this widget's settings"),
+        };
+        Some(match elsewhere.len() {
+            0 => here,
+            1 => format!("{here} · 1 in another patch →"),
+            other => format!("{here} · {other} in other patches →"),
         })
     }
 
@@ -916,6 +932,36 @@ impl AskRail {
         if left && self.returns.leave() {
             self.sync(cx);
         }
+    }
+
+    /// The person picked `patch`: a card that lists every patch goes to that
+    /// patch's first ask, unless it is on one of its asks already or a note is
+    /// being typed.
+    pub(crate) fn turn_to(&mut self, patch: PatchId, window: &Window, cx: &mut Context<'_, Self>) {
+        let there = self.shown.as_ref().is_some_and(|ask| ask.patch == patch);
+        if self.pin != Some(None)
+            || there
+            || self.gone.is_some()
+            || self.draft_focus.is_focused(window)
+        {
+            return;
+        }
+        let queue = self.queue(cx);
+        if let Some(to) = queue.iter().position(|ask| ask.patch == patch) {
+            self.go_to(&queue, to, cx);
+        }
+    }
+
+    /// Whether a bare key may act on the card. One without the focus takes no
+    /// key while another patch than its ask's is picked: the person is looking
+    /// at that patch. A notice only gets dismissed.
+    fn takes_keys(&self, window: &Window, cx: &App) -> bool {
+        let pick = self.store.read(cx).pick;
+        let elsewhere = self
+            .shown
+            .as_ref()
+            .is_some_and(|ask| pick.is_some_and(|pick| pick != ask.patch));
+        self.gone.is_some() || !elsewhere || self.has_focus(window, cx)
     }
 
     /// A click on a row: the card opens on its ask.
@@ -1066,7 +1112,9 @@ impl AskRail {
             return;
         }
         // A key held down answers once, not the ask that comes up next too.
-        if let Some(press) = key_press(keystroke).filter(|_| !event.is_held) {
+        if let Some(press) = key_press(keystroke).filter(|_| !event.is_held)
+            && self.takes_keys(window, cx)
+        {
             self.press(press, cx);
         }
     }
@@ -1134,7 +1182,7 @@ impl Render for AskRail {
             let ask = self.shown.clone();
             ask.map(|ask| self.card(&ask, None, &theme, window, cx))
         };
-        let body = self.inbox(card, &theme, cx);
+        let body = self.list(card, &theme, cx);
         div()
             .id("ask-rail")
             .key_context("AskRail")
@@ -1147,7 +1195,7 @@ impl Render for AskRail {
 impl AskRail {
     /// Every listed ask in order, the card's own as the card, the rest as
     /// rows; the picked patch's Patch and Runs sections after them.
-    fn inbox(
+    fn list(
         &self,
         card: Option<AnyElement>,
         theme: &Theme,
@@ -1184,7 +1232,7 @@ impl AskRail {
             None => {}
         }
         div()
-            .id("asks-inbox")
+            .id("asks-list")
             .size_full()
             .flex()
             .flex_col()
@@ -1378,6 +1426,11 @@ impl AskRail {
             .justify_center()
             .text_color(theme.text_3);
         match self.empty_hint(cx) {
+            // Every patch is listed already: Home has nothing more to show.
+            Some(hint) if self.filter(cx).is_none() => base
+                .debug_selector(|| "ask-hidden".to_string())
+                .child(hint)
+                .into_any_element(),
             Some(hint) => base
                 .id("ask-empty-home")
                 .debug_selector(|| "ask-empty-home".to_string())

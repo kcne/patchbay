@@ -149,6 +149,9 @@ pub struct Shell {
     pub(crate) handoff_focus: FocusHandle,
     /// A run the rail asked to review, opened at the next frame, which has the window.
     opening: Option<(PatchId, RunKey)>,
+    /// The patch just picked, until the next frame, which knows the focus,
+    /// turns the ask cards to it.
+    turning: Option<PatchId>,
     /// Carries the Patch menu's calls to the daemon link.
     pub(crate) commands: Option<Sender<pb_proto::Method>>,
     /// Carries the review page's reads to the daemon link.
@@ -371,6 +374,7 @@ impl Shell {
             reviews: None,
             commands: None,
             opening: None,
+            turning: None,
             panes: HashMap::new(),
             shown: None,
             tabs: HashMap::new(),
@@ -850,10 +854,19 @@ impl Shell {
         self.forget_defaults();
         self.graph_fitted = true;
         self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
+        self.turning = self.store.read(cx).pick;
+        cx.notify();
         if let (Some(watch), Some(pick)) = (&self.watch, self.store.read(cx).pick) {
             let _ = watch.send(pick);
         }
         self.sync_pane(cx);
+    }
+
+    /// Every ask card that lists all patches goes to `patch`'s first ask.
+    fn turn_cards(&self, patch: PatchId, window: &Window, cx: &mut Context<'_, Self>) {
+        for rail in std::iter::once(&self.rail).chain(self.dock.rails.values()) {
+            rail.update(cx, |rail, cx| rail.turn_to(patch, window, cx));
+        }
     }
 
     /// ⌘0: the whole graph in its panel, or back to its size from its start.
@@ -1572,6 +1585,11 @@ impl Render for Shell {
                 shell.open_review(patch, run, window, cx);
             });
         }
+        if let Some(patch) = self.turning.take() {
+            cx.defer_in(window, move |shell, window, cx| {
+                shell.turn_cards(patch, window, cx);
+            });
+        }
         self.say_refusals(cx);
         let ready = |(_, _, asks): &(_, _, bool)| !asks || !self.is_covered();
         if let Some((call, why, unfinished)) = self
@@ -1590,7 +1608,7 @@ impl Render for Shell {
         }
         let theme = tokens(cx);
         // A terminal with focus gets every key, ⏎ included; so does a dialog.
-        let inside = self.in_terminal(window, cx) || self.sheet.is_some();
+        let inside = self.in_terminal(window, cx) || self.sheet.is_some() || self.modal_handoff();
         let toolbar = self.toolbar(&theme, cx);
         div()
             .key_context(if inside { "Shell terminal" } else { "Shell" })
