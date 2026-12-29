@@ -235,19 +235,33 @@ pub(crate) struct LiveInterrupt {
     pub(crate) reply: oneshot::Sender<Result<(), RpcError>>,
 }
 
-/// The run is over for its terminal: a valid stop passed the handoff gate, a
-/// review's answer ended the run, or its comments couldn't be typed. The carry sets
-/// it; the terminal the run is in reads it and ends.
+/// The run is over for its terminal: the turn of a valid stop ended, a
+/// review's answer ended the run, or its comments couldn't be typed. The carry
+/// sets it, and what it made of the latest stop; the terminal the run is in
+/// reads both and ends.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct GatePassed(Arc<AtomicBool>);
+pub(crate) struct GatePassed {
+    over: Arc<AtomicBool>,
+    stop: Arc<AtomicBool>,
+}
 
 impl GatePassed {
     pub(crate) fn pass(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.over.store(true, Ordering::SeqCst);
     }
 
     pub(crate) fn passed(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.over.load(Ordering::SeqCst)
+    }
+
+    /// Whether the latest `Stop` passed the handoff gate. Its turn may still
+    /// go on: the repo's own `Stop` hooks can send the agent on.
+    pub(crate) fn judge_stop(&self, valid: bool) {
+        self.stop.store(valid, Ordering::SeqCst);
+    }
+
+    pub(crate) fn stop_passed(&self) -> bool {
+        self.stop.load(Ordering::SeqCst)
     }
 }
 

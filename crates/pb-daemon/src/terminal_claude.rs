@@ -1,9 +1,11 @@
 //! Agent and route steps with `mode = "interactive"`: Claude Code in a
 //! terminal the daemon owns (D14). Its output is recorded byte for byte, its
 //! hooks answered as a headless run's are, and its end is told clean or crash
-//! by `SessionEnd`. The carry ends the terminal itself (`GatePassed`) once a
-//! `Stop` passed the handoff gate, a review's answer ended the run (D46), or
-//! a review's comments couldn't be typed. Its turns and tokens come from the session's transcript
+//! by `SessionEnd`. The daemon ends the terminal itself (`GatePassed`) once the
+//! turn of a `Stop` that passed the handoff gate is over, a review's answer
+//! ended the run (D46), or a review's comments couldn't be typed. The repo's
+//! own `Stop` hooks run beside Patchbay's and can send the agent on, so the
+//! transcript says when the turn is over, as for the Conductor. Its turns and tokens come from the session's transcript
 //! and its cost from the statusline: the `done` frame has no `result` line to
 //! read them from. Its version comes from `claude --version`, run once
 //! before the terminal starts. A client's interrupt is Esc typed into it;
@@ -24,7 +26,8 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use pb_core::{StepMode, TerminalId};
 use pb_harness::claude_code::{
-    Signal, TranscriptUsage, transcript_began_turn, transcript_interrupts, transcript_usage,
+    Signal, TranscriptUsage, TurnStep, transcript_began_turn, transcript_interrupts,
+    transcript_turns, transcript_usage,
 };
 use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, Output, TerminalHost, TerminalSize, TerminalSpec};
@@ -309,8 +312,45 @@ impl Title {
     }
 }
 
-/// Reads the interrupts Claude Code appends to the run's transcript. The
-/// session can change under a run (`/clear`, `/resume`), and its file with it.
+/// Whether the turn of the latest `Stop` is over, by what the transcript
+/// tells of its `Stop` hooks. A turn an interrupt or an API error cut off
+/// isn't: the person has the terminal then.
+#[derive(Default)]
+struct StopHooks {
+    /// One blocked: the turn goes on once all of them ran.
+    blocked: bool,
+    over: bool,
+}
+
+impl StopHooks {
+    /// A `Stop` is heard: what ran before it says nothing of its turn. A block
+    /// stays, as a hook can be faster than Patchbay's.
+    fn stops(&mut self) {
+        self.over = false;
+    }
+
+    fn tells(&mut self, step: TurnStep) {
+        match step {
+            TurnStep::Blocked => self.blocked = true,
+            TurnStep::StopsRan => {
+                self.over |= !self.blocked;
+                self.blocked = false;
+            }
+            // `Over` ends it whatever the hooks said, as at the most blocks in
+            // a row Claude Code takes.
+            TurnStep::Over => {
+                self.over = true;
+                self.blocked = false;
+            }
+            TurnStep::GoesOn | TurnStep::Interrupted | TurnStep::Failed => self.blocked = false,
+            _ => {}
+        }
+    }
+}
+
+/// Reads what Claude Code appends to the run's transcript: its interrupts,
+/// and what became of its stops. The session can change under a run
+/// (`/clear`, `/resume`), and its file with it.
 struct Tail {
     /// Where the next read of each transcript starts, by file name, which is
     /// its session: past the last whole line read. The one the run launched
@@ -325,6 +365,7 @@ struct Tail {
     warned: bool,
     /// Whether what was appended shows a turn.
     began_turn: bool,
+    stop_hooks: StopHooks,
 }
 
 impl Tail {
@@ -339,6 +380,7 @@ impl Tail {
             read: Instant::now(),
             warned: false,
             began_turn: false,
+            stop_hooks: StopHooks::default(),
         }
     }
 
@@ -350,6 +392,11 @@ impl Tail {
     fn read(&mut self, path: &Path, on: &mut dyn FnMut(AgentSignal)) {
         let lines = self.appended(path, &mut |text| on(AgentSignal::Warned(text)));
         self.began_turn |= transcript_began_turn(lines.as_slice());
+        for line in transcript_turns(lines.as_slice()) {
+            if line.at.as_millisecond() >= self.launched.as_millisecond() {
+                self.stop_hooks.tells(line.step);
+            }
+        }
         for line in transcript_interrupts(lines.as_slice()) {
             if line.at >= self.launched {
                 on(AgentSignal::TranscriptInterrupted(line));
@@ -538,6 +585,17 @@ impl TerminalClaude<'_> {
                 if let Some(call) = told.hear(call) {
                     // A `Stop` or a permission: the session is in a turn.
                     hooked = true;
+                    if call.params.event == "stop" {
+                        // What is there now came before this stop's end.
+                        if let Some(path) = self.transcript_of(
+                            &spec.cwd,
+                            session.as_str(),
+                            told.transcript.as_deref(),
+                        ) {
+                            tail.read(&path, on);
+                        }
+                        tail.stop_hooks.stops();
+                    }
                     on(AgentSignal::Hook(call));
                 }
             }
@@ -571,6 +629,15 @@ impl TerminalClaude<'_> {
                 }
                 took_no_turn = !hooked && !tail.began_turn;
                 untaken = None;
+            }
+            if gate.stop_passed() {
+                // With no transcript there is nothing to tell by.
+                let told_of = self
+                    .transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
+                    .is_some_and(|path| path.is_file());
+                if tail.stop_hooks.over || !told_of {
+                    gate.pass();
+                }
             }
             if (self.ending.asked() || gate.passed() || took_no_turn) && !killed {
                 killed = true;

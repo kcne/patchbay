@@ -252,11 +252,11 @@ impl CarriedPatch {
                         (&handoff, end),
                         &call.params,
                     );
+                    if call.params.event == "stop" {
+                        gate.judge_stop(matches!(gated, Ok(Gated::Passed)));
+                    }
                     let reply = match gated {
-                        Ok(Gated::Passed) => {
-                            gate.pass();
-                            None
-                        }
+                        Ok(Gated::Passed) => None,
                         Ok(Gated::Refused(reply)) => {
                             // Under review it idled; now it works again.
                             running.get_or_insert_with(Running::enter);
