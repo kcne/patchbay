@@ -8,6 +8,7 @@ pub(crate) mod composer;
 pub(crate) mod dock;
 pub mod gallery;
 pub(crate) mod graph;
+pub(crate) mod handoffs;
 pub mod icons;
 pub(crate) mod layer;
 pub(crate) mod layout;
@@ -19,6 +20,7 @@ pub mod rail;
 pub(crate) mod review;
 pub(crate) mod search;
 pub(crate) mod session;
+pub(crate) mod settings;
 pub(crate) mod sheet;
 pub mod shell;
 #[cfg(target_os = "macos")]
@@ -28,4 +30,6 @@ pub mod store;
 mod tabs;
 pub(crate) mod toolbar;
 pub(crate) mod tree;
+#[cfg(test)]
+mod widgets_tests;
 pub mod window;

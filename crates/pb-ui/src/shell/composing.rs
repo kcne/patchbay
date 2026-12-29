@@ -59,7 +59,7 @@ impl Shell {
     }
 
     /// The patch page comes back; the draft stays.
-    pub(super) fn leave_composer(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn leave_composer(&mut self, cx: &mut Context<'_, Self>) {
         if self.composing {
             self.composing = false;
             cx.notify();

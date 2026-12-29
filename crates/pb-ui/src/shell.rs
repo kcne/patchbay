@@ -20,6 +20,7 @@ use pb_theme::{Appearance, Theme};
 use crate::composer::Composer;
 use crate::dock::Docked;
 use crate::graph::page_graph;
+use crate::handoffs::Opened;
 use crate::layer::{AskLayer, LayerEvent};
 use crate::layout::Kind;
 use crate::menus::{self, MenuState, menu_state};
@@ -28,6 +29,7 @@ use crate::rail::{AskRail, RailEvent, answer};
 use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
 use crate::search::{SearchEvent, SearchLayer};
 use crate::session::{Picked, SessionPane, TerminalCall, picked_run};
+use crate::settings::OpenAs;
 use crate::sheet::{Choice, Sheet, SheetEvent};
 use crate::skin::{self, tokens, typeset};
 use crate::store::{Heard, Step, Store};
@@ -144,6 +146,10 @@ pub struct Shell {
     watch: Option<Sender<PatchId>>,
     /// The review page, in the patch page's place while it is open.
     pub(crate) review: Option<Entity<ReviewPage>>,
+    /// The handoff on screen.
+    pub(crate) handoff: Option<Opened>,
+    /// The keys of a handoff opened over the window.
+    pub(crate) handoff_focus: FocusHandle,
     /// The new-patch draft, kept until its patch starts or the app quits.
     composer: Option<Entity<Composer>>,
     /// The composer is in the patch page's place.
@@ -154,6 +160,9 @@ pub struct Shell {
     last_repo: Option<String>,
     /// A run the rail asked to review, opened at the next frame, which has the window.
     opening: Option<(PatchId, RunKey)>,
+    /// The patch just picked, until the next frame, which knows the focus,
+    /// turns the ask cards to it.
+    turning: Option<PatchId>,
     /// Carries the Patch menu's calls to the daemon link.
     pub(crate) commands: Option<Sender<pb_proto::Method>>,
     /// Carries the review page's reads to the daemon link.
@@ -272,6 +281,7 @@ impl Shell {
                                 return;
                             }
                             Heard::Handoff { patch, run, result } => {
+                                shell.heard_handoff(patch, &run, &result, cx);
                                 if let Some(page) = &shell.review {
                                     page.update(cx, |page, cx| {
                                         page.heard_handoff(patch, run, result, cx);
@@ -393,6 +403,7 @@ impl Shell {
             reviews: None,
             commands: None,
             opening: None,
+            turning: None,
             composer: None,
             composing: false,
             composer_back: None,
@@ -404,6 +415,8 @@ impl Shell {
             shell_refused: None,
             focus_next: None,
             picked_step: None,
+            handoff: None,
+            handoff_focus: cx.focus_handle(),
             graph_scroll: ScrollHandle::new(),
             graph_fitted: true,
             ghostty: std::sync::Arc::new(open_ghostty),
@@ -421,9 +434,10 @@ impl Shell {
         cx.subscribe(rail, |shell, rail, event: &RailEvent, cx| match event {
             RailEvent::Answer(answer) => shell.send(answer),
             RailEvent::Home => shell.go_home(cx),
+            RailEvent::Open(patch) => shell.pick(*patch, cx),
             RailEvent::PickStep(step) => {
                 // A card pinned elsewhere doesn't move the picked patch's page.
-                if rail.read(cx).filter(cx) == shell.store.read(cx).pick {
+                if rail.read(cx).about(cx) == shell.store.read(cx).pick {
                     shell.pick_step(step.clone(), cx);
                 }
             }
@@ -576,7 +590,10 @@ impl Shell {
 
     /// A dialog or the ask queue is over the view, and has the keys.
     fn is_covered(&self) -> bool {
-        self.sheet.is_some() || self.layer.is_some() || self.search.is_some()
+        self.sheet.is_some()
+            || self.layer.is_some()
+            || self.search.is_some()
+            || self.modal_handoff()
     }
 
     /// The review page is open where the person can see it.
@@ -591,6 +608,9 @@ impl Shell {
 
     /// Where the keys go when nothing on the page has them.
     fn home_focus(&self, cx: &App) -> FocusHandle {
+        if self.modal_handoff() {
+            return self.handoff_focus.clone();
+        }
         if let Some(sheet) = &self.sheet {
             return sheet.read(cx).focus_handle(cx);
         }
@@ -746,7 +766,7 @@ impl Shell {
             return;
         }
         // One thing over the view at a time: an open dialog keeps the keys.
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.modal_handoff() {
             return;
         }
         self.close_search(window, cx);
@@ -800,7 +820,7 @@ impl Shell {
             self.close_search(window, cx);
             return;
         }
-        if self.sheet.is_some() {
+        if self.sheet.is_some() || self.modal_handoff() {
             return;
         }
         self.close_queue(window, cx);
@@ -843,6 +863,7 @@ impl Shell {
             store.move_pick(step);
             cx.notify();
         });
+        self.turning = self.store.read(cx).pick;
         self.pick_moved(cx);
     }
 
@@ -852,6 +873,7 @@ impl Shell {
             store.pick = Some(id);
             cx.notify();
         });
+        self.turning = Some(id);
         self.pick_moved(cx);
     }
 
@@ -896,10 +918,23 @@ impl Shell {
         self.forget_defaults();
         self.graph_fitted = true;
         self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
         if let (Some(watch), Some(pick)) = (&self.watch, self.store.read(cx).pick) {
             let _ = watch.send(pick);
         }
         self.sync_pane(cx);
+    }
+
+    /// Every ask card that lists all patches goes to `patch`'s first ask. One
+    /// that has the keys and stays on another patch's ask loses them, so no
+    /// key answers an ask the person has just turned away from.
+    fn turn_cards(&self, patch: PatchId, window: &mut Window, cx: &mut Context<'_, Self>) {
+        for rail in std::iter::once(&self.rail).chain(self.dock.rails.values()) {
+            rail.update(cx, |rail, cx| rail.turn_to(patch, window, cx));
+            if rail.read(cx).keyed_elsewhere(patch, window) {
+                window.focus(&self.home_focus(cx), cx);
+            }
+        }
     }
 
     /// ⌘0: the whole graph in its panel, or back to its size from its start.
@@ -943,9 +978,13 @@ impl Shell {
                     .theme(theme.clone()),
             );
         }
-        page.child(
-            div()
-                .flex_1()
+        let open = self.handoff.as_ref().filter(|open| open.patch == patch);
+        let body = match open {
+            Some(open) if open.at == OpenAs::Tab && self.handoff_tab_selected(patch) => {
+                self.handoff_view(open, "handoff-tab", theme, cx)
+            }
+            _ => div()
+                .size_full()
                 .track_focus(&self.terminal_focus)
                 // A click anywhere else takes the keys back to the app.
                 .on_mouse_down_out(cx.listener(|this, _, window, cx| {
@@ -956,7 +995,24 @@ impl Shell {
                 .child(match self.session_pane() {
                     Some(pane) => div().size_full().child(pane).into_any_element(),
                     None => empty(theme, "The terminal opens here."),
-                }),
+                })
+                .into_any_element(),
+        };
+        let panel = open.filter(|open| open.at == OpenAs::Panel).map(|open| {
+            div()
+                .w(px(pb_theme::SIZE_ASK_RAIL))
+                .flex_none()
+                .border_l_1()
+                .border_color(theme.line)
+                .child(self.handoff_view(open, "handoff-panel", theme, cx))
+        });
+        page.child(
+            div()
+                .flex_1()
+                .min_h(px(0.0))
+                .flex()
+                .child(div().flex_1().min_w(px(0.0)).child(body))
+                .children(panel),
         )
         .children(self.shell_refusal(patch, theme))
         .into_any_element()
@@ -1489,7 +1545,7 @@ impl Shell {
             && selected
                 .and_then(|at| tabs.get(at))
                 .is_some_and(|tab| match tab.kind {
-                    TabKind::Shell => true,
+                    TabKind::Shell | TabKind::Handoff => true,
                     TabKind::Preview => tabs.len() > 1,
                     _ => false,
                 });
@@ -1610,6 +1666,11 @@ impl Render for Shell {
                 shell.open_review(patch, run, window, cx);
             });
         }
+        if let Some(patch) = self.turning.take() {
+            cx.defer_in(window, move |shell, window, cx| {
+                shell.turn_cards(patch, window, cx);
+            });
+        }
         self.say_refusals(cx);
         let ready = |(_, _, asks): &(_, _, bool)| !asks || !self.is_covered();
         if let Some((call, why, unfinished)) = self
@@ -1628,8 +1689,10 @@ impl Render for Shell {
         }
         let theme = tokens(cx);
         // A terminal with focus gets every key, ⏎ included; so does a dialog.
-        let inside =
-            self.in_terminal(window, cx) || self.in_composer(window, cx) || self.sheet.is_some();
+        let inside = self.in_terminal(window, cx)
+            || self.in_composer(window, cx)
+            || self.sheet.is_some()
+            || self.modal_handoff();
         let toolbar = self.toolbar(&theme, cx);
         div()
             .key_context(if inside { "Shell terminal" } else { "Shell" })
@@ -1701,6 +1764,12 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &menus::AddPatchPage, window, cx| {
                 this.add_widget(Kind::PatchPage, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::ToggleHandoffs, window, cx| {
+                this.toggle_kind(Kind::Handoffs, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &menus::AddHandoffs, window, cx| {
+                this.add_widget(Kind::Handoffs, window, cx);
             }))
             .on_action(cx.listener(|this, _: &menus::AddRail, window, cx| {
                 this.add_widget(Kind::Rail, window, cx);
@@ -1807,6 +1876,7 @@ impl Render for Shell {
             .children(self.notice_line(&theme, cx))
             .child(div().flex_1().min_h(px(0.0)).child(self.dock.area.clone()))
             .child(div().track_focus(&self.adrift))
+            .children(self.handoff_modal(&theme, cx).map(deferred))
             .children(self.layer.clone().map(deferred))
             .children(self.search.clone().map(deferred))
             .children(self.sheet.clone().map(deferred))

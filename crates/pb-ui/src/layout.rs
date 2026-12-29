@@ -31,14 +31,16 @@ pub(crate) enum Kind {
     Patches,
     PatchPage,
     Rail,
+    Handoffs,
 }
 
 impl Kind {
-    pub(crate) const ALL: [Kind; 3] = [Kind::Patches, Kind::PatchPage, Kind::Rail];
+    pub(crate) const ALL: [Kind; 4] = [Kind::Patches, Kind::PatchPage, Kind::Rail, Kind::Handoffs];
 
     /// The panel's name in the dock and the file. Never change one.
     pub(crate) fn name(self) -> &'static str {
         match self {
+            Kind::Handoffs => "handoffs",
             Kind::Patches => "patches",
             Kind::PatchPage => "patch-page",
             Kind::Rail => "rail",
@@ -47,9 +49,10 @@ impl Kind {
 
     pub(crate) fn title(self) -> &'static str {
         match self {
+            Kind::Handoffs => "Handoffs",
             Kind::Patches => "Patches",
             Kind::PatchPage => "Patch page",
-            Kind::Rail => "Rail",
+            Kind::Rail => "Asks",
         }
     }
 
@@ -58,14 +61,14 @@ impl Kind {
         match self {
             Kind::Patches => Place::Left,
             Kind::PatchPage => Place::Centre,
-            Kind::Rail => Place::Right,
+            Kind::Rail | Kind::Handoffs => Place::Right,
         }
     }
 
     fn default_scope(self) -> Scope {
         match self {
-            Kind::Patches => Scope::All { repo: None },
-            Kind::PatchPage | Kind::Rail => Scope::Selected,
+            Kind::Patches | Kind::Rail => Scope::All { repo: None },
+            Kind::PatchPage | Kind::Handoffs => Scope::Selected,
         }
     }
 
@@ -75,7 +78,7 @@ impl Kind {
         match self {
             Kind::Patches => Some(pb_theme::SIZE_PATCH_LIST),
             Kind::PatchPage => None,
-            Kind::Rail => Some(pb_theme::SIZE_ASK_RAIL),
+            Kind::Rail | Kind::Handoffs => Some(pb_theme::SIZE_ASK_RAIL),
         }
     }
 }
@@ -165,7 +168,7 @@ pub(crate) struct Read {
 }
 
 /// The layout of a first launch, and of View → Reset layout: Patches left of
-/// the patch page, the rail right of it.
+/// the patch page, Asks over Handoffs right of it.
 pub(crate) fn default_layout() -> Layout {
     let widgets: Vec<Widget> = Kind::ALL
         .into_iter()
@@ -173,20 +176,33 @@ pub(crate) fn default_layout() -> Layout {
         .collect();
     // One split of the centre, not the library's side docks: a panel alone in
     // its dock can't be dragged out of it. A size of zero takes the room left.
-    let sizes = widgets
-        .iter()
-        .map(|widget| px(widget.kind.size().unwrap_or(0.0)))
-        .collect();
-    let mut row = PanelState::new("StackPanel");
-    row.info = PanelInfo::stack(sizes, Axis::Horizontal);
-    for widget in &widgets {
+    let group = |widget: &Widget| {
         let mut leaf = PanelState::new(widget.kind.name());
         leaf.info = PanelInfo::panel(serde_json::json!({ "id": widget.id }));
         let mut group = PanelState::new("TabPanel");
         group.info = PanelInfo::tabs(0);
         group.add_child(leaf);
-        row.add_child(group);
+        group
+    };
+    let (right, left): (Vec<&Widget>, Vec<&Widget>) = widgets
+        .iter()
+        .partition(|widget| widget.kind.default_place() == Place::Right);
+    let mut column = PanelState::new("StackPanel");
+    column.info = PanelInfo::stack(vec![px(0.0); right.len()], Axis::Vertical);
+    for widget in &right {
+        column.add_child(group(widget));
     }
+    let mut sizes: Vec<_> = left
+        .iter()
+        .map(|widget| px(widget.kind.size().unwrap_or(0.0)))
+        .collect();
+    sizes.push(px(pb_theme::SIZE_ASK_RAIL));
+    let mut row = PanelState::new("StackPanel");
+    row.info = PanelInfo::stack(sizes, Axis::Horizontal);
+    for widget in &left {
+        row.add_child(group(widget));
+    }
+    row.add_child(column);
     let dock = DockAreaState {
         center: row,
         ..DockAreaState::default()
@@ -501,8 +517,8 @@ mod tests {
 
         let read = read(&path);
 
-        assert_eq!(read.layout.widgets.len(), 2);
-        assert_eq!(read.layout.dock.center.children.len(), 2);
+        assert_eq!(read.layout.widgets.len(), 3);
+        assert!(read.layout.widgets.iter().all(|w| w.kind != Kind::Handoffs));
     }
 
     #[test]
@@ -512,7 +528,10 @@ mod tests {
         settle_places(&mut layout.widgets, &layout.dock, "patch-page");
 
         let places: Vec<Place> = layout.widgets.iter().map(|w| w.place).collect();
-        assert_eq!(places, [Place::Left, Place::Centre, Place::Right]);
+        assert_eq!(
+            places,
+            [Place::Left, Place::Centre, Place::Right, Place::Right]
+        );
     }
 
     #[test]

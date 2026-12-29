@@ -236,6 +236,10 @@ Code: `terminal.open {patch, kind: shell}`, `terminal.close`, `TerminalKind::She
 The one tab, in italics at the end of the patch page's tab bar, that shows a run that is over, opened from the graph or the Runs list. The next one opened replaces it; its × or ⌘W closes it, unless it is the only tab. A live run has a run tab instead, which takes the preview's place if the run goes live again.
 Code: `TabKind::Preview`. _Avoid:_ temporary tab, peek, ended tab.
 
+**Handoff tab**
+A tab of the window's own patch page that shows one handoff as markdown, when the Handoffs widget is set to open them in a tab. It has no terminal. One handoff is open at a time: the next one opened takes its place, and the tab's × or ⌘W closes it.
+Code: `TabKind::Handoff`. _Avoid:_ report tab, document tab.
+
 **Session**
 A harness's own conversation, which Continue resumes; a fork only for fan-out. As a driver, a phase that is one conversation and no graph. Bound to a run with its harness, version and directory.
 Code: `SessionBound`, `SessionId`, `SessionStarted`. _Avoid:_ session for a terminal.
@@ -303,7 +307,7 @@ Every open ask from every patch, in one list: the ⌘K layer over every view, an
 Code: `ask.list`. _Avoid:_ attention queue, inbox.
 
 **Home**
-The app's view of the ask queue: the pinned row at the top of the patch list (with the open-ask count), or ⌘←. With no patch picked, the right rail's ask card steps through every patch's asks, oldest first; a picked patch shows only its own.
+The app's view of the ask queue: the pinned row at the top of the patch list (with the open-ask count), or ⌘←. It picks no patch. The Asks widget lists every patch's asks, oldest first, unless its scope says otherwise.
 Code: `GoHome`, `Store::queue(None)`. _Avoid:_ inbox, all patches, dashboard.
 
 **Notification**
@@ -353,7 +357,7 @@ The app window under its toolbar: the widgets, resized and dragged beside, under
 Code: `Docked`, `DockArea`. _Avoid:_ workspace, pane grid.
 
 **Widget**
-One panel of the dock: Patches, the patch page or the rail. The layout holds instances of them, so a kind can show twice with its own scope and settings.
+One panel of the dock: Patches, the patch page, Asks or Handoffs. The layout holds instances of them, so a kind can show twice with its own scope and settings.
 Code: `Widget`, `Kind`. _Avoid:_ plugin, view, tool window.
 
 **Widget scope**

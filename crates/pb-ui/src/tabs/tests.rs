@@ -212,7 +212,10 @@ fn the_tab_bar_orders_the_conductor_live_runs_and_shells(cx: &mut TestAppContext
         labels(&rig, cx),
         ["Conductor", "qa#1", "impl#1", "shell", "shell"]
     );
-    let terminals: Vec<TerminalId> = tabs(&rig, cx).iter().map(|tab| tab.terminal).collect();
+    let terminals: Vec<TerminalId> = tabs(&rig, cx)
+        .iter()
+        .filter_map(|tab| tab.terminal)
+        .collect();
     assert_eq!(terminals, [term(10), term(2), term(1), term(20), term(21)]);
     assert_eq!(selected(&rig, cx).as_deref(), Some("Conductor"));
     assert!(cx.debug_bounds("tab-plus").is_some());
@@ -649,7 +652,7 @@ fn the_last_of_two_new_shells_is_selected(cx: &mut TestAppContext) {
         let (tabs, at) = shell.tab_list(cx);
         at.map(|at| tabs[at].terminal)
     });
-    assert_eq!(at, Some(term(21)));
+    assert_eq!(at.flatten(), Some(term(21)));
 }
 
 #[gpui::test]
