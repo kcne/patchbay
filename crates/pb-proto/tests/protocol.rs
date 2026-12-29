@@ -334,6 +334,8 @@ fn every_method_round_trips() {
             "terminal.close",
             Method::TerminalClose(TerminalClose::new(TerminalId::from_uuid(uuid(4)))),
         ),
+        ("conductor.open", Method::ConductorOpen),
+        ("conductor.close", Method::ConductorClose),
     ];
 
     for (name, method) in methods {

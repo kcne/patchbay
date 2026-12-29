@@ -14,7 +14,10 @@ use std::path::{Path, PathBuf};
 use pb_core::{AgentStep, Autonomy, Effort, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use serde_json::Value;
 
-pub use conductor::{ConductorRun, conductor, conductor_settings};
+pub use conductor::{
+    ConductorRun, MainConductorRun, conductor, conductor_settings, main_conductor,
+    main_conductor_settings,
+};
 pub use question::{
     Question, QuestionInput, QuestionOption, ToolRanInput, question_input, question_reply,
     question_text,

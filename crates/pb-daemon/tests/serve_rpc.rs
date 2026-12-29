@@ -14415,3 +14415,210 @@ fn qa_changes_fresh_under_review_closes_the_terminal_and_starts_a_new_session() 
         "{last}"
     );
 }
+
+// The main Conductor (#484, D56).
+
+impl Client {
+    fn open_main_conductor(&mut self) -> String {
+        match self.call(Method::ConductorOpen) {
+            Line::Response(response) => or_panic(
+                response.result_as::<pb_proto::TerminalOpenedResult>(),
+                "TerminalOpenedResult",
+            )
+            .terminal
+            .to_string(),
+            other => panic!("conductor.open: {other:?}"),
+        }
+    }
+
+    fn close_main_conductor(&mut self) {
+        match self.call(Method::ConductorClose) {
+            Line::Response(_) => {}
+            other => panic!("conductor.close: {other:?}"),
+        }
+    }
+}
+
+/// The daemon's log, the main Conductor's events.
+fn daemon_events(fixture: &Fixture) -> Vec<Value> {
+    fs::read_to_string(fixture.home.join("daemon.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect()
+}
+
+fn daemon_events_named(fixture: &Fixture, kind: &str) -> Vec<Value> {
+    daemon_events(fixture)
+        .into_iter()
+        .filter(|event| event["type"] == kind)
+        .collect()
+}
+
+/// The session the Conductor's launch `m` was given, once `claude` keeps it.
+fn kept_session(fixture: &Fixture, m: u32) -> String {
+    let argv = fixture.conductor_argv(m);
+    let session = after(&argv, "--session-id")
+        .or_else(|| after(&argv, "--resume"))
+        .unwrap_or_else(|| panic!("no session: {argv:?}"))
+        .to_string();
+    let transcript = fixture
+        .root
+        .join(format!("login/.claude/projects/fake/{session}.jsonl"));
+    eventually("claude keeps the session", || {
+        transcript.exists().then_some(())
+    });
+    session
+}
+
+#[test]
+fn conductor_open_spawns_one_session_and_returns_it_again() {
+    let fixture = Fixture::new();
+    fixture.conductor("pwd > \"$HOME/pwd\"\nbegins\nexec cat > /dev/null");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    assert_eq!(fixture.conductor_launches(), 0, "not at daemon start");
+
+    let first = client.open_main_conductor();
+    let second = fixture.connect().open_main_conductor();
+
+    assert_eq!(first, second);
+    let argv = fixture.conductor_argv(1);
+    kept_session(&fixture, 1);
+    assert_eq!(fixture.conductor_launches(), 1);
+    assert!(after(&argv, "--session-id").is_some(), "{argv:?}");
+    let prompt = after(&argv, "--append-system-prompt").unwrap_or_default();
+    assert!(prompt.contains("main Conductor"), "{prompt}");
+    assert!(prompt.contains("don't edit files"), "{prompt}");
+    for absent in ["--model", "--permission-mode", "--mcp-config", "--"] {
+        assert!(!argv.contains(&absent.to_string()), "{absent}: {argv:?}");
+    }
+    let cwd = fs::read_to_string(fixture.root.join("login/pwd")).unwrap_or_default();
+    assert_eq!(
+        cwd.trim(),
+        fixture.home.join("conductor").display().to_string()
+    );
+}
+
+#[test]
+fn conductor_close_then_open_starts_a_fresh_session() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let first = client.open_main_conductor();
+    let session = kept_session(&fixture, 1);
+
+    client.close_main_conductor();
+    // Closing one that is closed changes nothing.
+    client.close_main_conductor();
+    let second = client.open_main_conductor();
+
+    assert_ne!(first, second);
+    let argv = fixture.conductor_argv(2);
+    assert!(!argv.contains(&"--resume".to_string()), "{argv:?}");
+    let fresh = after(&argv, "--session-id");
+    assert!(fresh.is_some_and(|fresh| fresh != session), "{argv:?}");
+    let error = client.input(terminal(&first), "late").expect_err("ended");
+    assert_eq!(error.code, code::TERMINAL_ENDED);
+}
+
+#[test]
+fn the_main_conductor_resumes_after_a_daemon_restart() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let first = fixture.connect().open_main_conductor();
+    let session = kept_session(&fixture, 1);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    client.call(Method::PatchList);
+    assert_eq!(fixture.conductor_launches(), 1, "not at daemon start");
+    let second = client.open_main_conductor();
+
+    assert_ne!(first, second);
+    let argv = fixture.conductor_argv(2);
+    assert_eq!(after(&argv, "--resume"), Some(session.as_str()), "{argv:?}");
+    let closed = daemon_events_named(&fixture, "TerminalClosed");
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0]["terminal"], first.as_str());
+}
+
+#[test]
+fn a_main_conductor_that_exited_resumes_its_session() {
+    let fixture = Fixture::new();
+    fixture.conductor("begins\n[ $m = 1 ] && exit 0\nexec cat > /dev/null");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    client.open_main_conductor();
+    let session = kept_session(&fixture, 1);
+    eventually("its end is recorded", || {
+        (daemon_events_named(&fixture, "TerminalClosed").len() == 1).then_some(())
+    });
+
+    client.open_main_conductor();
+
+    let argv = fixture.conductor_argv(2);
+    assert_eq!(after(&argv, "--resume"), Some(session.as_str()), "{argv:?}");
+}
+
+#[test]
+fn the_main_conductor_resumes_the_session_it_moved_to() {
+    let moved = "11111111-1111-4111-8111-111111111111";
+    let fixture = Fixture::new();
+    // Its `/clear`: a hook that names the session it moved to.
+    let cleared = fixture.write_hook_lines(
+        "cleared",
+        &[(
+            "user-prompt-submit",
+            serde_json::json!({"prompt": "afresh", "session_id": moved}),
+        )],
+    );
+    fixture.conductor(&format!(
+        "if [ $m = 1 ]; then begins; sid={moved}; begins; {cleared}; fi\nexec cat > /dev/null"
+    ));
+    let daemon = fixture.serve();
+    fixture.connect().open_main_conductor();
+    eventually("the new session is recorded", || {
+        daemon_events_named(&fixture, "SessionBound")
+            .iter()
+            .any(|event| event["session"] == moved)
+            .then_some(())
+    });
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    fixture.connect().open_main_conductor();
+
+    let argv = fixture.conductor_argv(2);
+    assert_eq!(after(&argv, "--resume"), Some(moved), "{argv:?}");
+}
+
+#[test]
+fn the_main_conductor_belongs_to_no_patch() {
+    let fixture = Fixture::new();
+    fixture.converse("Here.");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let id = client.open_main_conductor();
+
+    or_panic(client.input(terminal(&id), "what needs me?\r"), "input");
+    eventually("it was typed", || {
+        (fixture.typed() == ["what needs me?"]).then_some(())
+    });
+    let resize = Method::TerminalResize(TerminalResize::new(terminal(&id), 30, 100));
+    assert!(matches!(client.call(resize), Line::Response(_)));
+    let close = Method::TerminalClose(TerminalClose::new(terminal(&id)));
+    match client.call(close) {
+        Line::Error(error) => assert_eq!(error.error.code, code::INVALID_PARAMS),
+        other => panic!("terminal.close: {other:?}"),
+    }
+    frames_until(&fixture, terminal(&id), |text, _| text.contains("needs me"));
+    assert_eq!(fixture.patch_dirs(), 0);
+    let opened = daemon_events_named(&fixture, "TerminalOpened");
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert_eq!(opened[0]["kind"], "conductor");
+    assert_eq!(opened[0]["v"], 1);
+    assert!(opened[0]["session"].is_string(), "{opened:?}");
+}
