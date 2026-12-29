@@ -12,9 +12,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use pb_client::{CallError, Client};
 use pb_proto::{
-    AskAnswer, AskId, AskKind, AskList, DiffView, Empty, EventBody, FrameKind, Handoff, Method,
-    PatchClose, PatchContinue, PatchDiff, PatchFollowUp, PatchId, PatchInterrupt, PatchList,
-    PatchRename, PatchStart, PatchStarted, PatchStatus, PatchSummary, PatchView, RunKey,
+    AnswerAction, AskAnswer, AskId, AskKind, AskList, DiffView, Empty, EventBody, FrameKind,
+    Handoff, Method, PatchClose, PatchContinue, PatchDiff, PatchFollowUp, PatchId, PatchInterrupt,
+    PatchList, PatchRename, PatchStart, PatchStarted, PatchStatus, PatchSummary, PatchView, RunKey,
     TerminalId, Topic, code,
 };
 use rmcp::ServiceExt;
@@ -668,7 +668,11 @@ fn continue_patch(
     main: bool,
 ) -> Result<Answer, String> {
     let method = Method::PatchContinue(PatchContinue { patch, text });
-    patch_action(client, patch, method, main)
+    let summary: PatchSummary = client.call(method).map_err(|error| {
+        instead(client, &error, patch, "continue <text>", main)
+            .unwrap_or_else(|| refusal(error, patch, main))
+    })?;
+    summary_answer(&summary)
 }
 
 fn answer(client: &mut Client, input: AnswerInput, main: bool) -> Result<Answer, String> {
@@ -684,9 +688,20 @@ fn answer(client: &mut Client, input: AnswerInput, main: bool) -> Result<Answer,
             std::path::PathBuf::from(&patch.repo)
         });
     let answer = answer_of(open.id, open.kind, &input, &repo)?;
+    // A paused patch takes the main Conductor's Close, so resuming is no help there.
+    let closes = matches!(answer.action, Some(AnswerAction::Close { .. }));
     client
         .call::<Empty>(Method::AskAnswer(answer))
-        .map_err(|error| refusal(error, open.id, main))?;
+        .map_err(|error| {
+            if main
+                && !closes
+                && is_invalid(&error)
+                && has_status(client, open.patch, PatchStatus::Paused)
+            {
+                return RESUME_FIRST.to_string();
+            }
+            refusal(error, open.id, main)
+        })?;
     Ok(Answer {
         text: format!("answered {}", open.id),
         json: json_of(&Empty {})?,
@@ -735,25 +750,50 @@ fn follow_up(
         // Some refusals are only the Conductor's: its own turn, a phase cap.
         // Text on a shell step is refused to the person too.
         let only_its = conductor.is_some()
-            && matches!(&error, CallError::Rpc(error)
-                if error.code == code::INVALID_PARAMS && !error.message.contains("takes no text"));
+            && is_invalid(&error)
+            && !error.to_string().contains("takes no text");
+        if let Some(told) = instead(client, &error, patch, "followup [workflow] -- <text>", main) {
+            return told;
+        }
         let reason = refusal(error, patch, main);
-        if !only_its {
+        let takes_it =
+            has_status(client, patch, PatchStatus::Finished) || next_ask(client, patch).is_some();
+        if !only_its || !takes_it {
             return reason;
         }
-        match next_ask(client, patch) {
-            Some(ask) if main => format!(
-                "{reason}\nit waits on ask {ask}: answer that with the `answer` tool, \
-                 `line` as `followup [workflow] -- <text>`"
-            ),
-            None if !is_finished(client, patch) => reason,
-            _ => format!(
-                "{reason}\nthe person can start it themselves: \
-                 `patchbay answer {patch} followup [workflow] -- <text>`, or from the app"
-            ),
-        }
+        format!(
+            "{reason}\nthe person can start it themselves: \
+             `patchbay answer {patch} followup [workflow] -- <text>`, or from the app"
+        )
     })?;
     summary_answer(&summary)
+}
+
+const RESUME_FIRST: &str = "the patch is paused: call `resume` first, then this again";
+
+/// What the main Conductor does first when `patch` refused its next message:
+/// resume it, or answer its open ask with `line`.
+fn instead(
+    client: &mut Client,
+    error: &CallError,
+    patch: PatchId,
+    line: &str,
+    main: bool,
+) -> Option<String> {
+    if !main || !is_invalid(error) {
+        return None;
+    }
+    if has_status(client, patch, PatchStatus::Paused) {
+        return Some(RESUME_FIRST.to_string());
+    }
+    let ask = next_ask(client, patch)?;
+    Some(format!(
+        "{error}\nit waits on ask {ask}: answer that with the `answer` tool, `line` as `{line}`"
+    ))
+}
+
+fn is_invalid(error: &CallError) -> bool {
+    matches!(error, CallError::Rpc(error) if error.code == code::INVALID_PARAMS)
 }
 
 /// `patch`'s open `next` ask, which takes a follow-up.
@@ -765,14 +805,13 @@ fn next_ask(client: &mut Client, patch: PatchId) -> Option<AskId> {
         .map(|ask| ask.id)
 }
 
-/// Whether `patch` is finished, so it takes a follow-up with no ask open.
-fn is_finished(client: &mut Client, patch: PatchId) -> bool {
+fn has_status(client: &mut Client, patch: PatchId, status: PatchStatus) -> bool {
     client
         .call::<PatchList>(Method::PatchList)
         .is_ok_and(|list| {
             list.patches
                 .iter()
-                .any(|row| row.id == patch && row.status == PatchStatus::Finished)
+                .any(|row| row.id == patch && row.status == status)
         })
 }
 
