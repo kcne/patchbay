@@ -148,6 +148,7 @@ async fn daemon(
         handle: tokio::runtime::Handle::current(),
         terminals: Arc::new(PtyHost::new(HostSettings::default())),
         escapes: crate::terminal_claude::Escapes::default(),
+        typed: crate::terminal_claude::Typed::default(),
         notify: crate::notify::from_environment(),
     };
     let registry = tokio::spawn(registry::keep(found, inbox_rx, tools));

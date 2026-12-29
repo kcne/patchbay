@@ -305,6 +305,34 @@ fn system_step_of(entry: &Value) -> Option<TurnStep> {
     }
 }
 
+/// Whether the whole lines of `reader` show a turn: a message the session got,
+/// or a reply of its model's. What Claude Code writes on its own as it resumes
+/// a session is neither.
+pub fn transcript_began_turn(reader: impl BufRead) -> bool {
+    reader
+        .split(b'\n')
+        .map_while(Result::ok)
+        .filter_map(|line| serde_json::from_slice::<Value>(&line).ok())
+        .any(|entry| began_turn(&entry))
+}
+
+fn began_turn(entry: &Value) -> bool {
+    if entry["isSidechain"] == true || entry["isMeta"] == true {
+        return false;
+    }
+    match entry["type"].as_str() {
+        // "No response requested.", written on a resume, is no model's.
+        Some("assistant") => entry["message"]["model"] != "<synthetic>",
+        Some("user") => {
+            let task = entry["message"]["content"]
+                .as_str()
+                .is_some_and(is_notification);
+            !task && user_step_of(entry) == Some(TurnStep::Began)
+        }
+        _ => false,
+    }
+}
+
 /// Whether `prompt` is Claude Code telling itself that a background task
 /// ended: it starts a turn with it, and fires `UserPromptSubmit`, though
 /// nobody sent anything.
@@ -593,5 +621,34 @@ mod tests {
         let found = transcript_interrupts(transcript.as_bytes());
 
         assert_eq!(found, []);
+    }
+
+    fn began(entries: &[Value]) -> bool {
+        let lines: String = entries.iter().map(|entry| format!("{entry}\n")).collect();
+        transcript_began_turn(lines.as_bytes())
+    }
+
+    #[test]
+    fn what_a_resume_writes_on_its_own_is_no_turn() {
+        let interrupted = json!({"type": "user", "message": {"role": "user",
+            "content": [{"type": "tool_result", "content": "[Tool call interrupted]"}]}});
+        let synthetic = json!({"type": "assistant",
+            "message": {"model": "<synthetic>", "content": "No response requested."}});
+        let task = json!({"type": "user", "message": {"role": "user",
+            "content": "<task-notification>\n<task-id>b</task-id>"}});
+        let meta = json!({"type": "user", "isMeta": true,
+            "message": {"role": "user", "content": "Caveat"}});
+
+        assert!(!began(&[interrupted, synthetic, task, meta]));
+    }
+
+    #[test]
+    fn a_message_or_a_models_reply_is_a_turn() {
+        let message = json!({"type": "user", "message": {"role": "user", "content": "go on"}});
+        let reply = json!({"type": "assistant",
+            "message": {"model": "claude-sonnet-5-6", "content": []}});
+
+        assert!(began(&[message]));
+        assert!(began(&[reply]));
     }
 }
