@@ -612,3 +612,38 @@ fn after_an_answer_a_card_with_the_focus_goes_to_the_next_ask_in_order(cx: &mut 
 
     assert_eq!(crate::rail::tests::shown(&rig, cx), Some(asks[1].id));
 }
+
+#[gpui::test]
+fn a_card_pinned_to_a_patch_gives_up_the_focus_when_another_is_picked(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, two_patches(), two_permissions());
+    let first = Scope::Pinned {
+        patch: patch(1, "running").id,
+    };
+    set_scope(&rig.shell, cx, "rail", first);
+    let rail = rail(&rig, cx);
+    rail.update_in(cx, |rail, window, cx| rail.focus_card(window, cx));
+
+    search_for(2, cx);
+    cx.simulate_keystrokes("d");
+
+    assert!(rig.answers.try_recv().is_err());
+}
+
+#[gpui::test]
+fn a_notice_dismissed_after_a_pick_brings_up_the_picked_patchs_ask(cx: &mut TestAppContext) {
+    let asks: Vec<_> = [(1, 1), (2, 1), (3, 2)]
+        .map(|(n, of)| ask(n, of, "permission"))
+        .into();
+    let (rig, cx) = open(cx, two_patches(), asks.clone());
+    click(cx, "asks-row-1");
+    click(cx, "asks-row-0");
+    hear(&rig, Heard::Asks(asks[1..].to_vec()), cx);
+    let rail = rail(&rig, cx);
+    assert!(cx.update(|_, cx| rail.read(cx).notice()).is_some());
+
+    search_for(2, cx);
+    cx.simulate_keystrokes("enter");
+
+    assert_eq!(cx.update(|_, cx| rail.read(cx).notice()), None);
+    assert_eq!(crate::rail::tests::shown(&rig, cx), Some(asks[2].id));
+}
