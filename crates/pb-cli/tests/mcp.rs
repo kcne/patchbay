@@ -1474,3 +1474,64 @@ fn the_main_conductor_is_told_renaming_is_the_persons() {
     assert!(text.contains("the person"), "{text}");
     assert!(!text.contains("patchbay rename"), "{text}");
 }
+
+#[test]
+fn qa_mcp_in_the_main_conductor_closes_a_patch_paused_at_its_ask() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+
+    let by_tool = fixture.waiting("one");
+    done(&host.tool_result("pause", json!({"patch": by_tool})));
+    done(&host.tool_result(
+        "close",
+        json!({"patch": by_tool, "resolution": "done", "cleanup": "keep"}),
+    ));
+
+    let by_answer = fixture.waiting("two");
+    let ask = open_asks_of(&mut host, &by_answer).remove(0);
+    done(&host.tool_result("pause", json!({"patch": by_answer})));
+    done(&host.tool_result("answer", json!({"ask": ask, "line": "close done keep"})));
+
+    let (list, _) = host.tool("patches", json!({"all": true}));
+    for patch in [by_tool, by_answer] {
+        let row = list["patches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["id"] == patch.as_str());
+        assert_eq!(row.map(|row| &row["status"]), Some(&json!("closed")));
+    }
+}
+
+#[test]
+#[ignore = "qa: follow_up on a paused patch points at `answer`, which is refused, and neither says to resume"]
+fn qa_the_main_conductors_follow_up_on_a_paused_patch_leads_to_resume() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+    done(&host.tool_result("pause", json!({"patch": patch})));
+
+    let hint = error_text(&host.tool_result("follow_up", json!({"patch": patch, "text": "more"})));
+    let answer = host.tool_result("answer", json!({"ask": ask, "line": "followup -- more"}));
+
+    // Whatever it tries, one of the two says what to do first.
+    let refused = error_text(&answer);
+    assert!(
+        hint.contains("resume") || refused.contains("resume"),
+        "follow_up: {hint}\nanswer: {refused}"
+    );
+}
+
+#[test]
+fn qa_the_main_conductors_follow_up_with_nothing_to_answer_names_no_command() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+    let patch = fixture.start_running("busy", "sleep 30");
+    done(&host.tool_result("pause", json!({"patch": patch})));
+
+    let text = error_text(&host.tool_result("follow_up", json!({"patch": patch, "text": "more"})));
+
+    assert!(!text.contains("patchbay answer"), "{text}");
+    assert!(!text.contains("`answer`"), "{text}");
+}

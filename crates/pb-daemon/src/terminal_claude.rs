@@ -5247,6 +5247,40 @@ mod tests {
         );
     }
 
+    /// The main Conductor's interrupt is over: a later Esc is the person's.
+    #[test]
+    fn qa_a_persons_no_after_the_main_conductors_interrupt_is_the_persons() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live(&dir, &rig, |run| {
+            let result = wait_for(run.desk.interrupt_by(By::MainConductor, None, Via::Mcp));
+            assert!(result.is_ok(), "{result:?}");
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED, Some(Timestamp::now())),
+            );
+            let hook = run.ask_permission();
+
+            drop(hook);
+            run.a_moment();
+            let later = Timestamp::now() + jiff::SignedDuration::from_secs(10);
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(later)),
+            );
+
+            until("the ask closes", || !run.desk.has_permission_ask());
+            run.scene.ends_cleanly("other");
+        });
+
+        assert_eq!(interrupts(&events), [By::MainConductor, By::Person]);
+        assert_eq!(
+            answers(&events),
+            [(Some("deny".to_string()), By::Person, Via::Terminal)]
+        );
+    }
+
     #[test]
     fn the_transcript_line_of_a_patch_interrupt_is_not_recorded_twice() {
         let (_tmp, dir) = carried_dir();

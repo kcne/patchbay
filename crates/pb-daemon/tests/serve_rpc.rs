@@ -17155,3 +17155,134 @@ fn a_conductors_interrupt_of_its_own_run_closes_its_permission_ask_by_patchbay()
     assert!(row.stuck.is_none(), "{:?}", row.stuck);
     assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
 }
+
+/// The main Conductor's Close as an answer to `ask`, confirmed.
+fn close_answer(ask: AskId, cleanup: Cleanup) -> AskAnswer {
+    AskAnswer {
+        ask,
+        choice: None,
+        text: None,
+        action: Some(AnswerAction::Close {
+            resolution: Resolution::Dropped,
+            cleanup,
+        }),
+        review: None,
+        confirm: true,
+    }
+}
+
+#[test]
+fn qa_the_main_conductor_deletes_no_work_of_a_patch_paused_at_its_ask() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = or_panic(
+        main.start(fixture.start_params(&shell_flow("echo hi > dirty.txt"), "dirty")),
+        "patch.start",
+    );
+    let ask = main.ask_of(&patch).id;
+    let workdir = workdir_of(&fixture, &patch);
+    or_panic(main.pause(&patch), "patch.pause");
+
+    let answer = Method::AskAnswer(close_answer(ask, Cleanup::Delete));
+    for method in [delete_anyway(&patch), answer] {
+        let error = main.refusal_of(method);
+        assert_eq!(error.code, code::UNFINISHED_WORK, "{error:?}");
+    }
+
+    assert!(Path::new(&workdir).join("dirty.txt").exists());
+    assert_eq!(main.listed(&patch).status, PatchStatus::Paused);
+    assert_eq!(main.ask_of(&patch).id, ask);
+    assert!(answered_events(&fixture, &patch).is_empty());
+}
+
+#[test]
+fn qa_the_main_conductors_delete_of_a_clean_patch_paused_at_its_ask_removes_the_workdir() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+
+    for through_the_ask in [false, true] {
+        let patch = patch_at_its_ask(&fixture, &mut main, "clean");
+        let ask = main.ask_of(&patch).id;
+        let workdir = workdir_of(&fixture, &patch);
+        or_panic(main.pause(&patch), "patch.pause");
+
+        if through_the_ask {
+            or_panic(
+                main.answer_with(close_answer(ask, Cleanup::Delete)),
+                "ask.answer",
+            );
+        } else {
+            or_panic(
+                main.close(&patch, Resolution::Dropped, Cleanup::Delete, false),
+                "patch.close",
+            );
+        }
+
+        eventually("the workdir is gone", || {
+            (!Path::new(&workdir).exists()).then_some(())
+        });
+        by_main_conductor(&fixture, &patch, "Answered");
+        by_main_conductor(&fixture, &patch, "PatchClosed");
+        assert_eq!(events_of(&fixture, &patch, "PatchResumed"), 0);
+    }
+}
+
+#[test]
+fn qa_the_main_conductor_carries_a_paused_patch_on_only_once_it_resumed_it() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = patch_at_its_ask(&fixture, &mut main, "paused");
+    let ask = main.ask_of(&patch).id;
+    or_panic(main.pause(&patch), "patch.pause");
+
+    let error = main.answer(ask, continue_on()).expect_err("it is paused");
+
+    assert!(error.message.contains("paused"), "{error:?}");
+    assert_eq!(main.listed(&patch).status, PatchStatus::Paused);
+    assert_eq!(events_of(&fixture, &patch, "RunSpawned"), 1);
+    or_panic(main.resume(&patch), "patch.resume");
+    or_panic(main.answer(ask, continue_on()), "ask.answer");
+    eventually("it carries on", || {
+        (events_of(&fixture, &patch, "RunSpawned") == 2).then_some(())
+    });
+}
+
+#[test]
+fn qa_a_patch_closed_while_paused_reads_back_closed_and_reopens_unpaused() {
+    let fixture = Fixture::new();
+    noting_the_main_token(&fixture);
+    let daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = patch_at_its_ask(&fixture, &mut main, "paused");
+    or_panic(main.pause(&patch), "patch.pause");
+    or_panic(
+        main.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    assert!(
+        main.close(&patch, Resolution::Done, Cleanup::Keep, false)
+            .is_err(),
+        "a second close changes nothing"
+    );
+    assert_eq!(events_of(&fixture, &patch, "PatchClosed"), 1);
+    drop(daemon);
+    or_panic(
+        fs::remove_file(fixture.root.join("login/main-token")),
+        "the old token",
+    );
+
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    assert_eq!(main.listed(&patch).status, PatchStatus::Closed);
+    or_panic(main.reopen(&patch), "patch.reopen");
+
+    let ask = main.ask_of(&patch).id;
+    assert_eq!(main.listed(&patch).status, PatchStatus::NeedsYou);
+    or_panic(main.answer(ask, continue_on()), "ask.answer");
+}
