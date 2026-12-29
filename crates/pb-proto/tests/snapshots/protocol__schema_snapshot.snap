@@ -716,6 +716,10 @@ expression: protocol_schema()
               "type": "null"
             }
           ]
+        },
+        "base": {
+          "description": "The patch's final diff: everything it changes against the commit its\nbranch was at when the patch opened, uncommitted and untracked files\nincluded. On a branch taken over with `reuse_branch`, the commits\nalready there are left out. Not with `run`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1382,6 +1386,13 @@ expression: protocol_schema()
             {
               "type": "null"
             }
+          ]
+        },
+        "remote_url": {
+          "description": "The URL of the repo's `origin` remote, without any credentials in it.",
+          "type": [
+            "string",
+            "null"
           ]
         }
       },

@@ -731,6 +731,11 @@ impl CarriedPatch {
         self.workdir.clone()
     }
 
+    /// The commit the patch's branch was at when it opened, when the workdir has one.
+    pub(crate) fn base(&self) -> Option<CommitSha> {
+        self.base.clone()
+    }
+
     /// The repo the patch's worktree is of.
     pub(crate) fn repo(&self) -> anyhow::Result<PathBuf> {
         let plan = self

@@ -52,6 +52,9 @@ pub struct PatchSummary {
     /// Set while the daemon can't carry the patch on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stuck: Option<Stuck>,
+    /// The URL of the repo's `origin` remote, without any credentials in it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_url: Option<String>,
 }
 
 /// Why a patch's carry loop ended; it stays listed until `patch.resume` retries it.

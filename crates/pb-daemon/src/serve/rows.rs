@@ -31,6 +31,7 @@ pub(super) fn summary(patch: PatchId, folded: &pb_core::PatchSummary) -> PatchSu
         status: folded.status,
         status_since: folded.status_since,
         stuck: None,
+        remote_url: None,
     }
 }
 
@@ -241,6 +242,7 @@ pub(super) fn unreadable(patch: PatchId, error: String) -> PatchSummary {
         // epoch means that, so clients hide the age of a stuck row.
         status_since: Timestamp::UNIX_EPOCH,
         stuck: Some(Stuck { error }),
+        remote_url: None,
     }
 }
 

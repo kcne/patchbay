@@ -66,6 +66,7 @@ fn summary() -> PatchSummary {
         stuck: Some(Stuck {
             error: "workdir: permission denied".into(),
         }),
+        remote_url: Some("https://github.com/me/app.git".into()),
     }
 }
 
@@ -199,8 +200,8 @@ fn initialize_rejects_another_major_version() {
             })
         );
     }
-    assert_eq!(PROTOCOL_VERSION, version("0.13.0"));
-    assert!(check_version(&version("0.13.7")).is_ok());
+    assert_eq!(PROTOCOL_VERSION, version("0.14.0"));
+    assert!(check_version(&version("0.14.7")).is_ok());
 }
 
 #[test]
@@ -241,6 +242,10 @@ fn every_method_round_trips() {
                 patch_id(),
                 Some("p1/work#1".parse().unwrap()),
             )),
+        ),
+        (
+            "patch.diff",
+            Method::PatchDiff(PatchDiff::final_diff(patch_id())),
         ),
         (
             "workflow.list",
@@ -635,7 +640,7 @@ fn a_run_a_close_stopped_ends_closed_in_protocol_0_3_1() {
     let ended: pb_proto::RunEnded = serde_json::from_str("\"closed\"").unwrap();
 
     assert_eq!(serde_json::to_string(&ended).unwrap(), "\"closed\"");
-    assert_eq!(PROTOCOL_VERSION.to_string(), "0.13.0");
+    assert_eq!(PROTOCOL_VERSION.to_string(), "0.14.0");
 }
 
 #[test]

@@ -349,11 +349,30 @@ pub struct PatchDiff {
     /// else to the next run's, else to the workdir. Else the phase's whole diff.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<RunKey>,
+    /// The patch's final diff: everything it changes against the commit its
+    /// branch was at when the patch opened, uncommitted and untracked files
+    /// included. On a branch taken over with `reuse_branch`, the commits
+    /// already there are left out. Not with `run`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub base: bool,
 }
 
 impl PatchDiff {
     pub fn new(patch: PatchId, run: Option<RunKey>) -> Self {
-        Self { patch, run }
+        Self {
+            patch,
+            run,
+            base: false,
+        }
+    }
+
+    /// The patch's final diff.
+    pub fn final_diff(patch: PatchId) -> Self {
+        Self {
+            patch,
+            run: None,
+            base: true,
+        }
     }
 }
 

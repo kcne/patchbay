@@ -356,6 +356,16 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_snapshot_keeps_a_patchs_remote() {
+        let mut remote = patch(1, "running");
+        remote.remote_url = Some("git@github.com:me/app.git".to_string());
+
+        let store = stored(vec![remote.clone()]);
+
+        assert_eq!(store.patches, [remote]);
+    }
+
+    #[test]
     fn a_lost_connection_shows_reconnecting_and_clears_on_resubscribe() {
         let mut store = stored(vec![patch(1, "running")]);
         store.hear(Heard::Back);

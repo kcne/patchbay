@@ -865,6 +865,17 @@ impl Client {
         }
     }
 
+    /// `patch.diff` with `base`, and `run` when a test wants it refused.
+    fn final_diff(&mut self, patch: &str, run: Option<&str>) -> Result<DiffView, RpcError> {
+        let mut params = PatchDiff::final_diff(patch_id(patch));
+        params.run = run.map(|run| or_panic(run.parse::<RunKey>(), "a run key"));
+        match self.call(Method::PatchDiff(params)) {
+            Line::Response(response) => Ok(or_panic(response.result_as::<DiffView>(), "DiffView")),
+            Line::Error(error) => Err(error.error),
+            other => panic!("patch.diff: {other:?}"),
+        }
+    }
+
     /// `workflow.list` of the repo at `repo`.
     fn workflows(&mut self, repo: &Path) -> Result<Vec<WorkflowEntry>, RpcError> {
         let repo = repo.display().to_string();
@@ -14151,6 +14162,210 @@ fn qa_a_phase_finished_again_by_a_continue_is_told_again() {
             .any(|note| note.contains("phase 1 finished"))
             .then_some(())
     });
+}
+
+// #432: a patch's remote and final diff.
+
+impl Fixture {
+    /// Gives the repo a bare `origin` beside it.
+    fn with_bare_origin(self) -> Self {
+        self.with_origin(&self.root.join("origin.git"));
+        self
+    }
+
+    /// `patchbayd serve` that looks remotes up fast.
+    fn serve_looking_up(&self) -> Daemon {
+        self.serve_with(&[("PATCHBAY_REMOTE_CHECK_MS", Path::new("100"))])
+    }
+}
+
+impl Client {
+    /// Starts a shell patch of `command` named `name`.
+    fn start_shell(&mut self, fixture: &Fixture, command: &str, name: &str) -> String {
+        or_panic(
+            self.start(fixture.start_params(&shell_flow(command), name)),
+            "patch.start",
+        )
+    }
+
+    fn summary_where(
+        &mut self,
+        patch: &str,
+        what: &str,
+        wanted: impl Fn(&PatchSummary) -> bool,
+    ) -> PatchSummary {
+        eventually(what, || Some(self.listed(patch)).filter(&wanted))
+    }
+}
+
+#[test]
+fn the_summary_carries_the_origin_url() {
+    let fixture = Fixture::new().with_bare_origin();
+    let _daemon = fixture.serve_looking_up();
+    let mut client = fixture.connect();
+
+    let patch = client.start_shell(&fixture, "exit 1", "one");
+
+    let summary = client.summary_where(&patch, "the remote URL", |s| s.remote_url.is_some());
+    assert_eq!(
+        summary.remote_url,
+        Some(fixture.root.join("origin.git").display().to_string())
+    );
+}
+
+#[test]
+fn the_final_diff_reads_base_to_workdir_with_untracked_files() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let command = "echo one > a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -qm a && echo two > b.txt; exit 1";
+    let patch = client.start_shell(&fixture, command, "check");
+    client.ask_of(&patch);
+
+    let diff = or_panic(client.final_diff(&patch, None), "patch.diff");
+
+    assert!(diff.recorded);
+    assert_eq!(changed(&diff), ["a.txt", "b.txt"]);
+    assert!(diff.unified.contains("+one"), "{}", diff.unified);
+    assert!(diff.unified.contains("+two"), "{}", diff.unified);
+}
+
+#[test]
+fn base_with_a_run_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, "exit 1", "check");
+    client.ask_of(&patch);
+
+    let error = client
+        .final_diff(&patch, Some("p1/work#1"))
+        .err()
+        .unwrap_or_else(|| panic!("not refused"));
+
+    assert_eq!(error.code, code::INVALID_PARAMS);
+}
+
+#[test]
+fn qa_a_removed_origin_takes_its_url_away() {
+    let fixture = Fixture::new().with_bare_origin();
+    let _daemon = fixture.serve_looking_up();
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, "exit 1", "one");
+    client.summary_where(&patch, "the URL", |s| s.remote_url.is_some());
+
+    git(&fixture.repo, &["remote", "remove", "origin"]);
+
+    client.summary_where(&patch, "the URL is gone", |s| s.remote_url.is_none());
+}
+
+#[test]
+fn qa_no_row_or_reply_loses_the_remote_through_a_patchs_life() {
+    let fixture = Fixture::new().with_bare_origin();
+    let _daemon = fixture.serve_looking_up();
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, "exit 1", "one");
+    client.ask_of(&patch);
+    let known = client.summary_where(&patch, "the URL", |s| s.remote_url.is_some());
+    let mut watcher = fixture.connect();
+    or_panic(watcher.subscribe(vec![Topic::Patches]), "subscribe");
+
+    let replies = [
+        client.pause(&patch),
+        client.rename(&patch, "Renamed"),
+        client.resume(&patch),
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        client.reopen(&patch),
+        client.rename(&patch, "The last"),
+    ];
+
+    for reply in replies {
+        let reply = or_panic(reply, "a reply");
+        assert_eq!(reply.remote_url, known.remote_url);
+    }
+    watcher.patches_until(|patches| {
+        let row = patches.iter().find(|s| s.id.to_string() == patch);
+        let row = row.unwrap_or_else(|| panic!("not listed"));
+        assert_eq!(row.remote_url, known.remote_url);
+        row.title.as_deref() == Some("The last")
+    });
+}
+
+#[test]
+fn qa_after_a_restart_the_remote_is_found_again() {
+    let fixture = Fixture::new().with_bare_origin();
+    let daemon = fixture.serve_looking_up();
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, "exit 1", "one");
+    client.ask_of(&patch);
+    let known = client.summary_where(&patch, "the URL", |s| s.remote_url.is_some());
+
+    drop(daemon);
+    let _daemon = fixture.serve_looking_up();
+
+    let mut client = fixture.connect();
+    let again = client.summary_where(&patch, "the URL", |s| s.remote_url.is_some());
+    assert_eq!(again.remote_url, known.remote_url);
+}
+
+#[test]
+fn qa_the_final_diff_outlives_a_close_and_a_restart_and_leaves_the_index_alone() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let command = "echo one > a.txt && git add a.txt && git -c user.name=t -c user.email=t@t commit -qm a && echo staged > b.txt && git add b.txt && echo new > c.txt; exit 1";
+    let patch = client.start_shell(&fixture, command, "check");
+    client.ask_of(&patch);
+    let workdir = PathBuf::from(client.listed(&patch).workdir);
+    let status = || {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&workdir)
+            .args(["status", "--porcelain"])
+            .output();
+        String::from_utf8_lossy(&or_panic(out, "git status").stdout).into_owned()
+    };
+    let before = status();
+    let live = or_panic(client.final_diff(&patch, None), "live");
+    assert_eq!(changed(&live), ["a.txt", "b.txt", "c.txt"]);
+    assert_eq!(status(), before);
+
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    assert_eq!(client.final_diff(&patch, None), Ok(live.clone()));
+
+    drop(daemon);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    assert_eq!(client.final_diff(&patch, None), Ok(live));
+}
+
+#[test]
+fn qa_a_final_diff_with_no_workdir_or_no_patch_is_refused() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = client.start_shell(&fixture, "exit 1", "check");
+    client.ask_of(&patch);
+    let empty = or_panic(client.final_diff(&patch, None), "an unchanged patch");
+    assert!(empty.recorded && empty.files.is_empty(), "{empty:?}");
+    or_panic(
+        client.close(&patch, Resolution::Dropped, Cleanup::Delete, true),
+        "patch.close",
+    );
+    let workdir = PathBuf::from(client.listed(&patch).workdir);
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+
+    let gone = client.final_diff(&patch, None).map_err(|e| e.code);
+    eventually("the closed patch is forgotten", || {
+        client.forget(&patch).ok()
+    });
+    let unknown = client.final_diff(&patch, None).map_err(|e| e.code);
+
+    assert_eq!(gone, Err(code::INVALID_PARAMS));
+    assert_eq!(unknown, Err(code::INVALID_PARAMS));
 }
 
 // ── qa: a reviewed interactive run (#454, D46), through the actor ────────

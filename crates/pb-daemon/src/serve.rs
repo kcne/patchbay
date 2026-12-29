@@ -40,6 +40,7 @@ mod detach;
 mod diff;
 mod opening;
 mod registry;
+mod remote;
 mod rows;
 mod shell_tabs;
 mod terminals;
