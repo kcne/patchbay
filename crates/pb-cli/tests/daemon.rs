@@ -331,6 +331,30 @@ fn restart_counts_only_open_patches() {
 }
 
 #[test]
+fn restart_leaves_out_a_patch_stuck_on_its_conductor() {
+    let fixture = Fixture::new();
+    // The stand-in runs no hook, as `claude` on its login screen. The daemon
+    // `patchbay start` spawns is the one that takes the short limit.
+    let patch = fixture.start_with("screen", "sleep 60", &[("PATCHBAY_TAKEN_WITHIN_MS", "300")]);
+    let error = eventually("the patch is stuck", || {
+        fixture.listed(&patch)["stuck"]["error"]
+            .as_str()
+            .map(str::to_string)
+    });
+    assert!(error.contains("hasn't reached its session"), "{error}");
+    // It carries on all the same: its step is live.
+    eventually("the run is live", || {
+        (fixture.listed(&patch)["run_state"] == "live").then_some(())
+    });
+
+    let output = fixture.run(&["daemon", "restart"]);
+
+    assert!(output.status.success(), "{}", stderr(&output));
+    let warning = stderr(&output);
+    assert!(!warning.contains("open patch"), "{warning:?}");
+}
+
+#[test]
 fn restart_gives_up_on_a_daemon_that_outlasts_its_patience() {
     let fixture = Fixture::new();
     // The step ignores SIGINT, and the daemon waits 30 s before SIGTERM.
