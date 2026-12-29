@@ -14622,3 +14622,271 @@ fn the_main_conductor_belongs_to_no_patch() {
     assert_eq!(opened[0]["v"], 1);
     assert!(opened[0]["session"].is_string(), "{opened:?}");
 }
+
+// qa: attacks on the main Conductor's invariants (#484).
+
+/// The error `method` got.
+fn refused_with(client: &mut Client, method: Method) -> RpcError {
+    let asked = format!("{method:?}");
+    match client.call(method) {
+        Line::Error(error) => error.error,
+        other => panic!("{asked}: {other:?}"),
+    }
+}
+
+/// The token the main Conductor's launch `m` got, which its script writes
+/// with [`NOTES_TOKEN`].
+fn main_conductor_token(fixture: &Fixture, m: u32) -> String {
+    let path = fixture.root.join(format!("login/token-{m}"));
+    eventually("the token is noted", || {
+        fs::read_to_string(&path)
+            .ok()
+            .filter(|token| token.ends_with('\n'))
+    })
+    .trim()
+    .to_string()
+}
+
+const NOTES_TOKEN: &str = "echo \"$PATCHBAY_TOKEN\" > \"$HOME/token-$m\"\n";
+
+#[test]
+fn qa_many_main_conductor_opens_at_once_launch_one() {
+    let fixture = Fixture::new();
+    let _daemon = fixture.serve();
+
+    let opened: Vec<String> = thread::scope(|scope| {
+        let opens: Vec<_> = (0..8)
+            .map(|_| scope.spawn(|| fixture.connect().open_main_conductor()))
+            .collect();
+        opens
+            .into_iter()
+            .map(|open| or_panic(open.join(), "an open"))
+            .collect()
+    });
+
+    assert!(opened.iter().all(|id| *id == opened[0]), "{opened:?}");
+    kept_session(&fixture, 1);
+    assert_eq!(fixture.conductor_launches(), 1);
+    assert_eq!(daemon_events_named(&fixture, "TerminalOpened").len(), 1);
+}
+
+#[test]
+fn qa_a_main_conductor_nobody_wrote_to_starts_again_after_a_restart() {
+    let fixture = Fixture::new();
+    // `claude` keeps no transcript before the first message.
+    fixture.conductor("exec cat > /dev/null");
+    let daemon = fixture.serve();
+    fixture.connect().open_main_conductor();
+    fixture.conductor_argv(1);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    fixture.connect().open_main_conductor();
+
+    let argv = fixture.conductor_argv(2);
+    assert!(after(&argv, "--session-id").is_some(), "{argv:?}");
+    assert!(!argv.contains(&"--resume".to_string()), "{argv:?}");
+}
+
+#[test]
+fn qa_closing_the_main_conductor_after_a_restart_ends_its_session() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let first = fixture.connect().open_main_conductor();
+    let session = kept_session(&fixture, 1);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    client.close_main_conductor();
+    client.close_main_conductor();
+
+    assert_eq!(fixture.conductor_launches(), 1, "closing opens nothing");
+    let closed = daemon_events_named(&fixture, "TerminalClosed");
+    assert_eq!(closed.len(), 1, "{closed:?}");
+    assert_eq!(closed[0]["terminal"], first.as_str());
+    assert_eq!(daemon_events_named(&fixture, "ConductorClosed").len(), 1);
+    client.open_main_conductor();
+    let argv = fixture.conductor_argv(2);
+    let fresh = after(&argv, "--session-id");
+    assert!(fresh.is_some_and(|fresh| fresh != session), "{argv:?}");
+}
+
+#[test]
+fn qa_a_torn_last_line_in_the_daemon_log_is_dropped() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    fixture.connect().open_main_conductor();
+    let session = kept_session(&fixture, 1);
+    drop(daemon);
+    let log = fixture.home.join("daemon.jsonl");
+    let whole = or_panic(fs::read_to_string(&log), "daemon.jsonl");
+    or_panic(
+        fs::write(&log, format!("{whole}{{\"v\":1,\"type\":\"Conduc")),
+        "torn line",
+    );
+
+    let _daemon = fixture.serve();
+    fixture.connect().open_main_conductor();
+
+    let argv = fixture.conductor_argv(2);
+    assert_eq!(after(&argv, "--resume"), Some(session.as_str()), "{argv:?}");
+    let text = or_panic(fs::read_to_string(&log), "daemon.jsonl");
+    for line in text.lines() {
+        or_panic(serde_json::from_str::<Value>(line), line);
+    }
+}
+
+#[test]
+fn qa_the_main_conductors_token_reads_and_acts_on_nothing() {
+    let fixture = Fixture::new();
+    fixture.conductor(&format!("{NOTES_TOKEN}begins\nexec cat > /dev/null"));
+    let _daemon = fixture.serve();
+    let mut person = fixture.connect();
+    let id = person.open_main_conductor();
+    let token = main_conductor_token(&fixture, 1);
+
+    let mut own = fixture.connect();
+    assert!(matches!(own.initialize_with(&token), Line::Response(_)));
+    own.list();
+    // Saying hello again without the token doesn't shed it.
+    own.initialize("patchbay-cli");
+    let bytes = base64::engine::general_purpose::STANDARD.encode("rm\r");
+    for method in [
+        Method::ConductorOpen,
+        Method::ConductorClose,
+        Method::TerminalInput(TerminalInput::new(terminal(&id), bytes)),
+        Method::PatchStart(fixture.start_session("by itself")),
+    ] {
+        refused_with(&mut own, method);
+    }
+    assert_eq!(fixture.patch_dirs(), 0);
+    assert_eq!(person.open_main_conductor(), id, "it is still open");
+
+    // Nor does the end of its terminal free it.
+    person.close_main_conductor();
+    let mut late = fixture.connect();
+    if matches!(late.initialize_with(&token), Line::Response(_)) {
+        refused_with(&mut late, Method::ConductorOpen);
+    }
+}
+
+#[test]
+fn qa_a_hook_after_the_main_conductor_closed_binds_nothing() {
+    let fixture = Fixture::new();
+    fixture.conductor(&format!("{NOTES_TOKEN}begins\nexec cat > /dev/null"));
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    client.open_main_conductor();
+    let session = kept_session(&fixture, 1);
+    let token = main_conductor_token(&fixture, 1);
+    let mut hook = fixture.connect();
+    hook.initialize_with(&token);
+    client.close_main_conductor();
+
+    let _ = hook.hook_with(
+        "session-end",
+        serde_json::json!({"session_id": session.as_str()}),
+    );
+
+    assert!(daemon_events_named(&fixture, "SessionBound").is_empty());
+    client.open_main_conductor();
+    let argv = fixture.conductor_argv(2);
+    let fresh = after(&argv, "--session-id");
+    assert!(fresh.is_some_and(|fresh| fresh != session), "{argv:?}");
+}
+
+#[test]
+#[ignore = "qa: after a restart the main Conductor's old terminal is UNKNOWN_TERMINAL, not TERMINAL_ENDED"]
+fn qa_the_main_conductors_terminal_before_a_restart_has_ended() {
+    let fixture = Fixture::new();
+    let daemon = fixture.serve();
+    let first = fixture.connect().open_main_conductor();
+    kept_session(&fixture, 1);
+    drop(daemon);
+
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let second = client.open_main_conductor();
+
+    assert_ne!(first, second);
+    let error = client.input(terminal(&first), "late").expect_err("ended");
+    assert_eq!(error.code, code::TERMINAL_ENDED, "{error:?}");
+}
+
+#[test]
+#[ignore = "qa: the login environment is read once per daemon, so a fixed PATH needs a daemon restart"]
+fn qa_the_main_conductor_opens_once_claude_is_on_the_path() {
+    let fixture = Fixture::new();
+    let profile = fixture.root.join("login/.profile");
+    or_panic(fs::write(&profile, "PATH=/usr/bin:/bin\n"), ".profile");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_CLAUDE", Path::new("claude"))]);
+    let mut client = fixture.connect();
+    refused_with(&mut client, Method::ConductorOpen);
+
+    // The person installs `claude`, whose installer adds it to their PATH.
+    let path = format!("PATH={}:/usr/bin:/bin\n", fixture.root.display());
+    or_panic(fs::write(&profile, path), ".profile");
+    let opened = client.call(Method::ConductorOpen);
+
+    assert!(matches!(opened, Line::Response(_)), "{opened:?}");
+}
+
+#[test]
+#[ignore = "qa: a stop waits up to 10 s for a hung `claude --version`"]
+fn qa_a_stopping_daemon_doesnt_wait_for_the_main_conductors_version() {
+    let fixture = Fixture::new();
+    let started = fixture.root.join("started");
+    or_panic(
+        program::write(
+            &fixture.claude,
+            format!("#!/bin/sh\ntouch {}\nexec sleep 60\n", started.display()),
+        ),
+        "a claude that hangs",
+    );
+    let mut daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    let stopped_in = thread::scope(|scope| {
+        scope.spawn(|| {
+            let request = Line::Request(Request {
+                id: RequestId::Number(1),
+                method: Method::ConductorOpen,
+            });
+            let text = or_panic(pb_proto::to_line(&request), "request line") + "\n";
+            or_panic(client.stream.write_all(text.as_bytes()), "conductor.open");
+        });
+        eventually("its version is asked", || started.exists().then_some(()));
+        let asked = Instant::now();
+        let pid = daemon.child.id().to_string();
+        or_panic(
+            Command::new("kill").args(["-TERM", &pid]).status(),
+            "kill -TERM",
+        );
+        eventually("the daemon exits", || {
+            daemon.child.try_wait().ok().flatten()
+        });
+        asked.elapsed()
+    });
+
+    assert!(stopped_in < Duration::from_secs(5), "{stopped_in:?}");
+}
+
+#[test]
+fn qa_a_main_conductor_whose_child_outlives_it_is_closed() {
+    let fixture = Fixture::new();
+    // A dev server it left in the background holds its terminal.
+    fixture.conductor(
+        "begins\n[ $m = 1 ] || exec cat > /dev/null\n(trap '' HUP; exec sleep 20) &\nexit 0",
+    );
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let first = client.open_main_conductor();
+    kept_session(&fixture, 1);
+
+    eventually("its end is recorded", || {
+        (daemon_events_named(&fixture, "TerminalClosed").len() == 1).then_some(())
+    });
+
+    assert_ne!(client.open_main_conductor(), first);
+}
