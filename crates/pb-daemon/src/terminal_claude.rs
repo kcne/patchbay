@@ -2094,7 +2094,6 @@ mod tests {
     /// Claude Code 2.1.358 doesn't write a `stop_hook_summary` for every
     /// blocked stop: a first turn that waited for the network has none.
     #[test]
-    #[ignore = "qa: a block with no stop_hook_summary makes the next clean stop look blocked, so the run never ends"]
     fn qa_a_block_with_no_summary_says_nothing_of_the_next_stop() {
         let tmp = tempfile::tempdir().expect("temp dir");
         let dir = tmp.path().canonicalize().expect("canonical");

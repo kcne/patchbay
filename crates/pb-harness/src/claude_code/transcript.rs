@@ -470,6 +470,21 @@ mod tests {
     }
 
     #[test]
+    fn a_transcript_tells_of_a_models_reply() {
+        let reply = |model: &str| json!({"type": "assistant", "message": {"model": model}});
+
+        assert_eq!(step(reply("claude-opus-4-1")), Some(TurnStep::Replied));
+        // Claude Code's own words, as on a resume.
+        assert_eq!(step(reply("<synthetic>")), None);
+        let mut failed = reply("claude-opus-4-1");
+        failed["isApiErrorMessage"] = true.into();
+        assert_eq!(step(failed), Some(TurnStep::Failed));
+        let mut sidechain = reply("claude-opus-4-1");
+        sidechain["isSidechain"] = true.into();
+        assert_eq!(step(sidechain), None);
+    }
+
+    #[test]
     fn a_transcript_tells_what_became_of_queued_messages() {
         let told: Vec<QueueStep> = steps(QUEUE)
             .into_iter()
