@@ -1,4 +1,6 @@
-//! The daemon link: one thread owns the `pb-client` connection and tells the store what it hears.
+//! The daemon link: one thread owns a `pb-client` connection and tells the store what it hears.
+//! Typing and resizing go out on a thread and a connection of their own, so they never wait
+//! for an event or for a slow call.
 
 use base64::Engine as _;
 use std::collections::HashSet;
@@ -43,17 +45,42 @@ pub struct Calls {
 pub fn spawn(tell: Sender<Heard>, calls: Calls) {
     std::thread::Builder::new()
         .name("daemon-link".into())
-        .spawn(move || run(&tell, &calls, || Client::connect("patchbay-app")))
+        .spawn(move || run(&tell, calls, || Client::connect("patchbay-app")))
         .map(drop)
         .unwrap_or_else(|error| tracing::error!(%error, "the daemon link did not start"));
 }
 
-/// `connect` is the first connection; the real one also starts the daemon.
+/// `connect` makes each of the two connections; the real one also starts the daemon.
 fn run(
     tell: &Sender<Heard>,
-    calls: &Calls,
-    mut connect: impl FnMut() -> Result<Client, ConnectError>,
+    calls: Calls,
+    connect: impl Fn() -> Result<Client, ConnectError> + Clone + Send + 'static,
 ) {
+    let Calls {
+        watch,
+        answers,
+        terminals,
+        reviews,
+        commands,
+    } = calls;
+    // Subscriptions belong to the link's connection, so watches come back to it.
+    let (to_watch, watched) = std::sync::mpsc::channel();
+    let typing = {
+        let (tell, connect) = (tell.clone(), connect.clone());
+        std::thread::Builder::new()
+            .name("daemon-typing".into())
+            .spawn(move || type_to(&tell, &terminals, &to_watch, connect))
+    };
+    if let Err(error) = typing {
+        tracing::error!(%error, "typing will not reach the daemon");
+    }
+    let calls = Linked {
+        watch,
+        answers,
+        watched,
+        reviews,
+        commands,
+    };
     let mut wait = SHORTEST;
     let mut client = loop {
         match connect() {
@@ -71,7 +98,7 @@ fn run(
     let mut subscribed = false;
     let mut follow = Follow::default();
     loop {
-        if !listen(&mut client, tell, calls, &mut subscribed, &mut follow) {
+        if !listen(&mut client, tell, &calls, &mut subscribed, &mut follow) {
             return;
         }
         // Broken: try again with backoff until the daemon answers.
@@ -81,6 +108,76 @@ fn run(
             std::thread::sleep(wait);
             wait = longer(wait);
         }
+    }
+}
+
+/// What the link's own connection sends: [`Calls`], with only the watches left of `terminals`.
+struct Linked {
+    watch: Receiver<PatchId>,
+    answers: Receiver<AskAnswer>,
+    watched: Receiver<TerminalId>,
+    reviews: Receiver<ReviewCall>,
+    commands: Receiver<Method>,
+}
+
+/// Sends what is typed and each resize, in order, as soon as it comes; hands watches to the link.
+/// It connects on the first call, and again after a break.
+fn type_to(
+    tell: &Sender<Heard>,
+    terminals: &Receiver<TerminalCall>,
+    to_watch: &Sender<TerminalId>,
+    connect: impl Fn() -> Result<Client, ConnectError>,
+) {
+    let mut connection: Option<Client> = None;
+    while let Ok(call) = terminals.recv() {
+        let (terminal, method) = match call {
+            TerminalCall::Watch(terminal) => {
+                // Fails only when the link has ended.
+                let _ = to_watch.send(terminal);
+                continue;
+            }
+            TerminalCall::Input { terminal, bytes } => {
+                let bytes = base64::engine::general_purpose::STANDARD.encode(bytes);
+                let call = Method::TerminalInput(TerminalInput::new(terminal, bytes));
+                (terminal, call)
+            }
+            TerminalCall::Resize {
+                terminal,
+                rows,
+                columns,
+            } => {
+                let call = Method::TerminalResize(TerminalResize::new(terminal, rows, columns));
+                (terminal, call)
+            }
+        };
+        // A daemon that left since the last call is found before this one is lost to it.
+        if let Some(client) = &mut connection
+            && client.next_event(Duration::ZERO).is_err()
+        {
+            connection = None;
+        }
+        let client = match &mut connection {
+            Some(client) => client,
+            None => connection.insert(connected(&connect)),
+        };
+        // The link tells the store about a lost daemon; here the next call connects again.
+        if let Some(error) = refused(client.call::<Empty>(method).err(), terminal, tell) {
+            tracing::warn!(%error, "a terminal call was lost");
+            connection = None;
+        }
+    }
+}
+
+/// A connection, tried with backoff until the daemon answers.
+fn connected(connect: &impl Fn() -> Result<Client, ConnectError>) -> Client {
+    let mut wait = SHORTEST;
+    loop {
+        match connect() {
+            Ok(client) => return client,
+            Err(error) => tracing::debug!(%error, "the daemon is not back yet"),
+        }
+        std::thread::sleep(wait);
+        wait = longer(wait);
     }
 }
 
@@ -102,7 +199,7 @@ struct Follow {
 fn listen(
     client: &mut Client,
     tell: &Sender<Heard>,
-    calls: &Calls,
+    calls: &Linked,
     subscribed: &mut bool,
     follow: &mut Follow,
 ) -> bool {
@@ -193,31 +290,9 @@ fn listen(
                 return tell.send(Heard::Lost(why)).is_ok();
             }
         }
-        while let Ok(call) = calls.terminals.try_recv() {
-            let broke = match call {
-                TerminalCall::Watch(terminal) => {
-                    if !follow.watched.contains(&terminal) && !follow.unwatched.contains(&terminal)
-                    {
-                        follow.unwatched.push(terminal);
-                    }
-                    None
-                }
-                TerminalCall::Input { terminal, bytes } => {
-                    let bytes = base64::engine::general_purpose::STANDARD.encode(bytes);
-                    let call = Method::TerminalInput(TerminalInput::new(terminal, bytes));
-                    refused(client.call::<Empty>(call).err(), terminal, tell)
-                }
-                TerminalCall::Resize {
-                    terminal,
-                    rows,
-                    columns,
-                } => {
-                    let call = Method::TerminalResize(TerminalResize::new(terminal, rows, columns));
-                    refused(client.call::<Empty>(call).err(), terminal, tell)
-                }
-            };
-            if let Some(error) = broke {
-                return tell.send(Heard::Lost(error.to_string())).is_ok();
+        while let Ok(terminal) = calls.watched.try_recv() {
+            if !follow.watched.contains(&terminal) && !follow.unwatched.contains(&terminal) {
+                follow.unwatched.push(terminal);
             }
         }
         // The daemon replays a terminal's recording right after its subscribe. A refusal
@@ -471,7 +546,7 @@ mod tests {
         let (_follow, watch) = mpsc::channel();
         let (_answer, answers) = mpsc::channel();
         std::thread::spawn(move || {
-            run(&tell, &calls(watch, answers, mpsc::channel().1), || {
+            run(&tell, calls(watch, answers, mpsc::channel().1), move || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -519,7 +594,7 @@ mod tests {
         // has dealt with both asks for patch 1.
         follow.send(id(2)).expect("watch another");
         std::thread::spawn(move || {
-            run(&tell, &calls(watch, answers, mpsc::channel().1), || {
+            run(&tell, calls(watch, answers, mpsc::channel().1), move || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -564,7 +639,7 @@ mod tests {
             })
             .expect("send");
         std::thread::spawn(move || {
-            run(&tell, &calls(watch, answers, mpsc::channel().1), || {
+            run(&tell, calls(watch, answers, mpsc::channel().1), move || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -685,7 +760,7 @@ mod tests {
             .expect("a patch id");
         follow.send(patch).expect("watch");
         std::thread::spawn(move || {
-            run(&tell, &calls(watch, answers, mpsc::channel().1), || {
+            run(&tell, calls(watch, answers, mpsc::channel().1), move || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -785,7 +860,7 @@ mod tests {
         let (call, terminals) = mpsc::channel();
         call.send(TerminalCall::Watch(terminal())).expect("watch");
         std::thread::spawn(move || {
-            run(&tell, &calls(watch, answers, terminals), || {
+            run(&tell, calls(watch, answers, terminals), move || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -844,7 +919,7 @@ mod tests {
         let (call, terminals) = mpsc::channel();
         call.send(TerminalCall::Watch(terminal())).expect("watch");
         std::thread::spawn(move || {
-            run(&tell, &calls(watch, answers, terminals), || {
+            run(&tell, calls(watch, answers, terminals), move || {
                 Client::connect_to(&socket, "test")
             })
         });
@@ -891,7 +966,7 @@ mod tests {
             commands,
             ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
         };
-        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        std::thread::spawn(move || run(&tell, sent, move || Client::connect_to(&socket, "test")));
 
         let opened = loop {
             if let Heard::ShellOpened { patch, terminal } =
@@ -935,7 +1010,7 @@ mod tests {
             commands,
             ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
         };
-        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        std::thread::spawn(move || run(&tell, sent, move || Client::connect_to(&socket, "test")));
         let next = |wanted: fn(&Heard) -> bool| loop {
             let item = heard.recv_timeout(LONG).expect("a reply");
             if wanted(&item) {
@@ -994,7 +1069,7 @@ mod tests {
             commands,
             ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
         };
-        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        std::thread::spawn(move || run(&tell, sent, move || Client::connect_to(&socket, "test")));
 
         let (call, why) = loop {
             if let Heard::CommandRefused { call, why } = heard.recv_timeout(LONG).expect("a reply")
@@ -1046,7 +1121,7 @@ mod tests {
             reviews,
             ..calls(mpsc::channel().1, mpsc::channel().1, mpsc::channel().1)
         };
-        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        std::thread::spawn(move || run(&tell, sent, move || Client::connect_to(&socket, "test")));
 
         let diff = loop {
             if let Heard::Diff { result, .. } = heard.recv_timeout(LONG).expect("a diff reply") {
@@ -1120,7 +1195,7 @@ mod tests {
         let (tell, heard) = mpsc::channel();
         let (call, terminals) = mpsc::channel();
         let sent = calls(mpsc::channel().1, mpsc::channel().1, terminals);
-        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        std::thread::spawn(move || run(&tell, sent, move || Client::connect_to(&socket, "test")));
         while !matches!(
             heard.recv_timeout(LONG).expect("the link"),
             Heard::Patches(_)
@@ -1156,7 +1231,7 @@ mod tests {
             commands,
             ..calls(mpsc::channel().1, mpsc::channel().1, terminals)
         };
-        std::thread::spawn(move || run(&tell, &sent, || Client::connect_to(&socket, "test")));
+        std::thread::spawn(move || run(&tell, sent, move || Client::connect_to(&socket, "test")));
         let start = serde_json::from_value(json!({"repo": "/work/patchbay", "brief": "fix it"}))
             .expect("patch.start params");
         command.send(Method::PatchStart(start)).expect("a command");
@@ -1172,6 +1247,61 @@ mod tests {
 
         let got: Vec<u8> = (0..3).flat_map(|_| next_input(&seen)).collect();
         assert_eq!(got, b"abc", "all of it, in the order typed");
+        drop(heard);
+    }
+
+    #[test]
+    fn typing_after_the_daemon_dropped_its_connection_is_sent_on_a_new_one() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, seen) = mpsc::channel();
+        let (closed_tx, closed) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { return };
+                let (seen, closed) = (seen_tx.clone(), closed_tx.clone());
+                std::thread::spawn(move || {
+                    // Hangs up on the request after a first `terminal.input`.
+                    let typed = std::cell::Cell::new(false);
+                    let Ok(mut writer) = stream.try_clone() else {
+                        return;
+                    };
+                    for line in BufReader::new(stream).lines() {
+                        let Ok(line) = line else { return };
+                        let Ok(request) = serde_json::from_str::<Value>(&line) else {
+                            return;
+                        };
+                        let _ = seen.send(line.clone());
+                        typed.set(request["method"] == "terminal.input");
+                        let mut reply = usual(&request);
+                        reply["jsonrpc"] = json!("2.0");
+                        reply["id"] = request["id"].clone();
+                        if writeln!(writer, "{reply}").is_err() {
+                            return;
+                        }
+                        if typed.get() {
+                            break;
+                        }
+                    }
+                    drop(writer);
+                    let _ = closed.send(());
+                });
+            }
+        });
+        let (tell, heard) = mpsc::channel();
+        let (call, terminals) = mpsc::channel();
+        let sent = calls(mpsc::channel().1, mpsc::channel().1, terminals);
+        std::thread::spawn(move || run(&tell, sent, move || Client::connect_to(&socket, "test")));
+
+        call.send(key(b'a')).expect("type");
+        assert_eq!(next_input(&seen), b"a");
+        closed.recv_timeout(LONG).expect("the daemon hangs up");
+        // Time for the client to read the hang-up.
+        while seen.recv_timeout(Duration::from_millis(100)).is_ok() {}
+        call.send(key(b'b')).expect("type again");
+
+        assert_eq!(next_input(&seen), b"b");
         drop(heard);
     }
 }
