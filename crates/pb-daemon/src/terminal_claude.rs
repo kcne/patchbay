@@ -1,9 +1,11 @@
 //! Agent and route steps with `mode = "interactive"`: Claude Code in a
 //! terminal the daemon owns (D14). Its output is recorded byte for byte, its
 //! hooks answered as a headless run's are, and its end is told clean or crash
-//! by `SessionEnd`. The carry ends the terminal itself (`GatePassed`) once a
-//! `Stop` passed the handoff gate, a review's answer ended the run (D46), or
-//! a review's comments were never taken. Its turns and tokens come from the session's transcript
+//! by `SessionEnd`. The daemon ends the terminal itself (`GatePassed`) once the
+//! turn of a `Stop` that passed the handoff gate is over, a review's answer
+//! ended the run (D46), or a review's comments were never taken. The repo's
+//! own `Stop` hooks run beside Patchbay's and can send the agent on, so the
+//! transcript says when the turn is over, as for the Conductor. Its turns and tokens come from the session's transcript
 //! and its cost from the statusline: the `done` frame has no `result` line to
 //! read them from. Its version comes from `claude --version`, run once
 //! before the terminal starts. A client's interrupt is Esc typed into it;
@@ -24,7 +26,8 @@ use std::time::{Duration, Instant};
 use jiff::Timestamp;
 use pb_core::{StepMode, TerminalId};
 use pb_harness::claude_code::{
-    Signal, TranscriptUsage, transcript_began_turn, transcript_interrupts, transcript_usage,
+    Signal, TranscriptUsage, TurnStep, transcript_began_turn, transcript_interrupts,
+    transcript_turns, transcript_usage,
 };
 use pb_proto::RunHookResult;
 use pb_pty::{ExitReport, Output, TerminalHost, TerminalSize, TerminalSpec};
@@ -325,8 +328,49 @@ impl Title {
     }
 }
 
-/// Reads the interrupts Claude Code appends to the run's transcript. The
-/// session can change under a run (`/clear`, `/resume`), and its file with it.
+/// Whether the turn of the latest `Stop` is over, by what the transcript
+/// tells of its `Stop` hooks. A turn an interrupt or an API error cut off
+/// isn't: the person has the terminal then.
+#[derive(Default)]
+struct StopHooks {
+    /// One blocked: the turn goes on once all of them ran.
+    blocked: bool,
+    over: bool,
+}
+
+impl StopHooks {
+    /// A `Stop` is heard: what ran before it says nothing of its turn. A block
+    /// stays, as a hook can be faster than Patchbay's.
+    fn stops(&mut self) {
+        self.over = false;
+    }
+
+    fn tells(&mut self, step: TurnStep) {
+        match step {
+            TurnStep::Blocked => self.blocked = true,
+            TurnStep::StopsRan => {
+                self.over |= !self.blocked;
+                self.blocked = false;
+            }
+            // `Over` ends it whatever the hooks said, as at the most blocks in
+            // a row Claude Code takes.
+            TurnStep::Over => {
+                self.over = true;
+                self.blocked = false;
+            }
+            // Claude Code doesn't write a summary for every block, so a reply
+            // after one spends it too.
+            TurnStep::GoesOn | TurnStep::Replied | TurnStep::Interrupted | TurnStep::Failed => {
+                self.blocked = false;
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Reads what Claude Code appends to the run's transcript: its interrupts,
+/// and what became of its stops. The session can change under a run
+/// (`/clear`, `/resume`), and its file with it.
 struct Tail {
     /// Where the next read of each transcript starts, by file name, which is
     /// its session: past the last whole line read. The one the run launched
@@ -341,6 +385,7 @@ struct Tail {
     warned: bool,
     /// Whether what was appended shows a turn.
     began_turn: bool,
+    stop_hooks: StopHooks,
 }
 
 impl Tail {
@@ -355,6 +400,7 @@ impl Tail {
             read: Instant::now(),
             warned: false,
             began_turn: false,
+            stop_hooks: StopHooks::default(),
         }
     }
 
@@ -366,6 +412,11 @@ impl Tail {
     fn read(&mut self, path: &Path, on: &mut dyn FnMut(AgentSignal)) {
         let lines = self.appended(path, &mut |text| on(AgentSignal::Warned(text)));
         self.began_turn |= transcript_began_turn(lines.as_slice());
+        for line in transcript_turns(lines.as_slice()) {
+            if line.at.as_millisecond() >= self.launched.as_millisecond() {
+                self.stop_hooks.tells(line.step);
+            }
+        }
         for line in transcript_interrupts(lines.as_slice()) {
             if line.at >= self.launched {
                 on(AgentSignal::TranscriptInterrupted(line));
@@ -505,11 +556,14 @@ impl TerminalClaude<'_> {
             })
             .collect();
         env.extend(spec.env.iter().cloned());
-        let version = claude_version(&spec.program, &env).unwrap_or_else(|| {
-            on(AgentSignal::Warned(format!(
-                "{} --version told no version",
-                spec.program.display()
-            )));
+        let version = claude_version(&spec.program, &env, &self.ending).unwrap_or_else(|| {
+            // One that was cut short says nothing about `claude`.
+            if !self.ending.asked() {
+                on(AgentSignal::Warned(format!(
+                    "{} --version told no version",
+                    spec.program.display()
+                )));
+            }
             "unknown".to_string()
         });
         env.push(("PATCHBAY_TOKEN".to_string(), token.as_str().to_string()));
@@ -555,6 +609,17 @@ impl TerminalClaude<'_> {
                 if let Some(call) = told.hear(call) {
                     // A `Stop` or a permission: the session is in a turn.
                     hooked = true;
+                    if call.params.event == "stop" {
+                        // What is there now came before this stop's end.
+                        if let Some(path) = self.transcript_of(
+                            &spec.cwd,
+                            session.as_str(),
+                            told.transcript.as_deref(),
+                        ) {
+                            tail.read(&path, on);
+                        }
+                        tail.stop_hooks.stops();
+                    }
                     pass_hook(call, &mut sent_comments, on);
                 }
             }
@@ -611,6 +676,15 @@ impl TerminalClaude<'_> {
                 }
                 took_no_turn = !hooked && !tail.began_turn;
                 untaken = None;
+            }
+            if gate.stop_passed() {
+                // With no transcript there is nothing to tell by.
+                let told_of = self
+                    .transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
+                    .is_some_and(|path| path.is_file());
+                if tail.stop_hooks.over || !told_of {
+                    gate.pass();
+                }
             }
             if (self.ending.asked() || gate.passed() || took_no_turn) && !killed {
                 killed = true;
@@ -757,8 +831,13 @@ const VERSION_PATIENCE: Duration = Duration::from_secs(10);
 
 /// The version `program --version` tells (`2.1.296 (Claude Code)` →
 /// `2.1.296`), run once in the run's environment before its terminal starts.
-/// None when it doesn't start, fails, says no version or takes too long.
-fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
+/// None when it doesn't start, fails, says no version, takes too long or is cut
+/// short by `ending`.
+pub(crate) fn claude_version(
+    program: &Path,
+    env: &[(String, String)],
+    ending: &Ending,
+) -> Option<String> {
     let mut child = Command::new(program)
         .arg("--version")
         .env_clear()
@@ -772,7 +851,7 @@ fn claude_version(program: &Path, env: &[(String, String)]) -> Option<String> {
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if Instant::now() < until => thread::sleep(HOOK_POLL),
+            Ok(None) if Instant::now() < until && !ending.asked() => thread::sleep(HOOK_POLL),
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
@@ -812,7 +891,7 @@ pub(crate) fn transcript_path(home: &Path, cwd: &Path, session: &str) -> PathBuf
 /// Whether Claude Code kept a transcript of `session`, in any folder: it names
 /// one by the session's id. In `CLAUDE_CONFIG_DIR` where `environment` sets it.
 /// None if nobody can look.
-fn has_transcript(
+pub(crate) fn has_transcript(
     environment: &[(OsString, OsString)],
     home: Option<&Path>,
     session: &str,
@@ -1859,6 +1938,297 @@ mod tests {
         assert!(
             recording.contains(&base64::engine::general_purpose::STANDARD.encode("all done\r\n"))
         );
+    }
+
+    // What the repo's own `Stop` hooks make of a valid stop (#465).
+
+    /// What the transcript says of a `Stop` whose hooks all let the turn end.
+    fn stops_ran() -> Value {
+        json!({"type": "system", "subtype": "stop_hook_summary",
+               "preventedContinuation": false, "hookAdditionalContext": []})
+    }
+
+    /// Of a hook that blocked the `Stop`.
+    fn hook_blocked() -> Value {
+        json!({"type": "user", "isMeta": true, "hookFeedback": {"event": "Stop"}})
+    }
+
+    /// A workflow step's run whose handoff is valid, with a transcript to
+    /// tell what became of its stops.
+    struct Stops<'a> {
+        scene: &'a Scene,
+        handoff: PathBuf,
+        transcript: PathBuf,
+    }
+
+    impl<'a> Stops<'a> {
+        fn new(scene: &'a Scene, dir: &Path) -> Self {
+            let (_, spec) = spawned(&scene.host);
+            let handoff = handoff_of(&spec);
+            fs::create_dir_all(handoff.parent().expect("a folder")).expect("folder");
+            fs::write(&handoff, "## Summary\nDone.\n").expect("handoff");
+            let transcript = dir.join("session.jsonl");
+            fs::write(&transcript, "").expect("transcript");
+            Self {
+                scene,
+                handoff,
+                transcript,
+            }
+        }
+
+        fn hook(&self, event: &str) -> Option<Value> {
+            let payload = json!({"transcript_path": self.transcript});
+            let answer = wait_for(self.scene.hook(event, payload));
+            answer.expect("answered").reply
+        }
+
+        /// Appends `lines` to the transcript, stamped now.
+        fn tells(&self, lines: &[Value]) {
+            for line in lines {
+                let mut line = line.clone();
+                line["timestamp"] = json!(Timestamp::now().to_string());
+                append(&self.transcript, &format!("{line}\n"));
+            }
+        }
+
+        /// The terminal is still there once the run has looked at all it
+        /// was told: two more round trips through its loop, a poll apart.
+        fn keeps_its_terminal(&self) {
+            self.hook("statusline");
+            thread::sleep(TRANSCRIPT_POLL * 2);
+            self.hook("statusline");
+            self.hook("statusline");
+            if was_killed(&self.scene.host) {
+                // Ends the run, which a panic here would wait for.
+                self.scene.exit(0);
+                panic!("the terminal was ended");
+            }
+        }
+
+        fn loses_its_terminal(&self) {
+            let until = Instant::now() + PATIENCE;
+            while !was_killed(&self.scene.host) {
+                if Instant::now() > until {
+                    self.scene.exit(0);
+                    panic!("the terminal was never ended");
+                }
+                thread::sleep(Duration::from_millis(1));
+            }
+            self.scene
+                .host
+                .exit(&self.scene.terminal, ExitReport::Signal("HUP".to_string()));
+        }
+    }
+
+    /// The outcome of the run that finished, and whether it exited instead.
+    fn done_as(events: &[PatchEvent]) -> Option<pb_core::Outcome> {
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, PatchEvent::RunExited { .. })),
+            "a passed gate is a clean end: {events:#?}"
+        );
+        events.iter().find_map(|event| match event {
+            PatchEvent::RunDone { outcome, .. } => outcome.clone(),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_step_the_repos_stop_hook_sends_on_keeps_its_terminal() {
+        let mut goes_on = stops_ran();
+        goes_on["hookAdditionalContext"] = json!(["run the tests too"]);
+        // A hook that blocks, and one that gives the agent more.
+        for sent_on in [vec![hook_blocked(), stops_ran()], vec![goes_on]] {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let dir = tmp.path().canonicalize().expect("canonical");
+            let rig = Rig::new();
+
+            let events = carry_playing(&dir, &rig, |scene| {
+                let run = Stops::new(scene, &dir);
+                assert_eq!(run.hook("stop"), None);
+                run.tells(&sent_on);
+                run.keeps_its_terminal();
+
+                // The next stop is judged anew: this one is refused.
+                fs::remove_file(&run.handoff).expect("removed");
+                assert!(run.hook("stop").is_some());
+                run.tells(&[stops_ran()]);
+                run.keeps_its_terminal();
+                scene.ends_cleanly("prompt_input_exit");
+            });
+
+            assert!(!was_killed(&rig.host), "{sent_on:#?}\n{events:#?}");
+        }
+    }
+
+    #[test]
+    fn a_step_ends_once_no_stop_hook_sends_it_on() {
+        let at_the_limit = json!({"type": "system", "subtype": "informational",
+            "content": "A hook blocked the turn from ending 9 times in a row"});
+        // At once, after a block, and after all the blocks a hook gets.
+        let ends: [Vec<Vec<Value>>; 3] = [
+            vec![vec![stops_ran()]],
+            vec![vec![hook_blocked(), stops_ran()], vec![stops_ran()]],
+            vec![vec![hook_blocked(), stops_ran(), at_the_limit]],
+        ];
+        for stops in ends {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let dir = tmp.path().canonicalize().expect("canonical");
+            let rig = Rig::new();
+
+            let events = carry_playing(&dir, &rig, |scene| {
+                let run = Stops::new(scene, &dir);
+                for told in &stops {
+                    assert_eq!(run.hook("stop"), None);
+                    // Its hooks still run.
+                    run.keeps_its_terminal();
+                    run.tells(told);
+                }
+                run.loses_its_terminal();
+            });
+
+            assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+        }
+    }
+
+    #[test]
+    fn a_block_told_before_the_stop_is_heard_keeps_the_terminal() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            // The repo's hook was faster than Patchbay's.
+            run.tells(&[hook_blocked()]);
+            assert_eq!(run.hook("stop"), None);
+            run.tells(&[stops_ran()]);
+            run.keeps_its_terminal();
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!was_killed(&rig.host));
+    }
+
+    #[test]
+    fn an_interrupt_while_the_stop_hooks_run_keeps_the_terminal() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+        let interrupted = serde_json::from_str(include_str!(
+            "../../pb-harness/tests/fixtures/claude-code/2.1.296/transcript-interrupted.json"
+        ))
+        .expect("a JSON fixture");
+
+        carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            assert_eq!(run.hook("stop"), None);
+            run.tells(&[interrupted]);
+            run.keeps_its_terminal();
+            scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!was_killed(&rig.host));
+    }
+
+    /// A reply of the model's, which only a turn that goes on has.
+    fn replied() -> Value {
+        json!({"type": "assistant", "message": {"id": "msg_1", "model": "claude-opus-4-1",
+               "content": [{"type": "text", "text": "On it."}],
+               "usage": {"input_tokens": 1, "output_tokens": 1}}})
+    }
+
+    /// A reply an API error stands in for.
+    fn api_failed() -> Value {
+        json!({"type": "assistant", "isApiErrorMessage": true,
+               "message": {"id": "msg_2", "model": "<synthetic>",
+                           "content": [{"type": "text", "text": "API Error"}]}})
+    }
+
+    /// Claude Code 2.1.358 doesn't write a `stop_hook_summary` for every
+    /// blocked stop: a first turn that waited for the network has none.
+    #[test]
+    fn qa_a_block_with_no_summary_says_nothing_of_the_next_stop() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            // Patchbay's own gate refuses the first stop.
+            let handoff = fs::read(&run.handoff).expect("read");
+            fs::remove_file(&run.handoff).expect("removed");
+            assert!(run.hook("stop").is_some());
+            run.tells(&[hook_blocked(), replied()]);
+            run.keeps_its_terminal();
+
+            fs::write(&run.handoff, handoff).expect("handoff");
+            assert_eq!(run.hook("stop"), None);
+            run.tells(&[stops_ran()]);
+            run.loses_its_terminal();
+        });
+
+        assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+    }
+
+    #[test]
+    fn qa_a_stop_that_passes_after_a_refused_one_ends_only_once_its_own_hooks_ran() {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        let events = carry_playing(&dir, &rig, |scene| {
+            let run = Stops::new(scene, &dir);
+            let handoff = fs::read(&run.handoff).expect("read");
+            fs::remove_file(&run.handoff).expect("removed");
+            assert!(run.hook("stop").is_some());
+            // Written, and not read yet when the next stop comes.
+            run.tells(&[hook_blocked(), stops_ran(), replied()]);
+            fs::write(&run.handoff, handoff).expect("handoff");
+            assert_eq!(run.hook("stop"), None);
+            run.keeps_its_terminal();
+
+            run.tells(&[stops_ran()]);
+            run.loses_its_terminal();
+        });
+
+        assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+    }
+
+    #[test]
+    fn qa_a_sent_on_turn_that_is_cut_off_ends_with_the_next_clean_stop() {
+        let interrupted: Value = serde_json::from_str(include_str!(
+            "../../pb-harness/tests/fixtures/claude-code/2.1.296/transcript-interrupted.json"
+        ))
+        .expect("a JSON fixture");
+        // Before the hooks all ran, and in the turn that went on.
+        for cut_off in [
+            vec![hook_blocked(), interrupted.clone()],
+            vec![hook_blocked(), api_failed()],
+            vec![hook_blocked(), stops_ran(), replied(), interrupted],
+            vec![hook_blocked(), stops_ran(), api_failed()],
+        ] {
+            let tmp = tempfile::tempdir().expect("temp dir");
+            let dir = tmp.path().canonicalize().expect("canonical");
+            let rig = Rig::new();
+
+            let events = carry_playing(&dir, &rig, |scene| {
+                let run = Stops::new(scene, &dir);
+                assert_eq!(run.hook("stop"), None);
+                run.tells(&cut_off);
+                run.keeps_its_terminal();
+
+                // The person sends it on.
+                run.tells(&[replied()]);
+                assert_eq!(run.hook("stop"), None);
+                run.keeps_its_terminal();
+                run.tells(&[stops_ran()]);
+                run.loses_its_terminal();
+            });
+
+            assert_eq!(done_as(&events), Some(pb_core::Outcome::Success));
+        }
     }
 
     #[test]

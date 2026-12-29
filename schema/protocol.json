@@ -547,6 +547,32 @@
           ]
         },
         {
+          "description": "Opens the main Conductor (D56), or returns the open one: the one\nharness session of the daemon's that belongs to no patch. Result:\n`TerminalOpenedResult`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "conductor.open"
+            }
+          },
+          "required": [
+            "method"
+          ]
+        },
+        {
+          "description": "Ends the main Conductor's session; the next open starts a fresh one.\nClosing a closed one changes nothing. Result: `Empty`.",
+          "type": "object",
+          "properties": {
+            "method": {
+              "type": "string",
+              "const": "conductor.close"
+            }
+          },
+          "required": [
+            "method"
+          ]
+        },
+        {
           "description": "A harness's hook payload, forwarded as read; a worker method (D47).\nResult: `RunHookResult`.",
           "type": "object",
           "properties": {
@@ -712,6 +738,10 @@
               "type": "null"
             }
           ]
+        },
+        "base": {
+          "description": "The patch's final diff: everything it changes against the commit its\nbranch was at when the patch opened, uncommitted and untracked files\nincluded. On a branch taken over with `reuse_branch`, the commits\nalready there are left out. Not with `run`.",
+          "type": "boolean"
         }
       },
       "required": [
@@ -1378,6 +1408,13 @@
             {
               "type": "null"
             }
+          ]
+        },
+        "remote_url": {
+          "description": "The URL of the repo's `origin` remote, without any credentials in it.",
+          "type": [
+            "string",
+            "null"
           ]
         }
       },

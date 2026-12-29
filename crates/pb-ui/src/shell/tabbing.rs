@@ -155,9 +155,12 @@ impl Shell {
 
     /// A page showing `key` is where the person can see it.
     pub(super) fn page_seen(&self, key: &PageKey, cx: &App) -> bool {
-        self.pages_in_front(cx)
-            .iter()
-            .any(|id| self.page_key(id) == *key)
+        // The composer covers the window's own page.
+        !(self.composing && key.is_none())
+            && self
+                .pages_in_front(cx)
+                .iter()
+                .any(|id| self.page_key(id) == *key)
     }
 
     /// Shows the tab at `at`. Keys that were in a terminal go on into the new one.
@@ -315,6 +318,7 @@ impl Shell {
         };
         cx.defer_in(window, move |shell, window, cx| {
             if shell.is_covered()
+                || (shell.composing && key.is_none())
                 || shell.review_in_front(cx)
                 || shell.tab_terminal(&key, cx) != Some(terminal)
             {
@@ -355,7 +359,7 @@ impl Shell {
 
     /// Ghostty needs only the patch's workdir, so no page has to be in front.
     pub(super) fn ghostty_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
-        if !self.is_covered() && !self.review_in_front(cx) {
+        if !self.is_covered() && !self.composing && !self.review_in_front(cx) {
             let key = self.keyed_page(window, cx);
             self.open_in_ghostty(&key, cx);
         }

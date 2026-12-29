@@ -174,10 +174,40 @@ prompt = "Write your handoff with `## What I did` and `## For the next step` sec
     }
 }
 
+/// The repo's own `Stop` hook: it blocks the step's first stop, slower than
+/// Patchbay's, and lets every later one go. The Conductor, which has no
+/// handoff to write, is let go at once.
+const BLOCKS_ONCE: &str = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"[ -n \"$PATCHBAY_HANDOFF\" ] || exit 0; sleep 1; [ -e \"$CLAUDE_PROJECT_DIR/sent-on\" ] || { touch \"$CLAUDE_PROJECT_DIR/sent-on\"; echo run the tests too >&2; exit 2; }"}]}]}}"#;
+
+/// One that lets every stop go, and gives the step's first more to go on with.
+const GIVES_MORE_ONCE: &str = r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"[ -n \"$PATCHBAY_HANDOFF\" ] || exit 0; sleep 1; [ -e \"$CLAUDE_PROJECT_DIR/sent-on\" ] || { touch \"$CLAUDE_PROJECT_DIR/sent-on\"; echo '{\"hookSpecificOutput\":{\"hookEventName\":\"Stop\",\"additionalContext\":\"run the tests too\"}}'; }"}]}]}}"#;
+
+fn one_interactive_step() -> String {
+    format!(
+        r#"name = "E2e"
+start = "review"
+max_runs = 1
+{INTERACTIVE_STEP}"#
+    )
+}
+
 #[test]
 #[ignore = "e2e: needs the pinned claude; run just e2e"]
 fn e2e_changes_typed_into_a_reviewed_run_are_taken_in_its_terminal() {
     assert_eq!(changes("", "rename X").terminals, 1);
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn qa_e2e_a_step_the_repos_stop_hook_sends_on_takes_its_next_turn_then_ends() {
+    let e2e = E2e::start("sent-on.json");
+    e2e.commit_settings(BLOCKS_ONCE);
+
+    e2e.finish_patch(&one_interactive_step());
+
+    e2e.assert_only_the_conductor_is_left();
+    let report = e2e.report();
+    assert_eq!((report.served, report.refused), (3, Vec::new()));
 }
 
 #[test]
@@ -188,12 +218,37 @@ fn e2e_changes_that_start_with_a_slash_are_taken_in_its_terminal() {
 
 #[test]
 #[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_a_step_the_repos_stop_hook_gives_more_takes_its_next_turn_then_ends() {
+    let e2e = E2e::start("sent-on.json");
+    e2e.commit_settings(GIVES_MORE_ONCE);
+
+    e2e.finish_patch(&one_interactive_step());
+
+    e2e.assert_only_the_conductor_is_left();
+    let report = e2e.report();
+    assert_eq!((report.served, report.refused), (3, Vec::new()));
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
 fn e2e_changes_go_with_the_draft_in_the_input_box() {
     let changed = changes("mind the tests. ", "rename X");
 
     assert_eq!(changed.terminals, 1);
     let sent = "mind the tests. rename X".to_string();
     assert!(changed.messages.contains(&sent), "{:?}", changed.messages);
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn qa_e2e_a_step_whose_first_stop_patchbay_refused_ends_on_its_valid_one() {
+    let e2e = E2e::start("refused-first.json");
+
+    e2e.finish_patch(&one_interactive_step());
+
+    e2e.assert_only_the_conductor_is_left();
+    let report = e2e.report();
+    assert_eq!((report.served, report.refused), (3, Vec::new()));
 }
 
 /// One mock, one daemon, and the temp dir they and the repo live in.
@@ -294,6 +349,15 @@ impl E2e {
             data.join("patchbayd.sock").exists()
         });
         e2e
+    }
+
+    /// Gives the repo its own Claude Code `settings`, committed.
+    fn commit_settings(&self, settings: &str) {
+        let folder = self.repo.join(".claude");
+        ok(fs::create_dir_all(&folder));
+        ok(fs::write(folder.join("settings.json"), settings));
+        git(&self.repo, &["add", ".claude"]);
+        git(&self.repo, &["commit", "-q", "-m", "a Stop hook"]);
     }
 
     /// Starts a patch on `workflow`.

@@ -593,10 +593,11 @@ const ACTIONS: [&str; 10] = [
     "title",
 ];
 
-/// Whether this process is in a patch's Conductor. A run's environment is a
-/// run's, whatever else it inherited.
+/// Whether this process is in a Conductor, a patch's or the main one. A run's
+/// environment is a run's, whatever else it inherited.
 pub(crate) fn inside_a_conductor() -> bool {
-    set("PATCHBAY_RUN").is_none() && set("PATCHBAY_CONDUCTOR").is_some()
+    set("PATCHBAY_RUN").is_none()
+        && (set("PATCHBAY_CONDUCTOR").is_some() || set("PATCHBAY_MAIN_CONDUCTOR").is_some())
 }
 
 /// Whether an agent in a patch runs this server. Every run's env holds its
