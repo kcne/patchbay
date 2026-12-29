@@ -7,6 +7,8 @@
 //! here name the same steps in the same order.
 
 use std::fs::{self, File};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
 use std::thread;
@@ -107,9 +109,17 @@ to = "check"
     assert_eq!((report.served, report.refused), (4, Vec::new()));
 }
 
-/// A reviewed run that gets `comments` as its Changes: how many terminals it
-/// took, by its log. One, where the real `claude` took them as they were typed.
-fn terminals_for_changes(comments: &str) -> usize {
+/// What a reviewed run made of its Changes.
+struct Changed {
+    /// By its log. One, where the real `claude` took them as they were typed.
+    terminals: usize,
+    /// The messages Claude Code took, by its transcript, oldest first.
+    messages: Vec<String>,
+}
+
+/// A reviewed run that gets `comments` as its Changes, with `draft` typed into
+/// its terminal before them and not sent.
+fn changes(draft: &str, comments: &str) -> Changed {
     let workflow = r#"name = "E2e"
 start = "write"
 max_runs = 1
@@ -134,6 +144,13 @@ prompt = "Write your handoff with `## What I did` and `## For the next step` sec
     let logged = |kind: &str| log().matches(&format!("\"type\":\"{kind}\"")).count();
     e2e.wait_until("the review", || logged("ReviewRequested") == 1);
 
+    if !draft.is_empty() {
+        let started = log()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .find(|event| event["type"] == "TerminalStarted");
+        e2e.type_into(&some(started, "a terminal")["terminal"], draft);
+    }
     let answered = e2e.patchbay(&["answer", "e2e", "changes", comments]);
     assert!(answered.status.success(), "{answered:?}");
     e2e.wait_until("the second review", || logged("ReviewRequested") == 2);
@@ -147,19 +164,32 @@ prompt = "Write your handoff with `## What I did` and `## For the next step` sec
     let approved = e2e.patchbay(&["answer", "e2e", "approve"]);
     assert!(approved.status.success(), "{approved:?}");
     e2e.wait_until("the patch finishes", || logged("RunDone") == 1);
-    terminals.len()
+    Changed {
+        terminals: terminals.len(),
+        messages: e2e.messages(),
+    }
 }
 
 #[test]
 #[ignore = "e2e: needs the pinned claude; run just e2e"]
 fn e2e_changes_typed_into_a_reviewed_run_are_taken_in_its_terminal() {
-    assert_eq!(terminals_for_changes("rename X"), 1);
+    assert_eq!(changes("", "rename X").terminals, 1);
 }
 
 #[test]
 #[ignore = "e2e: needs the pinned claude; run just e2e"]
 fn e2e_changes_that_start_with_a_slash_are_taken_in_its_terminal() {
-    assert_eq!(terminals_for_changes("/usr/local is the wrong folder"), 1);
+    assert_eq!(changes("", "/usr/local is the wrong folder").terminals, 1);
+}
+
+#[test]
+#[ignore = "e2e: needs the pinned claude; run just e2e"]
+fn e2e_changes_go_with_the_draft_in_the_input_box() {
+    let changed = changes("mind the tests. ", "rename X");
+
+    assert_eq!(changed.terminals, 1);
+    let sent = "mind the tests. rename X".to_string();
+    assert!(changed.messages.contains(&sent), "{:?}", changed.messages);
 }
 
 /// One mock, one daemon, and the temp dir they and the repo live in.
@@ -331,6 +361,48 @@ impl E2e {
         ok(self.mock.runtime.block_on(some(served, "the mock")))
     }
 
+    /// Types `text` into `terminal`, as an attached client.
+    fn type_into(&self, terminal: &serde_json::Value, text: &str) {
+        let mut stream = ok(UnixStream::connect(self.root.join("data/patchbayd.sock")));
+        let mut replies = BufReader::new(ok(stream.try_clone()));
+        let bytes = base64::engine::general_purpose::STANDARD.encode(text);
+        for (id, method, params) in [
+            (
+                1,
+                "initialize",
+                serde_json::json!({"client": "e2e", "protocol_version": protocol_version()}),
+            ),
+            (
+                2,
+                "terminal.input",
+                serde_json::json!({"terminal": terminal, "bytes": bytes}),
+            ),
+        ] {
+            let call = serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method,
+                "params": params});
+            ok(writeln!(stream, "{call}"));
+            let mut reply = String::new();
+            ok(replies.read_line(&mut reply));
+            assert!(reply.contains("\"result\""), "{method}: {reply}");
+        }
+    }
+
+    /// The messages in Claude Code's transcripts.
+    fn messages(&self) -> Vec<String> {
+        let projects = ok(fs::read_dir(self.root.join("home/.claude/projects")));
+        projects
+            .flat_map(|project| ok(fs::read_dir(ok(project).path())))
+            .filter_map(|file| fs::read_to_string(ok(file).path()).ok())
+            .flat_map(|text| {
+                text.lines()
+                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+                    .filter(|line| line["type"] == "user")
+                    .filter_map(|line| Some(line["message"]["content"].as_str()?.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     fn patchbay(&self, args: &[&str]) -> Output {
         ok(command(&binary("patchbay"), &self.env).args(args).output())
     }
@@ -371,6 +443,14 @@ impl Drop for E2e {
             .status();
         let _ = self.daemon.wait();
     }
+}
+
+/// The version the daemon speaks, as its generated reference gives it.
+fn protocol_version() -> &'static str {
+    let reference = include_str!("../../../docs/protocol.md");
+    let after = reference.split("Protocol version ").nth(1);
+    let version = after.and_then(|rest| rest.split(". ").next());
+    some(version, "a version in docs/protocol.md")
 }
 
 /// The `.claude.json` that skips onboarding, the theme picker, the API key
