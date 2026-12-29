@@ -202,6 +202,11 @@ struct Conductor {
 }
 
 impl Conductor {
+    /// Whether it is the main one, which acts on any patch.
+    fn is_main(&self) -> bool {
+        self.patch.is_none()
+    }
+
     /// None outside a Conductor. A run's environment is a run's, whatever
     /// else it inherited.
     fn here() -> Option<Self> {
@@ -405,6 +410,7 @@ fn call(
     }
     // A Conductor that names no patch means its own; the main one has none.
     let own = conductor.and_then(|conductor| conductor.patch.as_deref());
+    let main = conductor.is_some_and(Conductor::is_main);
     if name == "start" && own.is_some() {
         return Err(
             "`start` opens a new patch, which stays the person's; to run a workflow \
@@ -443,9 +449,9 @@ fn call(
         "continue" => {
             let input: ContinueInput = read(arguments)?;
             let id = patch_id(client, input.patch)?;
-            continue_patch(client, id, input.text)
+            continue_patch(client, id, input.text, main)
         }
-        "answer" => answer(client, read(arguments)?),
+        "answer" => answer(client, read(arguments)?, main),
         "pause" | "resume" | "reopen" => {
             let input: PatchInput = read(arguments)?;
             let patch = patch_id(client, input.patch)?;
@@ -454,7 +460,7 @@ fn call(
                 "resume" => Method::PatchResume { patch },
                 _ => Method::PatchReopen { patch },
             };
-            patch_action(client, patch, method)
+            patch_action(client, patch, method, main)
         }
         "close" => {
             let input: CloseInput = read(arguments)?;
@@ -465,7 +471,7 @@ fn call(
                 cleanup: input.cleanup,
                 confirm: input.confirm,
             });
-            patch_action(client, patch, method)
+            patch_action(client, patch, method, main)
         }
         "diff" => {
             let input: RunInput = read(arguments)?;
@@ -480,32 +486,29 @@ fn call(
         "interrupt" => {
             let input: RunInput = read(arguments)?;
             let patch = patch_id(client, input.patch)?;
-            interrupt(client, patch, run_key(input.run)?)
+            interrupt(client, patch, run_key(input.run)?, main)
         }
         "follow_up" => {
             let input: FollowUpInput = read(arguments)?;
             let patch = patch_id(client, input.patch)?;
-            follow_up(
-                client,
-                patch,
-                input.workflow,
-                input.text,
-                conductor.is_some(),
-            )
+            follow_up(client, patch, input.workflow, input.text, conductor)
         }
         "title" => {
             let input: TitleInput = read(arguments)?;
             let Some(own) = own else {
-                return Err(
-                    "`title` is a Conductor's tool: rename with `patchbay rename`".to_string(),
-                );
+                return Err(if main {
+                    "the main Conductor can't rename a patch: that is the person's"
+                } else {
+                    "`title` is a Conductor's tool: rename with `patchbay rename`"
+                }
+                .to_string());
             };
             let patch = patch_named(client, own)?;
             let method = Method::PatchRename(PatchRename {
                 patch,
                 title: input.title,
             });
-            patch_action(client, patch, method)
+            patch_action(client, patch, method, main)
         }
         other => Err(format!(
             "no tool `{other}`; tools: patches, patch, asks, handoff, start, continue, answer, pause, resume, close, reopen, diff, recording, interrupt, follow_up{}",
@@ -658,12 +661,17 @@ fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
     })
 }
 
-fn continue_patch(client: &mut Client, patch: PatchId, text: String) -> Result<Answer, String> {
+fn continue_patch(
+    client: &mut Client,
+    patch: PatchId,
+    text: String,
+    main: bool,
+) -> Result<Answer, String> {
     let method = Method::PatchContinue(PatchContinue { patch, text });
-    patch_action(client, patch, method)
+    patch_action(client, patch, method, main)
 }
 
-fn answer(client: &mut Client, input: AnswerInput) -> Result<Answer, String> {
+fn answer(client: &mut Client, input: AnswerInput, main: bool) -> Result<Answer, String> {
     let patches: PatchList = client.call(Method::PatchList).map_err(|e| e.to_string())?;
     let asks: AskList = client.call(Method::AskList).map_err(|e| e.to_string())?;
     let open =
@@ -678,7 +686,7 @@ fn answer(client: &mut Client, input: AnswerInput) -> Result<Answer, String> {
     let answer = answer_of(open.id, open.kind, &input, &repo)?;
     client
         .call::<Empty>(Method::AskAnswer(answer))
-        .map_err(|error| refusal(error, open.id))?;
+        .map_err(|error| refusal(error, open.id, main))?;
     Ok(Answer {
         text: format!("answered {}", open.id),
         json: json_of(&Empty {})?,
@@ -686,8 +694,15 @@ fn answer(client: &mut Client, input: AnswerInput) -> Result<Answer, String> {
 }
 
 /// A call on `patch` that answers with its row.
-fn patch_action(client: &mut Client, patch: PatchId, method: Method) -> Result<Answer, String> {
-    let summary: PatchSummary = client.call(method).map_err(|error| refusal(error, patch))?;
+fn patch_action(
+    client: &mut Client,
+    patch: PatchId,
+    method: Method,
+    main: bool,
+) -> Result<Answer, String> {
+    let summary: PatchSummary = client
+        .call(method)
+        .map_err(|error| refusal(error, patch, main))?;
     summary_answer(&summary)
 }
 
@@ -696,8 +711,9 @@ fn follow_up(
     patch: PatchId,
     named: Option<String>,
     text: String,
-    by_conductor: bool,
+    conductor: Option<&Conductor>,
 ) -> Result<Answer, String> {
+    let main = conductor.is_some_and(Conductor::is_main);
     let workflow = match named {
         Some(named) => {
             let list: PatchList = client.call(Method::PatchList).map_err(|e| e.to_string())?;
@@ -718,45 +734,57 @@ fn follow_up(
     let summary: PatchSummary = client.call(method).map_err(|error| {
         // Some refusals are only the Conductor's: its own turn, a phase cap.
         // Text on a shell step is refused to the person too.
-        let theirs = by_conductor
+        let only_its = conductor.is_some()
             && matches!(&error, CallError::Rpc(error)
-                if error.code == code::INVALID_PARAMS && !error.message.contains("takes no text"))
-            && person_can_follow_up(client, patch);
-        let reason = refusal(error, patch);
-        if theirs {
-            format!(
+                if error.code == code::INVALID_PARAMS && !error.message.contains("takes no text"));
+        let reason = refusal(error, patch, main);
+        if !only_its {
+            return reason;
+        }
+        match next_ask(client, patch) {
+            Some(ask) if main => format!(
+                "{reason}\nit waits on ask {ask}: answer that with the `answer` tool, \
+                 `line` as `followup [workflow] -- <text>`"
+            ),
+            None if !is_finished(client, patch) => reason,
+            _ => format!(
                 "{reason}\nthe person can start it themselves: \
                  `patchbay answer {patch} followup [workflow] -- <text>`, or from the app"
-            )
-        } else {
-            reason
+            ),
         }
     })?;
     summary_answer(&summary)
 }
 
-/// Whether `patchbay answer <patch> followup` has something to answer: a
-/// finished patch, or an open `next` ask.
-fn person_can_follow_up(client: &mut Client, patch: PatchId) -> bool {
-    let finished = client
+/// `patch`'s open `next` ask, which takes a follow-up.
+fn next_ask(client: &mut Client, patch: PatchId) -> Option<AskId> {
+    let list: AskList = client.call(Method::AskList).ok()?;
+    list.asks
+        .iter()
+        .find(|ask| ask.patch == patch && ask.kind == AskKind::Next)
+        .map(|ask| ask.id)
+}
+
+/// Whether `patch` is finished, so it takes a follow-up with no ask open.
+fn is_finished(client: &mut Client, patch: PatchId) -> bool {
+    client
         .call::<PatchList>(Method::PatchList)
         .is_ok_and(|list| {
             list.patches
                 .iter()
                 .any(|row| row.id == patch && row.status == PatchStatus::Finished)
-        });
-    finished
-        || client.call::<AskList>(Method::AskList).is_ok_and(|list| {
-            list.asks
-                .iter()
-                .any(|ask| ask.patch == patch && ask.kind == AskKind::Next)
         })
 }
 
-fn interrupt(client: &mut Client, patch: PatchId, run: Option<RunKey>) -> Result<Answer, String> {
+fn interrupt(
+    client: &mut Client,
+    patch: PatchId,
+    run: Option<RunKey>,
+    main: bool,
+) -> Result<Answer, String> {
     client
         .call::<Empty>(Method::PatchInterrupt(PatchInterrupt::new(patch, run)))
-        .map_err(|error| refusal(error, patch))?;
+        .map_err(|error| refusal(error, patch, main))?;
     Ok(Answer {
         text: format!("interrupted {patch}"),
         json: json_of(&Empty {})?,
@@ -832,8 +860,8 @@ fn summary_answer(summary: &PatchSummary) -> Result<Answer, String> {
 }
 
 /// The daemon's reason; for unfinished work what closing would lose, and how
-/// to go on anyway.
-fn refusal(error: CallError, subject: impl std::fmt::Display) -> String {
+/// to go on: the main Conductor's `confirm` counts for nothing (D56).
+fn refusal(error: CallError, subject: impl std::fmt::Display, main: bool) -> String {
     let CallError::Rpc(error) = error else {
         return error.to_string();
     };
@@ -847,9 +875,13 @@ fn refusal(error: CallError, subject: impl std::fmt::Display) -> String {
             tip,
             locked,
         }) if error.code == code::UNFINISHED_WORK => format!(
-            "{}\nnothing changed; to delete anyway, call again with `confirm`: true \
-             (the main Conductor can't: the person deletes it)",
-            answer::lost_text(&changed, commits, tip.as_deref(), locked.as_deref())
+            "{}\nnothing changed; {}",
+            answer::lost_text(&changed, commits, tip.as_deref(), locked.as_deref()),
+            if main {
+                "the main Conductor can't delete it: the person does, or close with `keep`"
+            } else {
+                "to delete anyway, call again with `confirm`: true"
+            }
         ),
         _ => error.message,
     }
