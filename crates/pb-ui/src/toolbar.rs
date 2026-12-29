@@ -32,6 +32,7 @@ pub struct Toolbar {
     theme: Option<Theme>,
     on_copy: Option<Click>,
     on_asks: Option<Click>,
+    on_new_patch: Option<Click>,
 }
 
 impl Toolbar {
@@ -44,6 +45,7 @@ impl Toolbar {
             theme: None,
             on_copy: None,
             on_asks: None,
+            on_new_patch: None,
         }
     }
 
@@ -76,6 +78,14 @@ impl Toolbar {
 
     pub fn on_asks(mut self, click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.on_asks = Some(Box::new(click));
+        self
+    }
+
+    pub fn on_new_patch(
+        mut self,
+        click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_new_patch = Some(Box::new(click));
         self
     }
 
@@ -164,6 +174,22 @@ fn asks_button(theme: &Theme, open: usize, click: Option<Click>) -> Stateful<Div
         )
 }
 
+fn new_patch_button(theme: &Theme, click: Option<Click>) -> Stateful<Div> {
+    clickable("new-patch-key", theme, click)
+        .border_1()
+        .border_color(theme.line_strong)
+        .child(
+            typeset(div(), pb_theme::LABEL)
+                .text_color(theme.text_1)
+                .child("New patch"),
+        )
+        .child(
+            typeset(div(), pb_theme::MONO)
+                .text_color(theme.text_3)
+                .child("⌘N"),
+        )
+}
+
 impl RenderOnce for Toolbar {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| tokens(cx));
@@ -183,7 +209,8 @@ impl RenderOnce for Toolbar {
             .bg(theme.bg_panel)
             .border_b_1()
             .border_color(theme.line)
-            .text_color(theme.text_1);
+            .text_color(theme.text_1)
+            .child(new_patch_button(&theme, self.on_new_patch));
         let bar = match self.patch {
             None => bar.child(
                 div()

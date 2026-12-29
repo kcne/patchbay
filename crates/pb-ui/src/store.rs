@@ -160,6 +160,11 @@ impl Store {
         }
     }
 
+    /// The known patches' repos, the newest patch's first.
+    pub(crate) fn repos(&self) -> Vec<String> {
+        self.tree.repos_newest_first(&self.patches)
+    }
+
     /// The open asks, oldest first: all of them for `None` (Home), one patch's otherwise.
     pub fn queue(&self, filter: Option<PatchId>) -> Vec<&AskView> {
         self.asks
@@ -228,7 +233,9 @@ impl Store {
         let listed = self.patches.iter().find(|patch| patch.id == pick);
         let closed = listed.is_some_and(|patch| patch.status == PatchStatus::Closed);
         let place = before.iter().position(|id| *id == pick);
-        if now.contains(&pick) || (closed && place.is_none()) {
+        // One not listed yet was only just started.
+        let unheard = listed.is_none() && place.is_none();
+        if now.contains(&pick) || unheard || (closed && place.is_none()) {
             return;
         }
         let place = place.unwrap_or(0);

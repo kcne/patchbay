@@ -17,6 +17,7 @@ use pb_proto::{
 };
 use pb_theme::{Appearance, Theme};
 
+use crate::composer::Composer;
 use crate::dock::Docked;
 use crate::graph::page_graph;
 use crate::layer::{AskLayer, LayerEvent};
@@ -34,6 +35,7 @@ use crate::tabs::{PageTabs, TabKind, open_ghostty};
 use crate::toolbar::Toolbar;
 use tabbing::PageKey;
 
+mod composing;
 mod tabbing;
 
 actions!(
@@ -68,6 +70,7 @@ pub fn bind_keys(cx: &mut App) {
         gpui::KeyBinding::new("cmd-0", FitGraph, Some("Shell")),
         // The tab keys work while a terminal has focus. macOS reports a shifted
         // bracket as a brace.
+        gpui::KeyBinding::new("cmd-n", menus::NewPatch, Some("Shell")),
         gpui::KeyBinding::new("cmd-t", menus::NewShell, Some("Shell")),
         gpui::KeyBinding::new("cmd-w", menus::CloseTab, Some("Shell")),
         gpui::KeyBinding::new("cmd-shift-[", menus::PreviousTab, Some("Shell")),
@@ -141,6 +144,14 @@ pub struct Shell {
     watch: Option<Sender<PatchId>>,
     /// The review page, in the patch page's place while it is open.
     pub(crate) review: Option<Entity<ReviewPage>>,
+    /// The new-patch draft, kept until its patch starts or the app quits.
+    composer: Option<Entity<Composer>>,
+    /// The composer is in the patch page's place.
+    composing: bool,
+    /// Where the keyboard focus was before the composer opened.
+    composer_back: Option<FocusHandle>,
+    /// The repo the composer last started a patch in.
+    last_repo: Option<String>,
     /// A run the rail asked to review, opened at the next frame, which has the window.
     opening: Option<(PatchId, RunKey)>,
     /// Carries the Patch menu's calls to the daemon link.
@@ -268,6 +279,14 @@ impl Shell {
                                 }
                                 return;
                             }
+                            Heard::Workflows { repo, result } => {
+                                shell.workflows_listed(&repo, result, cx);
+                                return;
+                            }
+                            Heard::PatchStarted { patch } => {
+                                shell.patch_started(patch, cx);
+                                return;
+                            }
                             Heard::ShellOpened { patch, terminal } => {
                                 shell.shell_opened(patch, terminal, cx);
                                 return;
@@ -277,6 +296,13 @@ impl Shell {
                                     shell.forget_shell(open.patch);
                                     shell.shell_refused = Some((open.patch, why.why));
                                     cx.notify();
+                                    return;
+                                }
+                                if matches!(
+                                    &*call,
+                                    Method::PatchStart(_) | Method::WorkflowList { .. }
+                                ) {
+                                    shell.composer_refused(&call, why.why, cx);
                                     return;
                                 }
                                 let refused = (*call, why.why, why.unfinished);
@@ -293,6 +319,9 @@ impl Shell {
                         // Reads made while the daemon was away are lost.
                         if let (Heard::Back, Some(page)) = (&item, &shell.review) {
                             page.update(cx, |page, cx| page.refetch(cx));
+                        }
+                        if let (Heard::Back, Some(composer)) = (&item, &shell.composer) {
+                            composer.update(cx, |composer, cx| composer.reload(cx));
                         }
                         let (moved, placed) = shell.store.update(cx, |store, cx| {
                             let (pick, tree) = (store.pick, store.tree.clone());
@@ -364,6 +393,10 @@ impl Shell {
             reviews: None,
             commands: None,
             opening: None,
+            composer: None,
+            composing: false,
+            composer_back: None,
+            last_repo: None,
             panes: HashMap::new(),
             shown: None,
             tabs: HashMap::new(),
@@ -513,6 +546,10 @@ impl Shell {
 
     /// ⏎ with nothing else taking it: into the terminal, if the person sees one.
     fn focus_pane(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+        if self.composing {
+            cx.propagate();
+            return;
+        }
         if self.adrift.is_focused(window) {
             return;
         }
@@ -544,7 +581,8 @@ impl Shell {
 
     /// The review page is open where the person can see it.
     fn review_in_front(&self, cx: &App) -> bool {
-        self.review.is_some()
+        !self.composing
+            && self.review.is_some()
             && self
                 .dock
                 .main_page()
@@ -561,6 +599,9 @@ impl Shell {
         }
         if let Some(search) = &self.search {
             return search.read(cx).focus_handle(cx);
+        }
+        if let Some(composer) = self.composer.as_ref().filter(|_| self.composing) {
+            return composer.read(cx).focus_handle(cx);
         }
         match &self.review {
             Some(page) if self.review_in_front(cx) => page.read(cx).focus_handle(cx),
@@ -597,6 +638,15 @@ impl Shell {
                 .is_some_and(|page| page.read(cx).session_focused(window, cx))
     }
 
+    /// Focus is in the composer, whose typing is no card's answer.
+    fn in_composer(&self, window: &Window, cx: &App) -> bool {
+        self.composing
+            && self
+                .composer
+                .as_ref()
+                .is_some_and(|composer| composer.read(cx).has_focus(window, cx))
+    }
+
     /// ⌘⇧E: focus goes back to the shell, and keys are the app's again.
     fn leave_terminal(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         window.focus(&self.home_focus(cx), cx);
@@ -628,6 +678,7 @@ impl Shell {
         if self.store.read(cx).pick != Some(patch) {
             self.pick(patch, cx);
         }
+        self.leave_composer(cx);
         self.close_review(cx);
         // The review takes the patch page's place, so one has to be in front.
         let place = match self.dock.main_page() {
@@ -779,6 +830,7 @@ impl Shell {
     }
 
     fn step(&mut self, step: Step, cx: &mut Context<'_, Self>) {
+        self.leave_composer(cx);
         self.store.update(cx, |store, cx| {
             store.move_pick(step);
             cx.notify();
@@ -787,6 +839,7 @@ impl Shell {
     }
 
     pub(crate) fn pick(&mut self, id: PatchId, cx: &mut Context<'_, Self>) {
+        self.leave_composer(cx);
         self.store.update(cx, |store, cx| {
             store.pick = Some(id);
             cx.notify();
@@ -796,6 +849,7 @@ impl Shell {
 
     /// Home: no patch picked, the rail shows the queue of every patch.
     pub(crate) fn go_home(&mut self, cx: &mut Context<'_, Self>) {
+        self.leave_composer(cx);
         self.store.update(cx, |store, cx| {
             store.pick = None;
             cx.notify();
@@ -852,6 +906,9 @@ impl Shell {
     /// The picked patch's page: the tab bar, the workflow graph, and the
     /// selected tab's terminal.
     pub(crate) fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
+        if let Some(composer) = self.composer.as_ref().filter(|_| self.composing) {
+            return composer.clone().into_any_element();
+        }
         if let Some(review) = &self.review {
             return review.clone().into_any_element();
         }
@@ -997,6 +1054,10 @@ impl Shell {
     /// What applies to the open patch, less what an answer on its way rules out.
     fn menu_state(&self, cx: &App) -> MenuState {
         let store = self.store.read(cx);
+        // The patch menu is about the page, which the composer covers.
+        if self.composing {
+            return MenuState::default();
+        }
         let mut state = menu_state(store);
         if store
             .pick
@@ -1455,13 +1516,19 @@ impl Shell {
         let store = self.store.read(cx);
         let mut toolbar = Toolbar::new(store.link.clone()).theme(theme.clone());
         let open = store.open_total();
-        if let Some(patch) = self.open_patch(cx) {
+        if self.composing {
+            let composer = self.composer.as_ref();
+            let repo = composer.and_then(|composer| composer.read(cx).repo());
+            toolbar = toolbar.patch(repo.unwrap_or_default(), "New patch", "");
+        } else if let Some(patch) = self.open_patch(cx) {
             let copied = self.copied.as_ref().is_some_and(|(id, _)| *id == patch.id);
             toolbar = toolbar
                 .patch(&patch.repo, &crate::tree::name(&patch), &patch.branch)
                 .copied(copied)
                 .on_copy(cx.listener(|shell, _, _, cx| shell.copy_branch(cx)));
         }
+        toolbar =
+            toolbar.on_new_patch(cx.listener(|shell, _, window, cx| shell.new_patch(window, cx)));
         if self.rails_in_front(cx).is_empty() {
             toolbar = toolbar
                 .asks(open)
@@ -1553,7 +1620,8 @@ impl Render for Shell {
         }
         let theme = tokens(cx);
         // A terminal with focus gets every key, ⏎ included; so does a dialog.
-        let inside = self.in_terminal(window, cx) || self.sheet.is_some();
+        let inside =
+            self.in_terminal(window, cx) || self.in_composer(window, cx) || self.sheet.is_some();
         let toolbar = self.toolbar(&theme, cx);
         div()
             .key_context(if inside { "Shell terminal" } else { "Shell" })
@@ -1649,6 +1717,9 @@ impl Render for Shell {
                 cx.open_url("https://github.com/kcne/patchbay/issues/new");
             }))
             .on_action(
+                cx.listener(|this, _: &menus::NewPatch, window, cx| this.new_patch(window, cx)),
+            )
+            .on_action(
                 cx.listener(|this, _: &menus::NewShell, window, cx| this.new_shell(window, cx)),
             )
             .on_action(
@@ -1696,7 +1767,15 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &menus::About, window, cx| this.about(window, cx)))
             // The ask card's keys; a terminal that has focus keeps them for itself.
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                if !this.is_covered()
+                if this.composing
+                    && !this.is_covered()
+                    && !this.in_terminal(window, cx)
+                    && event.keystroke.key == "escape"
+                {
+                    this.leave_composer(cx);
+                    cx.stop_propagation();
+                } else if !this.is_covered()
+                    && !this.in_composer(window, cx)
                     && !this.adrift.is_focused(window)
                     && !this.in_terminal(window, cx)
                     && let Some(rail) = this.keyed_rail(window, cx)

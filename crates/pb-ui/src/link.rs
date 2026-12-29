@@ -8,7 +8,8 @@ use std::time::Duration;
 use pb_client::{CallError, Client, ConnectError};
 use pb_proto::{
     AskAnswer, DiffView, Empty, ErrorData, Event, EventBody, Handoff, Method, PatchDiff, PatchId,
-    PatchList, TerminalId, TerminalInput, TerminalOpenedResult, TerminalResize, Topic, code,
+    PatchList, PatchStarted, TerminalId, TerminalInput, TerminalOpenedResult, TerminalResize,
+    Topic, WorkflowList, code,
 };
 
 use crate::review::ReviewCall;
@@ -28,7 +29,8 @@ const LONGEST: Duration = Duration::from_secs(1);
 /// and resizing; frames come back as `Heard::Terminal`. `reviews` carries the
 /// review page's reads; they come back as `Heard::Diff` and `Heard::Handoff`.
 /// `commands` carries the Patch menu's and the tab bar's calls; a refusal comes
-/// back, and so does the shell tab `terminal.open` opened.
+/// back, and so do the shell tab `terminal.open` opened, the workflows `workflow.list`
+/// read and the patch `patch.start` made.
 pub struct Calls {
     pub watch: Receiver<PatchId>,
     pub answers: Receiver<AskAnswer>,
@@ -154,8 +156,8 @@ fn listen(
             let result = client.call::<serde_json::Value>(command.clone());
             let error = match result {
                 Ok(result) => {
-                    if let Some(opened) = shell_opened(&command, result)
-                        && tell.send(opened).is_err()
+                    if let Some(heard) = answered(&command, result)
+                        && tell.send(heard).is_err()
                     {
                         return false;
                     }
@@ -263,15 +265,29 @@ fn listen(
 }
 
 /// What to tell the app about a call that worked.
-fn shell_opened(command: &Method, result: serde_json::Value) -> Option<Heard> {
-    let Method::TerminalOpen(call) = command else {
-        return None;
-    };
-    let opened: TerminalOpenedResult = serde_json::from_value(result).ok()?;
-    Some(Heard::ShellOpened {
-        patch: call.patch,
-        terminal: opened.terminal,
-    })
+fn answered(command: &Method, result: serde_json::Value) -> Option<Heard> {
+    match command {
+        Method::TerminalOpen(call) => {
+            let opened: TerminalOpenedResult = serde_json::from_value(result).ok()?;
+            Some(Heard::ShellOpened {
+                patch: call.patch,
+                terminal: opened.terminal,
+            })
+        }
+        Method::WorkflowList { repo } => Some(Heard::Workflows {
+            repo: repo.clone(),
+            result: serde_json::from_value::<WorkflowList>(result)
+                .map(|list| list.workflows)
+                .map_err(|error| error.to_string()),
+        }),
+        Method::PatchStart(_) => {
+            let started: PatchStarted = serde_json::from_value(result).ok()?;
+            Some(Heard::PatchStarted {
+                patch: started.patch,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Tells the pane why the daemon refused its call; a broken connection comes back
