@@ -60,6 +60,15 @@ pub enum Heard {
     },
     Lost(String),
     Back,
+    /// The daemon's reply to the composer's `workflow.list`.
+    Workflows {
+        repo: String,
+        result: Result<Vec<pb_proto::WorkflowEntry>, String>,
+    },
+    /// The daemon made the patch a `patch.start` asked for.
+    PatchStarted {
+        patch: PatchId,
+    },
     /// The daemon refused a Patch menu call.
     CommandRefused {
         call: Box<pb_proto::Method>,
@@ -144,7 +153,9 @@ impl Store {
             | Heard::Refused { .. }
             | Heard::Diff { .. }
             | Heard::Handoff { .. }
-            | Heard::CommandRefused { .. } => {}
+            | Heard::CommandRefused { .. }
+            | Heard::Workflows { .. }
+            | Heard::PatchStarted { .. } => {}
             Heard::Back => self.link = Link::Connected,
         }
     }
