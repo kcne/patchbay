@@ -154,6 +154,10 @@ pub enum TurnStep {
     GoesOn,
     /// The turn is over, whatever its hooks said.
     Over,
+    /// A command Claude Code ran itself printed what came of it. A skill that
+    /// runs in a forked context ends its turn with this and nothing else: no
+    /// summary of its `Stop` hooks, no duration.
+    CommandOutput,
     /// An API error ended the turn.
     Failed,
     /// An interrupt ended the turn.
@@ -326,6 +330,13 @@ fn system_step_of(entry: &Value) -> Option<TurnStep> {
         "stop_hook_summary" => Some(TurnStep::StopsRan),
         // Not every turn that is over has one.
         "turn_duration" => Some(TurnStep::Over),
+        "local_command"
+            if entry["content"]
+                .as_str()
+                .is_some_and(|text| text.starts_with("<local-command-std")) =>
+        {
+            Some(TurnStep::CommandOutput)
+        }
         // `CLAUDE_CODE_STOP_HOOK_BLOCK_CAP` in a row is all a hook gets.
         "informational"
             if entry["content"]
@@ -444,6 +455,23 @@ mod tests {
     }
 
     // The lines 2.1.358 writes around the end of a turn.
+
+    #[test]
+    fn a_commands_output_is_a_step_of_the_turn() {
+        for content in [
+            "<local-command-stdout>Done.</local-command-stdout>",
+            "<local-command-stderr>No.</local-command-stderr>",
+        ] {
+            assert_eq!(
+                step(json!({"type": "system", "subtype": "local_command", "content": content})),
+                Some(TurnStep::CommandOutput)
+            );
+        }
+        // The line that names the command says nothing of its end.
+        let named = json!({"type": "system", "subtype": "local_command",
+            "content": "<command-name>/cost</command-name>"});
+        assert_eq!(step(named), None);
+    }
 
     #[test]
     fn a_transcript_tells_whether_the_stop_hooks_let_the_turn_end() {

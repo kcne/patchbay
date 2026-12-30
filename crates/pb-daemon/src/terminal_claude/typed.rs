@@ -64,13 +64,15 @@ impl Drop for Watched {
 /// its own, focus reports and answers to the program's queries, all of which
 /// start with an ESC; and `patchbay attach` sends nothing at all to see whether
 /// the terminal takes input. Arrows start with an ESC too, so they don't count,
-/// but the Enter after them does. A paste is the one ESC that is typing.
+/// but the Enter after them does. A paste and the Esc key are typing.
 fn is_typing(bytes: &[u8]) -> bool {
     const ESC: u8 = 0x1b;
     const PASTE: &[u8] = b"\x1b[200~";
+    // The Esc key, as a terminal sends it, plainly or with the kitty protocol.
+    const KEY: [&[u8]; 2] = [b"\x1b", b"\x1b[27u"];
     match bytes.first() {
         None => false,
-        Some(&ESC) => bytes.starts_with(PASTE),
+        Some(&ESC) => bytes.starts_with(PASTE) || KEY.contains(&bytes),
         Some(_) => true,
     }
 }
@@ -94,7 +96,15 @@ mod tests {
 
     #[test]
     fn keys_and_a_paste_are_typing() {
-        for input in ["a", "š", "\r", "\x03", "\x1b[200~docs\x1b[201~"] {
+        for input in [
+            "a",
+            "š",
+            "\r",
+            "\x03",
+            "\x1b",
+            "\x1b[27u",
+            "\x1b[200~docs\x1b[201~",
+        ] {
             assert!(typed_after(&[input]), "{input:?}");
         }
     }
