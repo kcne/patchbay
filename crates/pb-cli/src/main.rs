@@ -224,8 +224,7 @@ fn main() -> ExitCode {
         return failed(
             1,
             name,
-            "a Conductor acts through Patchbay's MCP tools, not the CLI; \
-             closing and pausing are the person's",
+            "a Conductor acts through Patchbay's MCP tools, not the CLI",
         );
     }
     match cli.command {

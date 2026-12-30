@@ -79,21 +79,21 @@ const CHECK_LANDED_AGAIN: Duration = Duration::from_secs(1);
 /// What a client asks of a patch's actor.
 pub(super) enum Command {
     /// Record the pause, answer with the patch's row, and end.
-    Pause(Reply),
+    Pause(By, Reply),
     /// Record the resume, if the patch is paused, answer, and carry on.
-    Resume(Reply),
+    Resume(By, Reply),
     /// Record the answer, and a resume if the patch is paused, answer, and
     /// carry on.
     Answer(Answer, AnswerReply),
     /// Close the patch: the answer to its open `next` ask, else a close with
     /// no ask. Answer with the patch's row and end; another actor carries a
     /// deleted patch's cleanup, or a refused close's patch.
-    Close(PatchClose, Via, Reply),
+    Close(PatchClose, (By, Via), Reply),
     /// Interrupt the live run: the carry takes it while the run is live, and
     /// refuses one that came too late for it before the next run starts.
     Interrupt(LiveInterrupt),
     /// Record the reopen, answer, and wait on the `next` ask it opens.
-    Reopen(Reply),
+    Reopen(By, Reply),
     /// Record the next message of a finished phase, answer, and carry on.
     Proceed(Proceeding, Reply),
     /// Record the patch title and answer, a live run or not.
@@ -378,9 +378,9 @@ pub(super) fn run(
 /// Answers `command` with why it can't be done.
 fn fail(command: Command, error: &str) {
     match command {
-        Command::Pause(reply)
-        | Command::Resume(reply)
-        | Command::Reopen(reply)
+        Command::Pause(_, reply)
+        | Command::Resume(_, reply)
+        | Command::Reopen(_, reply)
         | Command::Proceed(_, reply) => {
             let _ = reply.send(Err(failed(error)));
         }
@@ -761,20 +761,8 @@ fn answer(
     while let Some(command) = commands.next() {
         let now = world.clock.now();
         let (cmd, reply) = match command {
-            Command::Pause(reply) => (
-                PatchCommand::Pause {
-                    by: By::Person,
-                    now,
-                },
-                reply,
-            ),
-            Command::Resume(reply) => (
-                PatchCommand::Resume {
-                    by: By::Person,
-                    now,
-                },
-                reply,
-            ),
+            Command::Pause(by, reply) => (PatchCommand::Pause { by, now }, reply),
+            Command::Resume(by, reply) => (PatchCommand::Resume { by, now }, reply),
             Command::Answer(answer, reply) => {
                 match record_answer(carried, log, world, answer) {
                     Ok(()) => {
@@ -817,15 +805,15 @@ fn answer(
                 closing = true;
                 continue;
             }
-            Command::Close(params, via, reply) => {
-                let closed = record_close(carried, log, world, params, via);
+            Command::Close(params, actor, reply) => {
+                let closed = record_close(carried, log, world, params, actor);
                 settle(patch, carried, inbox, closed, reply, &mut commands)?;
                 closing = true;
                 continue;
             }
-            Command::Reopen(reply) => {
+            Command::Reopen(by, reply) => {
                 let cmd = PatchCommand::Reopen {
-                    by: By::Person,
+                    by,
                     ask: world.ids.ask(),
                     now,
                 };
@@ -997,7 +985,7 @@ fn record_close(
     log: &mut PatchLog,
     world: &mut World<'_>,
     params: PatchClose,
-    via: Via,
+    (by, via): (By, Via),
 ) -> Result<(), Rejected> {
     let next = carried
         .open_asks()
@@ -1017,7 +1005,7 @@ fn record_close(
                 confirm: params.confirm,
             },
             via,
-            by: By::Person,
+            by,
             conductor: None,
         };
         return record_answer(carried, log, world, answer);
@@ -1026,7 +1014,7 @@ fn record_close(
     let cmd = PatchCommand::Close {
         resolution,
         cleanup,
-        by: By::Person,
+        by,
         reason: CloseReason::Asked,
         now: world.clock.now(),
     };
@@ -1167,7 +1155,7 @@ fn record_answer(
     }
     if carried.state().status() == Some(PatchStatus::Paused) {
         let resume = PatchCommand::Resume {
-            by: By::Person,
+            by,
             now: world.clock.now(),
         };
         carried
@@ -1327,11 +1315,11 @@ mod tests {
         let (reply, _answer) = oneshot::channel();
         let mut queue = Queue {
             commands: &mut commands,
-            asked: vec![Command::Pause(reply)],
+            asked: vec![Command::Pause(By::Person, reply)],
         };
 
         assert!(queue.wait(runtime.handle()));
-        assert!(matches!(&queue.take()[..], [Command::Pause(_)]));
+        assert!(matches!(&queue.take()[..], [Command::Pause(..)]));
     }
 
     #[test]
@@ -1341,7 +1329,7 @@ mod tests {
         let mut queue = Queue {
             commands: &mut commands,
             // What `serve_terminals` left: everything but the terminals.
-            asked: vec![Command::Pause(reply)],
+            asked: vec![Command::Pause(By::Person, reply)],
         };
         // A shell tab asked for after that serving, before the answering.
         let (opened, _tab) = oneshot::channel();
@@ -1350,7 +1338,7 @@ mod tests {
             .expect("send");
 
         // Answered now: only what was held, never the new terminal command.
-        assert!(matches!(&queue.held()[..], [Command::Pause(_)]));
+        assert!(matches!(&queue.held()[..], [Command::Pause(..)]));
         assert!(matches!(
             &queue.take()[..],
             [Command::Terminal(TabCommand::Open(_))]
@@ -1387,6 +1375,7 @@ mod tests {
             },
             branch: crate::start_checks::branch(&PatchName::new("fix-login").unwrap()),
             autonomy: Autonomy::Manual,
+            by: pb_core::By::Person,
             at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
         }
     }
@@ -1491,6 +1480,7 @@ mod tests {
                 },
                 branch: Branch::new("pb/rate-limit"),
                 autonomy: Autonomy::Manual,
+                by: pb_core::By::Person,
                 at: at(0),
             },
             PatchEvent::PhaseStarted {
@@ -1666,6 +1656,7 @@ mod tests {
             },
             branch: branch(&name),
             autonomy: Autonomy::Manual,
+            by: pb_core::By::Person,
             now: clock.now(),
         };
         let mut world = World {
@@ -1715,7 +1706,7 @@ mod tests {
                 &inbox,
                 vec![
                     Command::Answer(bare(ask), refused),
-                    Command::Resume(resumed),
+                    Command::Resume(By::Person, resumed),
                 ],
             )
             .expect("answered");
@@ -1739,7 +1730,7 @@ mod tests {
                 log,
                 world,
                 &inbox,
-                vec![Command::Resume(resumed)],
+                vec![Command::Resume(By::Person, resumed)],
             )
             .expect("answered");
 
@@ -1781,7 +1772,10 @@ mod tests {
                 log,
                 world,
                 &inbox,
-                vec![Command::Resume(resumed), Command::Pause(paused)],
+                vec![
+                    Command::Resume(By::Person, resumed),
+                    Command::Pause(By::Person, paused),
+                ],
             )
             .expect("answered");
 
@@ -1838,8 +1832,8 @@ mod tests {
                 world,
                 &inbox,
                 vec![
-                    Command::Close(delete.clone(), pb_core::Via::Cli, first),
-                    Command::Close(delete, pb_core::Via::Cli, second),
+                    Command::Close(delete.clone(), (By::Person, pb_core::Via::Cli), first),
+                    Command::Close(delete, (By::Person, pb_core::Via::Cli), second),
                 ],
             )
             .expect("answered");
@@ -1877,7 +1871,10 @@ mod tests {
                 log,
                 world,
                 &inbox,
-                vec![Command::Answer(close, closed), Command::Resume(resumed)],
+                vec![
+                    Command::Answer(close, closed),
+                    Command::Resume(By::Person, resumed),
+                ],
             )
             .expect("answered");
 

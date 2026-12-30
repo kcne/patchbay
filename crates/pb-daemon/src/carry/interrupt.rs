@@ -85,8 +85,8 @@ fn interrupted(key: &RunKey, by: By, now: Timestamp) -> PatchCommand {
 #[derive(Clone, Copy)]
 struct Recorded {
     at: Timestamp,
-    /// The surface of the client that asked for it; none for a person's own.
-    client: Option<Via>,
+    /// The client that asked for it, and its surface; none for a person's own.
+    client: Option<(By, Via)>,
 }
 
 /// What a live run knows of its interrupts.
@@ -165,7 +165,7 @@ impl CarriedPatch {
         }
         interrupts.last = Some(Recorded {
             at,
-            client: Some(via),
+            client: Some((by, via)),
         });
         let closed = headless && self.close_held(log, hook_world, held, ("deny", by, via))?;
         for interrupt in waiting {
@@ -202,13 +202,10 @@ impl CarriedPatch {
         if !line.for_tool_use || asked_later {
             return Ok(false);
         }
-        let via = same.and_then(|recorded| recorded.client);
-        self.close_held(
-            log,
-            hook_world,
-            held,
-            ("deny", By::Person, via.unwrap_or(Via::Terminal)),
-        )
+        let (by, via) = same
+            .and_then(|recorded| recorded.client)
+            .unwrap_or((By::Person, Via::Terminal));
+        self.close_held(log, hook_world, held, ("deny", by, via))
     }
 
     /// Records that a person interrupted live run `key` at `at`. False, with

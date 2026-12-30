@@ -14,6 +14,9 @@ expression: log
     },
     "branch": "pb/rate-limit",
     "autonomy": "manual",
+    "by": {
+      "kind": "person"
+    },
     "at": "2027-01-15T08:00:00Z",
     "type": "PatchOpened",
     "v": 1

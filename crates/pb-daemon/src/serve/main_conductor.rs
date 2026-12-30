@@ -368,6 +368,7 @@ impl MainConductor<'_> {
             claude: &claude,
             settings: &settings,
             socket: &self.tools.data.join("patchbayd.sock"),
+            patchbay: patchbay.as_deref(),
         });
         let mut env: Vec<(String, String)> = environment
             .get()

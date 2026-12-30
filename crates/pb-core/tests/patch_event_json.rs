@@ -473,6 +473,7 @@ fn first_events() -> Vec<PatchEvent> {
             workdir: worktree_spec(),
             branch: branch(),
             autonomy: Autonomy::Manual,
+            by: pb_core::By::Person,
             at: at(0),
         },
         phase_started(),
@@ -859,6 +860,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             workdir: worktree_spec(),
             branch: branch(),
             autonomy: Autonomy::Manual,
+            by: pb_core::By::Person,
             now: at(0),
         },
         PatchCommand::WorkdirReady {
@@ -1134,6 +1136,7 @@ fn a_reused_branch_is_stored_in_the_patchs_workdir() {
         },
         branch: Branch::new("topic"),
         autonomy: Autonomy::Auto,
+        by: pb_core::By::Person,
         at: Timestamp::UNIX_EPOCH,
     };
 
@@ -1163,4 +1166,27 @@ fn by_conductor_round_trips_through_the_log() {
         assert_eq!(json["by"]["kind"], "conductor", "in {json}");
         assert_eq!(read(json.clone()), event, "in {json}");
     }
+}
+
+#[test]
+fn by_main_conductor_is_stored_as_main_conductor() {
+    let event = PatchEvent::PatchPaused {
+        by: By::MainConductor,
+        at: at(9),
+    };
+
+    let json = event.to_json();
+
+    assert_eq!(json["by"]["kind"], "main-conductor", "in {json}");
+    assert_eq!(read(json.clone()), event, "in {json}");
+}
+
+#[test]
+fn an_opened_event_without_by_reads_as_a_persons() {
+    let opened = first_events().remove(0);
+    let mut stored = opened.to_json();
+
+    stored.as_object_mut().unwrap().remove("by");
+
+    assert_eq!(read(stored), opened);
 }

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use pb_core::{
-    Autonomy, Branch, Brief, Decider, Driver, HarnessId, Patch, PatchCommand, PatchName,
+    Autonomy, Branch, Brief, By, Decider, Driver, HarnessId, Patch, PatchCommand, PatchName,
     PatchState, WorkdirSpec,
 };
 use pb_git::default_worktree_path;
@@ -28,6 +28,8 @@ use crate::world::{RandomIds, SystemClock};
 /// A `patch.start` that was checked and waits for its name.
 pub(super) struct Checked {
     params: PatchStart,
+    /// Who asked for the patch.
+    by: By,
     wanted: PatchName,
     driver: Driver,
     /// The repo's top level.
@@ -45,7 +47,7 @@ impl Checked {
 /// never waits on a login shell: the workflow, the name's spelling, the repo,
 /// the skills and `claude`. A refusal writes nothing.
 /// `stopping` is the daemon's: its end kills the login shell being read.
-pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, RpcError> {
+pub(super) fn check(params: PatchStart, by: By, stopping: &Ending) -> Result<Checked, RpcError> {
     let driver = match &params.workflow {
         Some(source) => {
             let workflow = parse(&source.text, &source.path).map_err(|error| match error {
@@ -75,6 +77,7 @@ pub(super) fn check(params: PatchStart, stopping: &Ending) -> Result<Checked, Rp
         start_checks::check(&driver.graph(), repo, (&environment, stopping)).map_err(refusal)?;
     Ok(Checked {
         params,
+        by,
         wanted,
         driver,
         repo,
@@ -117,6 +120,7 @@ pub(super) fn open(
 ) -> Result<(PatchSummary, Shape, PatchLog), RpcError> {
     let Checked {
         params,
+        by,
         wanted,
         driver,
         repo,
@@ -129,7 +133,7 @@ pub(super) fn open(
         Some(wanted) => free_branch(&repo, Branch::new(wanted), taken).map_err(refusal)?,
         None => branch(&name),
     };
-    write(data, params, (driver, &repo), (name, branch))
+    write(data, (params, by), (driver, &repo), (name, branch))
         .map_err(|error| internal(format!("{error:#}")))
 }
 
@@ -152,7 +156,7 @@ fn refusal(error: StartError) -> RpcError {
 
 fn write(
     data: &Path,
-    params: PatchStart,
+    (params, by): (PatchStart, By),
     (driver, repo): (Driver, &Path),
     (name, branch): (PatchName, Branch),
 ) -> anyhow::Result<(PatchSummary, Shape, PatchLog)> {
@@ -173,6 +177,7 @@ fn write(
         driver: driver.clone(),
         brief: Brief::new(params.brief),
         autonomy: params.autonomy.unwrap_or(Autonomy::Auto),
+        by,
         now: SystemClock.now(),
     };
     let events = Patch::decide(&PatchState::default(), &open).context("PatchOpened was refused")?;
@@ -224,6 +229,7 @@ mod tests {
         let text = "name = \"Check\"\nstart = \"check\"\n\n[[step]]\nid = \"check\"\nkind = \"shell\"\ncommand = \"true\"\n";
         std::fs::write(&file, text).expect("workflow");
         let checked = Checked {
+            by: pb_core::By::Person,
             params: PatchStart {
                 repo: dir.path().display().to_string(),
                 workflow: Some(WorkflowSource {
@@ -276,6 +282,7 @@ mod tests {
         }
         let driver = session();
         let checked = Checked {
+            by: pb_core::By::Person,
             params: PatchStart {
                 repo: dir.path().display().to_string(),
                 workflow: None,

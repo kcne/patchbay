@@ -51,8 +51,8 @@ pub(super) fn permit(method: &Method, own: PatchId, woken: bool) -> Result<(), R
     }
 }
 
-/// Whether the main Conductor's connection may ask `method`: the reads, and its
-/// hooks. Acting on patches comes with its own tools.
+/// Whether the main Conductor's connection may ask `method`: the reads, its
+/// hooks, and the actions on any patch. Forgetting one stays the person's.
 pub(super) fn permit_main(method: &Method) -> Result<(), RpcError> {
     match method {
         Method::Initialize(_)
@@ -64,8 +64,19 @@ pub(super) fn permit_main(method: &Method) -> Result<(), RpcError> {
         | Method::AskList
         | Method::Subscribe(_)
         | Method::Unsubscribe(_)
-        | Method::RunHook(_) => Ok(()),
-        _ => Err(refused("the main Conductor can't do that yet".to_string())),
+        | Method::RunHook(_)
+        | Method::PatchStart(_)
+        | Method::AskAnswer(_)
+        | Method::PatchContinue(_)
+        | Method::PatchFollowUp(_)
+        | Method::PatchInterrupt(_)
+        | Method::PatchPause { .. }
+        | Method::PatchResume { .. }
+        | Method::PatchClose(_)
+        | Method::PatchReopen { .. } => Ok(()),
+        _ => Err(refused(
+            "the main Conductor can't do that: it stays the person's".to_string(),
+        )),
     }
 }
 
@@ -90,15 +101,12 @@ mod tests {
     use super::permit_main;
 
     #[test]
-    fn the_main_conductor_reads_and_acts_on_nothing_yet() {
+    fn the_main_conductor_acts_on_patches_but_forgets_none() {
         let patch = PatchId::from_uuid(Uuid::nil());
 
         assert!(permit_main(&Method::PatchList).is_ok());
-        for action in [
-            Method::PatchPause { patch },
-            Method::PatchForget { patch },
-            Method::ConductorClose,
-        ] {
+        assert!(permit_main(&Method::PatchPause { patch }).is_ok());
+        for action in [Method::PatchForget { patch }, Method::ConductorClose] {
             assert!(permit_main(&action).is_err(), "{action:?}");
         }
     }

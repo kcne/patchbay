@@ -1788,6 +1788,7 @@ fn the_main_conductor_starts_or_resumes_with_the_persons_own_model() {
         claude: Path::new("claude"),
         settings: Path::new("/data/conductor/settings.json"),
         socket: Path::new("/data/patchbayd.sock"),
+        patchbay: None,
     };
 
     let fresh = claude_code::main_conductor(&run);
@@ -1802,6 +1803,19 @@ fn the_main_conductor_starts_or_resumes_with_the_persons_own_model() {
     for absent in ["--model", "--permission-mode", "--mcp-config", "--"] {
         assert!(!fresh.args.iter().any(|arg| arg == absent), "{absent}");
     }
+    let served = claude_code::main_conductor(&claude_code::MainConductorRun {
+        patchbay: Some(Path::new("/bin/patchbay")),
+        ..run
+    });
+    let config = served
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "--mcp-config")
+        .map(|pair| pair[1].clone())
+        .unwrap_or_default();
+    let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+    assert_eq!(config["mcpServers"]["patchbay"]["command"], "/bin/patchbay");
+    assert_eq!(config["mcpServers"]["patchbay"]["args"][0], "mcp");
 }
 
 #[test]
@@ -1814,5 +1828,16 @@ fn the_main_conductors_hooks_tell_its_session_and_never_wake_it() {
     );
     let text = settings.to_string();
     assert!(!text.contains("hook wake"), "{text}");
-    assert!(!text.contains("mcp__patchbay\""), "{text}");
+}
+
+/// Only the person typing wakes it, so its Patchbay tools ask no second time (D56).
+#[test]
+fn the_main_conductor_uses_patchbays_tools_without_asking() {
+    let settings = claude_code::main_conductor_settings(Some(Path::new("/bin/patchbay")));
+
+    let allow = settings["permissions"]["allow"].as_array().cloned();
+    assert!(
+        allow.unwrap_or_default().contains(&json!("mcp__patchbay")),
+        "{settings}"
+    );
 }
