@@ -1828,5 +1828,16 @@ fn the_main_conductors_hooks_tell_its_session_and_never_wake_it() {
     );
     let text = settings.to_string();
     assert!(!text.contains("hook wake"), "{text}");
-    assert!(!text.contains("mcp__patchbay\""), "{text}");
+}
+
+/// Only the person typing wakes it, so its Patchbay tools ask no second time (D56).
+#[test]
+fn the_main_conductor_uses_patchbays_tools_without_asking() {
+    let settings = claude_code::main_conductor_settings(Some(Path::new("/bin/patchbay")));
+
+    let allow = settings["permissions"]["allow"].as_array().cloned();
+    assert!(
+        allow.unwrap_or_default().contains(&json!("mcp__patchbay")),
+        "{settings}"
+    );
 }
