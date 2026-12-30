@@ -16,6 +16,7 @@ use gpui::prelude::FluentBuilder as _;
 use crate::card::Answering;
 use crate::components::{Key, Led, Tone};
 use crate::composer::Composer;
+use crate::conductor::ConductorRow;
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::WorkflowGraph;
@@ -1217,7 +1218,9 @@ fn patch_tree_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElem
         .flex()
         .flex_col()
         .w(px(pb_theme::SIZE_PATCH_LIST))
-        .bg(theme.bg_panel);
+        .bg(theme.bg_panel)
+        .child(ConductorRow::new().theme(theme.clone()))
+        .child(ConductorRow::new().picked(true).theme(theme.clone()));
     for repo in tree(&all, &[], &state, Filter::All) {
         list = list.child(repo_row(theme, &repo));
         if !repo.collapsed {

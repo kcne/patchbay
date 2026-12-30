@@ -165,7 +165,7 @@ The harness session every patch has for its whole life, across phases: the patch
 Code: `TerminalKind::Conductor`, `by = "conductor"` (`By::Conductor`), `[conductor]`. _Avoid:_ assistant, copilot, chat agent, main agent, orchestrator (that one answers on its own).
 
 **Main Conductor**
-The one harness session per daemon that belongs to no patch (D56): the chat for starting patches, seeing open asks and acting on any patch, only when the person asks. It edits nothing; the work happens in patches, each with its own Conductor. "Conductor" alone means a patch's.
+The one harness session per daemon that belongs to no patch (D56): the chat for starting patches, seeing open asks and acting on any patch, only when the person asks. It edits nothing; the work happens in patches, each with its own Conductor. "Conductor" alone means a patch's, except in the app's patch list, where the **Conductor** row pinned above every patch is this one.
 Code: `by = "main-conductor"` (`By::MainConductor`), `conductor.open`, `conductor.close`, `ConductorClosed`, its events in `daemon.jsonl`. _Avoid:_ global conductor, root conductor, dispatcher, orchestrator (that one answers on its own).
 
 **Milestone note**
@@ -307,7 +307,7 @@ Every open ask from every patch, in one list: the ⌘K layer over every view, an
 Code: `ask.list`. _Avoid:_ attention queue, inbox.
 
 **Home**
-The app's view of the ask queue: the pinned row at the top of the patch list (with the open-ask count), or ⌘←. It picks no patch. The Asks widget lists every patch's asks, oldest first, unless its scope says otherwise.
+The app's view of the ask queue: the row pinned under the Conductor row, above every patch (with the open-ask count), or ⌘←. It picks no patch. The Asks widget lists every patch's asks, oldest first, unless its scope says otherwise.
 Code: `GoHome`, `Store::queue(None)`. _Avoid:_ inbox, all patches, dashboard.
 
 **Notification**

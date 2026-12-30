@@ -187,6 +187,11 @@ impl SessionPane {
         self.focused = false;
     }
 
+    /// Whether typing went to this terminal when the pane last drew.
+    pub(crate) fn has_keys(&self) -> bool {
+        self.focused
+    }
+
     /// A frame of the terminal's output, in `seq` order.
     pub(crate) fn feed(&mut self, frame: &Frame, cx: &mut Context<'_, Self>) {
         if matches!(frame.kind, Some(FrameKind::Done(_))) {
@@ -201,6 +206,10 @@ impl SessionPane {
             terminal.tick(Instant::now());
             cx.notify();
         });
+        if matches!(frame.kind, Some(FrameKind::Exit { .. })) {
+            self.closed = Some("exited".to_string());
+            self.hide_cursor_if_read_only(cx);
+        }
         // What the screen answered was asked of a terminal. A replay's questions were
         // answered (or timed out) long ago, so only a live frame's reply goes back, and
         // only from the pane the person is looking at: another view's reply would be late,

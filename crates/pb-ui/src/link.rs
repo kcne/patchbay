@@ -364,22 +364,36 @@ fn answered(command: &Method, result: serde_json::Value) -> Option<Heard> {
                 .map(|list| list.workflows)
                 .map_err(|error| error.to_string()),
         }),
+        // The middle pane waits for one answer or the other.
+        Method::ConductorOpen => Some(
+            match serde_json::from_value::<TerminalOpenedResult>(result) {
+                Ok(opened) => Heard::ConductorOpened {
+                    terminal: opened.terminal,
+                },
+                Err(error) => unreadable(command, "the Conductor may be open", &error),
+            },
+        ),
+        Method::ConductorClose => Some(Heard::ConductorClosed),
         // The composer waits for one answer or the other.
         Method::PatchStart(_) => Some(match serde_json::from_value::<PatchStarted>(result) {
             Ok(started) => Heard::PatchStarted {
                 patch: started.patch,
             },
-            Err(error) => Heard::CommandRefused {
-                call: Box::new(command.clone()),
-                why: Refusal {
-                    why: format!(
-                        "The daemon's reply can't be read, so the patch may have started: {error}"
-                    ),
-                    unfinished: false,
-                },
-            },
+            Err(error) => unreadable(command, "the patch may have started", &error),
         }),
         _ => None,
+    }
+}
+
+/// A call that worked whose reply can't be read, told as a refusal so whoever
+/// waits for it stops waiting. `maybe` says what may have happened.
+fn unreadable(command: &Method, maybe: &str, error: &serde_json::Error) -> Heard {
+    Heard::CommandRefused {
+        call: Box::new(command.clone()),
+        why: Refusal {
+            why: format!("The daemon's reply can't be read, so {maybe}: {error}"),
+            unfinished: false,
+        },
     }
 }
 
@@ -940,6 +954,22 @@ mod tests {
             }
         }
         drop(heard);
+    }
+
+    #[test]
+    fn the_conductors_replies_come_back() {
+        let opened = serde_json::json!({ "terminal": terminal() });
+
+        let open = answered(&Method::ConductorOpen, opened);
+        let close = answered(&Method::ConductorClose, serde_json::json!({}));
+        let unread = answered(&Method::ConductorOpen, serde_json::json!({}));
+
+        assert!(matches!(
+            open,
+            Some(Heard::ConductorOpened { terminal: got }) if got == terminal()
+        ));
+        assert!(matches!(close, Some(Heard::ConductorClosed)));
+        assert!(matches!(unread, Some(Heard::CommandRefused { .. })));
     }
 
     #[test]
