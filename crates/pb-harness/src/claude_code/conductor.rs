@@ -122,14 +122,24 @@ fn mcp_config(patchbay: &Path) -> [String; 2] {
     ["--mcp-config".to_string(), servers.to_string()]
 }
 
-/// The hooks that tell the daemon which session the main Conductor is on. It
-/// answers none of its questions: the person is in its terminal.
+/// Pre-allows Patchbay's tools: the person asked for what these do, so no second
+/// answer (D47).
+fn allow_patchbays_tools(settings: &mut Value) {
+    if let Some(allow) = settings["permissions"]["allow"].as_array_mut() {
+        allow.push(json!(PATCHBAY_TOOLS));
+    }
+}
+
+/// The hooks that tell the daemon which session the main Conductor is on, and
+/// Patchbay's tools pre-allowed. It answers none of its questions: the person is
+/// in its terminal.
 pub fn main_conductor_settings(patchbay: Option<&Path>) -> Value {
     let mut file = super::settings(&RunSettings {
         mode: StepMode::Interactive,
         patchbay,
         permissions: None,
     });
+    allow_patchbays_tools(&mut file);
     if let Some(patchbay) = patchbay {
         let pb = super::run_settings::shell_quoted(&patchbay.to_string_lossy());
         file["hooks"]["UserPromptSubmit"] = json!([{"hooks": [{
@@ -200,10 +210,7 @@ const WAKE_TIMEOUT_SECONDS: u32 = 2_000_000;
 /// them (D53).
 pub fn conductor_settings(input: &RunSettings<'_>) -> Value {
     let mut file = super::settings(input);
-    // The person asked for what these do, so no second answer (D47).
-    if let Some(allow) = file["permissions"]["allow"].as_array_mut() {
-        allow.push(json!(PATCHBAY_TOOLS));
-    }
+    allow_patchbays_tools(&mut file);
     if let Some(patchbay) = input.patchbay {
         let pb = super::run_settings::shell_quoted(&patchbay.to_string_lossy());
         file["hooks"]["StopFailure"] = json!([{"hooks": [{
