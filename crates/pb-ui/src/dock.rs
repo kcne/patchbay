@@ -8,8 +8,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, Axis, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, Styled, Task,
-    WeakEntity, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, Styled, Task, WeakEntity,
+    Window, div, px,
 };
 use gpui_component::Placement;
 use gpui_component::dock::{
@@ -36,8 +36,6 @@ pub(crate) struct WidgetPanel {
     shell: WeakEntity<Shell>,
     focus: FocusHandle,
     hidden: bool,
-    /// The graph's place, for a patch page instance of its own.
-    scroll: ScrollHandle,
 }
 
 impl WidgetPanel {
@@ -51,7 +49,6 @@ impl WidgetPanel {
             shell: shell.clone(),
             focus: cx.focus_handle(),
             hidden: false,
-            scroll: ScrollHandle::new(),
         }
     }
 }
@@ -69,7 +66,7 @@ impl Render for WidgetPanel {
         let id = self.id.clone();
         let content = self
             .shell
-            .update(cx, |shell, cx| shell.widget(&id, &self.scroll, window, cx))
+            .update(cx, |shell, cx| shell.widget(&id, window, cx))
             .ok();
         div()
             .size_full()
@@ -989,11 +986,10 @@ impl Shell {
         self.dock.notice.as_deref()
     }
 
-    /// What the panel of instance `id` draws; `scroll` is its graph's place.
+    /// What the panel of instance `id` draws.
     pub(crate) fn widget(
         &mut self,
         id: &str,
-        scroll: &ScrollHandle,
         _: &mut Window,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
@@ -1009,7 +1005,7 @@ impl Shell {
                 let page = if main {
                     self.page(&theme, cx)
                 } else {
-                    self.other_page(id, scroll, &theme, cx)
+                    self.other_page(id, &theme, cx)
                 };
                 (theme.bg_ground, page)
             }

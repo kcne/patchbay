@@ -7,8 +7,8 @@ use std::time::Duration;
 
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FocusHandle, Focusable,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, ScrollHandle,
-    StatefulInteractiveElement, Styled, Task, Window, actions, deferred, div, point, px,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
+    StatefulInteractiveElement, Styled, Task, Window, actions, deferred, div, px,
 };
 use pb_proto::{
     AnswerAction, AskAnswer, AskId, AskKind, AskView, Cleanup, Method, PatchClose, PatchContinue,
@@ -19,12 +19,10 @@ use pb_theme::{Appearance, Theme};
 
 use crate::composer::Composer;
 use crate::dock::Docked;
-use crate::graph::page_graph;
 use crate::handoffs::Opened;
 use crate::layer::{AskLayer, LayerEvent};
 use crate::layout::Kind;
 use crate::menus::{self, MenuState, menu_state};
-use crate::page::WorkflowGraph;
 use crate::rail::{AskRail, RailEvent, answer};
 use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
 use crate::search::{SearchEvent, SearchLayer};
@@ -45,7 +43,6 @@ actions!(
     [
         SelectNext,
         SelectPrevious,
-        FitGraph,
         FocusTerminal,
         GoHome,
         LeaveTerminal,
@@ -69,7 +66,6 @@ pub fn bind_keys(cx: &mut App) {
         // A terminal with focus takes the arrows for its program.
         gpui::KeyBinding::new("down", SelectNext, Some("Shell && !terminal")),
         gpui::KeyBinding::new("up", SelectPrevious, Some("Shell && !terminal")),
-        gpui::KeyBinding::new("cmd-0", FitGraph, Some("Shell")),
         // The tab keys work while a terminal has focus. macOS reports a shifted
         // bracket as a brace.
         gpui::KeyBinding::new("cmd-n", menus::NewPatch, Some("Shell")),
@@ -181,12 +177,6 @@ pub struct Shell {
     shell_refused: Option<(PatchId, String)>,
     /// The terminal the next frame gives the keys.
     focus_next: Option<(PageKey, TerminalId)>,
-    /// The step the graph outlines: view state, cleared when the pick moves.
-    pub(crate) picked_step: Option<StepId>,
-    graph_scroll: ScrollHandle,
-    /// The whole graph shrunk into its panel, as each patch is first shown
-    /// and through resizes; ⌘0 toggles it with the graph at its size.
-    graph_fitted: bool,
     /// Opens Ghostty in a workdir; false when it can't.
     pub(crate) ghostty: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
 }
@@ -414,11 +404,8 @@ impl Shell {
             asked_shell: HashMap::new(),
             shell_refused: None,
             focus_next: None,
-            picked_step: None,
             handoff: None,
             handoff_focus: cx.focus_handle(),
-            graph_scroll: ScrollHandle::new(),
-            graph_fitted: true,
             ghostty: std::sync::Arc::new(open_ghostty),
         };
         let rail = shell.rail.clone();
@@ -884,13 +871,12 @@ impl Shell {
             store.pick = None;
             cx.notify();
         });
-        self.picked_step = None;
         self.forget_defaults();
         self.close_review(cx);
         self.sync_pane(cx);
     }
 
-    /// A click on a step of the graph: outlines it, and answers the Go to step
+    /// A step the person picked: opens its latest run, and answers the Go to step
     /// picker when the card has it open on this patch's ask.
     pub(crate) fn pick_step(&mut self, step: StepId, cx: &mut Context<'_, Self>) {
         if let Some(patch) = self.store.read(cx).pick {
@@ -902,7 +888,6 @@ impl Shell {
             .read(cx)
             .page()
             .and_then(|view| picked_run(view, Some(&step), None).and_then(|picked| picked.run));
-        self.picked_step = Some(step);
         if let Some(run) = latest {
             self.open_run(&run, cx);
         }
@@ -910,14 +895,10 @@ impl Shell {
         self.sync_pane(cx);
     }
 
-    /// The page follows the picked patch: the link subscribes to it, the
-    /// step outline starts over, and its graph opens fitted from its start.
+    /// The page follows the picked patch: the link subscribes to it.
     fn pick_moved(&mut self, cx: &mut Context<'_, Self>) {
         self.close_review(cx);
-        self.picked_step = None;
         self.forget_defaults();
-        self.graph_fitted = true;
-        self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
         cx.notify();
         if let (Some(watch), Some(pick)) = (&self.watch, self.store.read(cx).pick) {
             let _ = watch.send(pick);
@@ -936,18 +917,11 @@ impl Shell {
             }
         }
     }
-
-    /// ⌘0: the whole graph in its panel, or back to its size from its start.
-    fn fit_graph(&mut self, cx: &mut Context<'_, Self>) {
-        self.graph_fitted = !self.graph_fitted;
-        self.graph_scroll.set_offset(point(px(0.0), px(0.0)));
-        cx.notify();
-    }
 }
 
 impl Shell {
-    /// The picked patch's page: the tab bar, the workflow graph, and the
-    /// selected tab's terminal.
+    /// The picked patch's page: the tab bar, and the selected tab's
+    /// terminal.
     pub(crate) fn page(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> AnyElement {
         if let Some(composer) = self.composer.as_ref().filter(|_| self.composing) {
             return composer.clone().into_any_element();
@@ -964,20 +938,7 @@ impl Shell {
         };
         let patch = summary.id;
         let bar = self.tab_bar(None, theme, cx);
-        let store = self.store.read(cx);
-        let mut page = div().size_full().flex().flex_col().child(bar);
-        if let Some(view) = store.page() {
-            page = page.child(
-                WorkflowGraph::new(page_graph(view))
-                    .picked(self.picked_step.clone())
-                    .scroll(&self.graph_scroll)
-                    .fitted(self.graph_fitted)
-                    .on_pick(cx.listener(|shell, step: &StepId, _, cx| {
-                        shell.pick_step(step.clone(), cx);
-                    }))
-                    .theme(theme.clone()),
-            );
-        }
+        let page = div().size_full().flex().flex_col().child(bar);
         let open = self.handoff.as_ref().filter(|open| open.patch == patch);
         let body = match open {
             Some(open) if open.at == OpenAs::Tab && self.handoff_tab_selected(patch) => {
@@ -1021,12 +982,11 @@ impl Shell {
 
 /// The patch page instances past the window's own, and what the menu bar does.
 impl Shell {
-    /// A patch page of its own: tabs, graph and terminal of its patch. The
+    /// A patch page of its own: tabs and terminal of its patch. The
     /// review page and the step picks belong to the window's page.
     pub(crate) fn other_page(
         &self,
         id: &str,
-        scroll: &ScrollHandle,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
@@ -1039,17 +999,7 @@ impl Shell {
         };
         let patch = summary.id;
         let bar = self.tab_bar(self.page_key(id), theme, cx);
-        let store = self.store.read(cx);
-        let mut page = div().size_full().flex().flex_col().child(bar);
-        let view = store.view(patch);
-        if let Some(view) = view {
-            page = page.child(
-                WorkflowGraph::new(page_graph(view))
-                    .scroll(scroll)
-                    .fitted(true)
-                    .theme(theme.clone()),
-            );
-        }
+        let page = div().size_full().flex().flex_col().child(bar);
         let terminal = self.page_terminal(id, cx);
         // A terminal draws in one place: the first page in front that has it.
         let elsewhere = terminal.is_some()
@@ -1702,7 +1652,6 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &ToggleQueue, window, cx| this.toggle_queue(window, cx)),
             )
-            .on_action(cx.listener(|this, _: &FitGraph, _, cx| this.fit_graph(cx)))
             .on_action(
                 cx.listener(|this, _: &FocusTerminal, window, cx| this.focus_pane(window, cx)),
             )
@@ -1887,7 +1836,7 @@ impl Render for Shell {
 mod tests {
     use std::sync::mpsc;
 
-    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use gpui::{Modifiers, TestAppContext, VisualTestContext, point};
     use pb_proto::PatchSummary;
 
     use super::*;
@@ -1925,39 +1874,19 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_picked_patch_shows_its_tabs_and_graph(cx: &mut TestAppContext) {
+    fn the_patch_page_draws_no_workflow_graph(cx: &mut TestAppContext) {
+        // patch-1 runs a workflow, patch-2 a session.
         let (tell, heard) = mpsc::channel();
-        let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
-            1, "running",
-        )]));
+        let _ = tell.send(Heard::Patches(vec![
+            patch(1, "running"),
+            patch(2, "running"),
+        ]));
         let _ = tell.send(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::skin::set(cx, pb_theme::Appearance::Dark);
-            bind_keys(cx);
-        });
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
-        cx.update(|window, cx| {
-            let focus = shell.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("workflow-graph").is_none());
-
-        cx.simulate_keystrokes("down");
-
-        assert!(cx.debug_bounds("tab-bar").is_some());
-        assert!(cx.debug_bounds("workflow-graph").is_some());
-        assert!(cx.debug_bounds("graph-step-resolve").is_some());
-    }
-
-    #[gpui::test]
-    fn a_step_box_shows_its_kind(cx: &mut TestAppContext) {
-        let (tell, heard) = mpsc::channel();
-        let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
-            1, "running",
-        )]));
-        let _ = tell.send(Heard::Patch(Box::new(crate::graph::tests::ship_view())));
+        let mut session = serde_json::to_value(crate::graph::tests::ship_view()).expect("json");
+        session["summary"] = serde_json::to_value(patch(2, "running")).expect("json");
+        session["graph"] = serde_json::Value::Null;
+        let session: pb_proto::PatchView = serde_json::from_value(session).expect("a view");
+        let _ = tell.send(Heard::Patch(Box::new(session)));
         cx.update(|cx| {
             gpui_component::init(cx);
             crate::skin::set(cx, pb_theme::Appearance::Dark);
@@ -1970,68 +1899,16 @@ mod tests {
         });
         cx.run_until_parked();
 
-        cx.simulate_keystrokes("down");
-
-        let step = cx
-            .debug_bounds("graph-step-resolve")
-            .expect("resolve is drawn");
-        let kind = cx
-            .debug_bounds("graph-step-resolve-agent")
-            .expect("resolve's kind is drawn");
-        assert!(step.contains(&kind.center()), "the kind is in the box");
-    }
-
-    #[gpui::test]
-    fn fitting_brings_the_whole_graph_into_its_panel(cx: &mut TestAppContext) {
-        let (tell, heard) = mpsc::channel();
-        let _ = tell.send(Heard::Patches(vec![crate::store::tests::patch(
-            1, "running",
-        )]));
-        // Ten steps in a row: wider than any test window's graph panel.
-        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
-        let edges: Vec<(u32, &str, &str)> = (0..9)
-            .map(|n| (u32::try_from(n).expect("small"), steps[n], steps[n + 1]))
-            .collect();
-        let view = crate::graph::tests::graph_view(&steps, &edges);
-        let _ = tell.send(Heard::Patch(Box::new(view)));
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::skin::set(cx, pb_theme::Appearance::Dark);
-            bind_keys(cx);
-        });
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
-        cx.update(|window, cx| {
-            let focus = shell.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down");
-        // The graph opens fitted: ⌘0 shows it at its size.
-        cx.simulate_keystrokes("cmd-0");
-        cx.run_until_parked();
-        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
-        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
-        assert!(
-            last.right() > panel.right(),
-            "the sample must be wider than the panel: {last:?} in {panel:?}"
-        );
-
-        cx.simulate_keystrokes("cmd-0");
-        cx.run_until_parked();
-
-        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
-        for step in steps {
-            let step = cx
-                .debug_bounds(Box::leak(format!("graph-step-{step}").into_boxed_str()))
-                .expect("the step is drawn");
-            assert!(
-                panel.contains(&step.origin) && step.right() <= panel.right(),
-                "{step:?} is outside {panel:?}"
-            );
-            assert!(
-                step.bottom() <= panel.bottom(),
-                "{step:?} is below {panel:?}"
-            );
+        for name in ["patch-1", "patch-2"] {
+            cx.simulate_keystrokes("down");
+            cx.run_until_parked();
+            assert_eq!(picked(&shell, cx).as_deref(), Some(name));
+            assert!(cx.debug_bounds("tab-bar").is_some(), "{name}");
+            assert!(cx.debug_bounds("workflow-graph").is_none(), "{name}");
+            // A page of its own, next to the window's.
+            cx.dispatch_action(menus::AddPatchPage);
+            cx.run_until_parked();
+            assert!(cx.debug_bounds("workflow-graph").is_none(), "{name}");
         }
     }
 
@@ -2162,165 +2039,5 @@ mod tests {
             [patch(2, "running").id],
             "the page follows patch-2"
         );
-    }
-}
-
-#[cfg(test)]
-mod qa_tests {
-    use std::sync::mpsc;
-
-    use gpui::TestAppContext;
-
-    use super::*;
-    use crate::store::tests::patch;
-
-    /// qa: ⌘0 pressed on a session's page (no graph drawn yet), then a
-    /// workflow patch picked: the fitted graph must fit on its first page,
-    /// not wait for some later frame.
-    #[gpui::test]
-    fn a_fit_chosen_before_any_graph_fits_the_first_graph(cx: &mut TestAppContext) {
-        let (tell, heard) = mpsc::channel();
-        let _ = tell.send(Heard::Patches(vec![
-            patch(1, "running"),
-            patch(2, "running"),
-        ]));
-        let mut session = serde_json::to_value(crate::graph::tests::ship_view()).expect("json");
-        session["graph"] = serde_json::Value::Null;
-        let session: pb_proto::PatchView = serde_json::from_value(session).expect("a view");
-        let _ = tell.send(Heard::Patch(Box::new(session)));
-        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
-        let edges: Vec<(u32, &str, &str)> = (0..9)
-            .map(|n| (u32::try_from(n).expect("small"), steps[n], steps[n + 1]))
-            .collect();
-        let mut wide =
-            serde_json::to_value(crate::graph::tests::graph_view(&steps, &edges)).expect("json");
-        wide["summary"] = serde_json::to_value(patch(2, "running")).expect("json");
-        let wide: pb_proto::PatchView = serde_json::from_value(wide).expect("a view");
-        let _ = tell.send(Heard::Patch(Box::new(wide)));
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::skin::set(cx, pb_theme::Appearance::Dark);
-            bind_keys(cx);
-        });
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
-        cx.update(|window, cx| {
-            let focus = shell.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
-        cx.run_until_parked();
-
-        cx.simulate_keystrokes("down");
-        cx.simulate_keystrokes("cmd-0");
-        cx.simulate_keystrokes("down");
-        cx.run_until_parked();
-
-        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
-        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
-        assert!(
-            last.right() <= panel.right(),
-            "fitted, yet s9 {last:?} is outside {panel:?}"
-        );
-    }
-
-    /// A shell over the Instrument layout that heard `patches` and `pages`,
-    /// with the first patch picked.
-    fn shown(
-        cx: &mut TestAppContext,
-        patches: Vec<pb_proto::PatchSummary>,
-        pages: Vec<pb_proto::PatchView>,
-    ) -> &mut gpui::VisualTestContext {
-        let (tell, heard) = mpsc::channel();
-        let _ = tell.send(Heard::Patches(patches));
-        for page in pages {
-            let _ = tell.send(Heard::Patch(Box::new(page)));
-        }
-        cx.update(|cx| {
-            gpui_component::init(cx);
-            crate::skin::set(cx, pb_theme::Appearance::Dark);
-            bind_keys(cx);
-        });
-        let (shell, cx) = cx.add_window_view(|window, cx| Shell::open_in(window, cx, heard, None));
-        cx.update(|window, cx| {
-            let focus = shell.read(cx).focus.clone();
-            window.focus(&focus, cx);
-        });
-        cx.run_until_parked();
-        cx.simulate_keystrokes("down");
-        cx.run_until_parked();
-        cx
-    }
-
-    /// Ten steps in a row: wider than any panel at full size.
-    fn wide_view(n: u8) -> pb_proto::PatchView {
-        let steps = ["s0", "s1", "s2", "s3", "s4", "s5", "s6", "s7", "s8", "s9"];
-        let edges: Vec<(u32, &str, &str)> = (0..9)
-            .map(|i| (u32::try_from(i).expect("small"), steps[i], steps[i + 1]))
-            .collect();
-        let mut wide =
-            serde_json::to_value(crate::graph::tests::graph_view(&steps, &edges)).expect("json");
-        wide["summary"] = serde_json::to_value(patch(n, "running")).expect("json");
-        serde_json::from_value(wide).expect("a view")
-    }
-
-    fn assert_whole_graph_shown(cx: &mut gpui::VisualTestContext) {
-        let panel = cx.debug_bounds("workflow-graph").expect("the graph panel");
-        let first = cx.debug_bounds("graph-step-s0").expect("s0 is drawn");
-        let last = cx.debug_bounds("graph-step-s9").expect("s9 is drawn");
-        assert!(
-            first.left() >= panel.left() && last.right() <= panel.right(),
-            "s0 {first:?} to s9 {last:?} is not all inside {panel:?}"
-        );
-    }
-
-    #[gpui::test]
-    fn a_patch_first_shown_fits_its_graph(cx: &mut TestAppContext) {
-        let cx = shown(cx, vec![patch(1, "running")], vec![wide_view(1)]);
-
-        assert_whole_graph_shown(cx);
-    }
-
-    #[gpui::test]
-    fn a_fitted_graph_stays_fitted_when_the_window_resizes(cx: &mut TestAppContext) {
-        let cx = shown(cx, vec![patch(1, "running")], vec![wide_view(1)]);
-
-        cx.simulate_resize(gpui::size(px(900.0), px(700.0)));
-        cx.run_until_parked();
-
-        assert_whole_graph_shown(cx);
-    }
-
-    #[gpui::test]
-    fn the_next_patch_shown_is_fitted_again(cx: &mut TestAppContext) {
-        let cx = shown(
-            cx,
-            vec![patch(1, "running"), patch(2, "running")],
-            vec![wide_view(1), wide_view(2)],
-        );
-        // Full size on the first patch, then the next one.
-        cx.simulate_keystrokes("cmd-0");
-        cx.simulate_keystrokes("down");
-        cx.run_until_parked();
-
-        assert_whole_graph_shown(cx);
-    }
-
-    #[gpui::test]
-    fn edge_labels_draw_on_one_line_reading_across(cx: &mut TestAppContext) {
-        let mut view = serde_json::to_value(crate::page::tests::ship_full_taken()).expect("json");
-        view["summary"] = serde_json::to_value(patch(1, "finished")).expect("json");
-        let view: pb_proto::PatchView = serde_json::from_value(view).expect("a view");
-        let cx = shown(cx, vec![patch(1, "finished")], vec![view]);
-
-        // recheck ×3, inspect, done, blocked, and the ×3 on qa → inspect → resolve.
-        for edge in [2, 3, 4, 5, 6, 7] {
-            let words = cx
-                .debug_bounds(Box::leak(format!("graph-words-{edge}").into_boxed_str()))
-                .unwrap_or_else(|| panic!("edge {edge}'s words are drawn"));
-            // One line tall: wrapped, `×3` alone stands two lines high.
-            assert!(
-                f32::from(words.size.height) <= pb_theme::MONO_XS.line_height + 0.5,
-                "edge {edge}'s words wrap: {words:?}"
-            );
-        }
     }
 }

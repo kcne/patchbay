@@ -615,7 +615,7 @@ The UI is built on gpui-component and styled only through `pb-theme`, which is g
 | History | Prior (closed) patches, searchable, each read-only: the Conductor's transcript, the final diff, the handoffs (D55); Timeline + replay in M2 |
 | Other | Settings, FirstRun, DeviceStudio |
 
-**Keyboard:** ⌘K queue (↑ / ↓ select, 1–9, ⏎, Esc closes) · Esc never sends an answer; permission Deny is d · ⏎ / ⌥⏎ / ⌫ / → answer · ⌥1–9 takes · ⌘N new patch · ⌘T new shell tab · ⌘P search patches · ⌘↵ open step · ⌘⌥B / ⌘⌥I panels · ⌘S save workflow · ⌘, settings · Pop out ⌘O · Fit graph ⌘0.
+**Keyboard:** ⌘K queue (↑ / ↓ select, 1–9, ⏎, Esc closes) · Esc never sends an answer; permission Deny is d · ⏎ / ⌥⏎ / ⌫ / → answer · ⌥1–9 takes · ⌘N new patch · ⌘T new shell tab · ⌘P search patches · ⌘↵ open step · ⌘⌥B / ⌘⌥I panels · ⌘S save workflow · ⌘, settings · Pop out ⌘O.
 
 ## Device packages v1
 

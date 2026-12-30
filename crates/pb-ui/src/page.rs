@@ -1,13 +1,10 @@
-//! The patch page's workflow graph.
-
-use std::rc::Rc;
+//! A workflow's graph, drawn. The patch page shows none; #515 decides where
+//! the progress goes.
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, App, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    StatefulInteractiveElement, Styled, Window, div, px,
 };
-use pb_proto::StepId;
 use pb_theme::{SIZE_GRAPH, SIZE_STEP_H, SIZE_STEP_W, SPACE_1, SPACE_2, SPACE_3, SPACE_4, Theme};
 
 use crate::components::{Led, Tone};
@@ -219,73 +216,17 @@ pub(crate) fn words_at(layout: &GraphLayout, edge: &EdgeMark) -> Option<(f32, f3
     Some((first.x + SPACE_1, first.y - WORDS_H))
 }
 
-/// The scale that fits a graph `graph` (w, h) big into a panel `panel` big:
-/// smaller to fit, never larger. 1 before the panel has a size.
-pub(crate) fn fit_scale(graph: (f32, f32), panel: (f32, f32)) -> f32 {
-    if panel.0 <= 0.0 || panel.1 <= 0.0 || graph.0 <= 0.0 || graph.1 <= 0.0 {
-        return 1.0;
-    }
-    (panel.0 / graph.0).min(panel.1 / graph.1).min(1.0)
-}
-
-/// `style` drawn `scale` times its size.
-fn scaled(style: pb_theme::TextStyle, scale: f32) -> pb_theme::TextStyle {
-    pb_theme::TextStyle {
-        size: style.size * scale,
-        line_height: style.line_height * scale,
-        ..style
-    }
-}
-
-type StepPicked = Rc<dyn Fn(&StepId, &mut Window, &mut App)>;
-
-/// The workflow graph panel: every step and edge of the current phase, or one
-/// line when the phase is a session.
+/// The workflow graph panel: every step and edge of the current phase, and
+/// nothing when the phase is a session.
 #[derive(IntoElement)]
 pub struct WorkflowGraph {
     graph: PageGraph,
-    picked: Option<StepId>,
-    on_pick: Option<StepPicked>,
-    scroll: Option<ScrollHandle>,
-    fitted: bool,
     theme: Option<Theme>,
 }
 
 impl WorkflowGraph {
     pub(crate) fn new(graph: PageGraph) -> Self {
-        Self {
-            graph,
-            picked: None,
-            on_pick: None,
-            scroll: None,
-            fitted: false,
-            theme: None,
-        }
-    }
-
-    /// The step whose box is outlined.
-    pub fn picked(mut self, step: Option<StepId>) -> Self {
-        self.picked = step;
-        self
-    }
-
-    /// Runs when a step is clicked.
-    pub fn on_pick(mut self, handler: impl Fn(&StepId, &mut Window, &mut App) + 'static) -> Self {
-        self.on_pick = Some(Rc::new(handler));
-        self
-    }
-
-    /// The scroll the panel keeps, so a key can bring the graph back to its start.
-    pub fn scroll(mut self, handle: &ScrollHandle) -> Self {
-        self.scroll = Some(handle.clone());
-        self
-    }
-
-    /// Whether the whole graph is shrunk into the panel (⌘0), rather than
-    /// drawn at its size and scrolled.
-    pub fn fitted(mut self, fitted: bool) -> Self {
-        self.fitted = fitted;
-        self
+        Self { graph, theme: None }
     }
 
     pub fn theme(mut self, theme: Theme) -> Self {
@@ -295,7 +236,7 @@ impl WorkflowGraph {
 }
 
 impl RenderOnce for WorkflowGraph {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
         let panel = div()
             .id("workflow-graph")
@@ -306,84 +247,43 @@ impl RenderOnce for WorkflowGraph {
             .border_b_1()
             .border_color(theme.line)
             .bg(theme.bg_ground);
-        match &self.graph {
-            PageGraph::Session => panel
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(
-                    typeset(div(), pb_theme::SMALL)
-                        .text_color(theme.text_3)
-                        .child("A session has no workflow graph."),
-                )
-                .into_any_element(),
-            PageGraph::Graph {
-                layout,
-                steps,
-                edges,
-            } => {
-                let levels = edges.iter().filter(|edge| edge.under).count();
-                #[allow(clippy::cast_precision_loss)]
-                let drop = if levels == 0 {
-                    0.0
-                } else {
-                    LOOP_DROP * levels as f32 + WORDS_H / 2.0
-                };
-                let size = (
-                    layout.width + SPACE_4 * 2.0,
-                    layout.height + drop + SPACE_4 * 2.0,
-                );
-                // The panel's size from the last frame: the scroll keeps it.
-                let k = match (&self.scroll, self.fitted) {
-                    (Some(scroll), true) => {
-                        let panel = scroll.bounds().size;
-                        // No panel drawn yet to fit into (⌘0 on a session's
-                        // page): draw once more, once this frame has given it
-                        // a size. Once only, so a panel with no room doesn't
-                        // redraw forever.
-                        let asked = window.use_keyed_state("graph-fit-asked", cx, |_, _| false);
-                        let no_size = panel.width <= px(0.0) || panel.height <= px(0.0);
-                        if no_size && !*asked.read(cx) {
-                            asked.update(cx, |asked, _| *asked = true);
-                            window.defer(cx, |window, _| window.refresh());
-                        } else if !no_size {
-                            asked.update(cx, |asked, _| *asked = false);
-                        }
-                        fit_scale(size, (f32::from(panel.width), f32::from(panel.height)))
-                    }
-                    _ => 1.0,
-                };
-                let mut canvas = div()
-                    .relative()
-                    .flex_none()
-                    .w(px(size.0 * k))
-                    .h(px(size.1 * k));
-                for edge in edges {
-                    canvas = canvas.child(self.edge(layout, edge, k, &theme));
-                }
-                for step in steps {
-                    canvas = canvas.child(self.step(layout, step, k, &theme));
-                }
-                panel
-                    .overflow_scroll()
-                    .when_some(self.scroll.as_ref(), |panel, handle| {
-                        panel.track_scroll(handle)
-                    })
-                    .child(canvas)
-                    .into_any_element()
-            }
+        let PageGraph::Graph {
+            layout,
+            steps,
+            edges,
+        } = &self.graph
+        else {
+            return gpui::Empty.into_any_element();
+        };
+        let levels = edges.iter().filter(|edge| edge.under).count();
+        #[allow(clippy::cast_precision_loss)]
+        let drop = if levels == 0 {
+            0.0
+        } else {
+            LOOP_DROP * levels as f32 + WORDS_H / 2.0
+        };
+        let size = (
+            layout.width + SPACE_4 * 2.0,
+            layout.height + drop + SPACE_4 * 2.0,
+        );
+        let mut canvas = div().relative().flex_none().w(px(size.0)).h(px(size.1));
+        for edge in edges {
+            canvas = canvas.child(self.edge(layout, edge, &theme));
         }
+        for step in steps {
+            canvas = canvas.child(self.step(layout, step, &theme));
+        }
+        panel.overflow_scroll().child(canvas).into_any_element()
     }
 }
 
 impl WorkflowGraph {
-    /// Graph pixels sit inside a margin, so edges and boxes line up, all
-    /// drawn `k` times their size.
-    fn at(x: f32, y: f32, k: f32) -> (gpui::Pixels, gpui::Pixels) {
-        (px((x + SPACE_4) * k), px((y + SPACE_4) * k))
+    /// Graph pixels sit inside a margin, so edges and boxes line up.
+    fn at(x: f32, y: f32) -> (gpui::Pixels, gpui::Pixels) {
+        (px(x + SPACE_4), px(y + SPACE_4))
     }
 
-    fn edge(&self, layout: &GraphLayout, edge: &EdgeMark, k: f32, theme: &Theme) -> AnyElement {
+    fn edge(&self, layout: &GraphLayout, edge: &EdgeMark, theme: &Theme) -> AnyElement {
         let color = if edge.latest {
             theme.text_1
         } else if edge.taken > 0 {
@@ -394,25 +294,24 @@ impl WorkflowGraph {
         let pieces = route(layout, edge);
         let mut group = div().absolute().top_0().left_0();
         for piece in &pieces {
-            let (x, y) = Self::at(piece.x, piece.y, k);
-            // A line stays a pixel wide however small the graph is drawn.
+            let (x, y) = Self::at(piece.x, piece.y);
             group = group.child(
                 div()
                     .absolute()
                     .left(x)
                     .top(y)
-                    .w(px((piece.w * k).max(LINE)))
-                    .h(px((piece.h * k).max(LINE)))
+                    .w(px(piece.w.max(LINE)))
+                    .h(px(piece.h.max(LINE)))
                     .bg(color),
             );
         }
         // The outcome it leaves on, and `×N`, on one line: the group has
         // no width, so words left to wrap would stand one letter a line.
         if let (Some((x, y)), Some(words)) = (words_at(layout, edge), edge.words()) {
-            let (x, y) = Self::at(x, y, k);
+            let (x, y) = Self::at(x, y);
             let selector = format!("graph-words-{}", edge.id);
             group = group.child(
-                typeset(div(), scaled(pb_theme::MONO_XS, k))
+                typeset(div(), pb_theme::MONO_XS)
                     .debug_selector(|| selector)
                     .absolute()
                     .left(x)
@@ -425,56 +324,42 @@ impl WorkflowGraph {
         group.into_any_element()
     }
 
-    fn step(&self, layout: &GraphLayout, step: &StepMark, k: f32, theme: &Theme) -> AnyElement {
+    fn step(&self, layout: &GraphLayout, step: &StepMark, theme: &Theme) -> AnyElement {
         let Some(place) = layout.place(&step.id) else {
             return div().into_any_element();
         };
-        let (x, y) = Self::at(place.x, place.y, k);
-        let picked = self.picked.as_ref() == Some(&step.id);
+        let (x, y) = Self::at(place.x, place.y);
         // Needs-you means a person must act now; any other count is plain.
         let count_color = match step.count_tone {
             Tone::NeedsYou => theme.needs_you,
             _ => theme.text_2,
         };
-        let id = step.id.clone();
-        let handler = self.on_pick.clone();
         let selector = format!("graph-step-{}", step.id);
         let kind_selector = format!("graph-step-{}-{}", step.id, step.kind);
         div()
-            .id(ElementId::Name(SharedString::from(format!(
-                "step-{}",
-                step.id
-            ))))
             .debug_selector(|| selector)
             .absolute()
             .left(x)
             .top(y)
-            .w(px(SIZE_STEP_W * k))
-            .h(px(SIZE_STEP_H * k))
-            .px(px(SPACE_3 * k))
+            .w(px(SIZE_STEP_W))
+            .h(px(SIZE_STEP_H))
+            .px(px(SPACE_3))
             .flex()
             .flex_col()
             .justify_center()
-            .gap(px(SPACE_1 * k))
+            .gap(px(SPACE_1))
             .rounded(px(pb_theme::RADIUS_1))
             .bg(theme.bg_panel)
             .border_1()
-            .border_color(if picked {
-                theme.accent
-            } else {
-                theme.line_strong
-            })
-            .when_some(handler, |element, handler| {
-                element.on_click(move |_, window, cx| handler(&id, window, cx))
-            })
+            .border_color(theme.line_strong)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(SPACE_2 * k))
+                    .gap(px(SPACE_2))
                     .child(Led::new(step.led).theme(theme.clone()))
                     .child(
-                        typeset(div(), scaled(pb_theme::BODY, k))
+                        typeset(div(), pb_theme::BODY)
                             .flex_1()
                             .truncate()
                             .text_color(theme.text_1)
@@ -484,15 +369,15 @@ impl WorkflowGraph {
             .child(
                 div()
                     .flex()
-                    .gap(px(SPACE_2 * k))
+                    .gap(px(SPACE_2))
                     .child(
-                        typeset(div(), scaled(pb_theme::MONO_XS, k))
+                        typeset(div(), pb_theme::MONO_XS)
                             .debug_selector(|| kind_selector)
                             .text_color(theme.text_3)
                             .child(step.kind.to_string()),
                     )
                     .child(
-                        typeset(div(), scaled(pb_theme::MONO_XS, k))
+                        typeset(div(), pb_theme::MONO_XS)
                             .text_color(count_color)
                             .child(format!("runs {}/{}", step.runs_used, step.max_runs)),
                     ),
@@ -552,15 +437,6 @@ pub(crate) mod tests {
             y >= resolve.y + SIZE_STEP_H,
             "`inspect` at y={y} is hidden under the resolve box"
         );
-    }
-
-    #[test]
-    fn a_fitted_graph_shrinks_to_its_panel_and_never_grows() {
-        assert_eq!(fit_scale((1000.0, 100.0), (500.0, 300.0)), 0.5);
-        assert_eq!(fit_scale((100.0, 600.0), (500.0, 300.0)), 0.5);
-        assert_eq!(fit_scale((100.0, 100.0), (500.0, 300.0)), 1.0);
-        // Before the panel is laid out it has no size: draw as is.
-        assert_eq!(fit_scale((1000.0, 100.0), (0.0, 0.0)), 1.0);
     }
 
     // qa: the header and the graph's drawing, against real workflows.
@@ -765,6 +641,7 @@ pub(crate) mod tests {
 #[cfg(test)]
 mod qa_tests {
     use pb_proto::PatchView;
+    use pb_proto::StepId;
     use serde_json::json;
 
     use super::tests::assert_words_apart;
@@ -1216,6 +1093,65 @@ mod qa_tests {
         ];
         for edges in shapes {
             assert_no_edge_runs_along_itself(&view_with(&["review", "fix", "ask"], edges));
+        }
+    }
+}
+
+#[cfg(test)]
+mod drawn_tests {
+    use gpui::{Context, Render, TestAppContext, VisualTestContext};
+    use pb_proto::PatchView;
+
+    use super::*;
+    use crate::graph::{page_graph, tests::ship_view};
+
+    struct Drawn(PatchView);
+
+    impl Render for Drawn {
+        fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+            WorkflowGraph::new(page_graph(&self.0))
+        }
+    }
+
+    /// The graph of `view` alone in a test window.
+    fn draw(cx: &mut TestAppContext, view: PatchView) -> &mut VisualTestContext {
+        cx.update(|cx| {
+            gpui_component::init(cx);
+            crate::skin::set(cx, pb_theme::Appearance::Dark);
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Drawn(view));
+        cx.run_until_parked();
+        cx
+    }
+
+    #[gpui::test]
+    fn a_step_box_shows_its_kind(cx: &mut TestAppContext) {
+        let cx = draw(cx, ship_view());
+
+        let step = cx
+            .debug_bounds("graph-step-resolve")
+            .expect("resolve is drawn");
+        let kind = cx
+            .debug_bounds("graph-step-resolve-agent")
+            .expect("resolve's kind is drawn");
+
+        assert!(step.contains(&kind.center()), "the kind is in the box");
+    }
+
+    #[gpui::test]
+    fn edge_labels_draw_on_one_line_reading_across(cx: &mut TestAppContext) {
+        let cx = draw(cx, super::tests::ship_full_taken());
+
+        // recheck ×3, inspect, done, blocked, and the ×3 on qa → inspect → resolve.
+        for edge in [2, 3, 4, 5, 6, 7] {
+            let words = cx
+                .debug_bounds(Box::leak(format!("graph-words-{edge}").into_boxed_str()))
+                .unwrap_or_else(|| panic!("edge {edge}'s words are drawn"));
+            // One line tall: wrapped, `×3` alone stands two lines high.
+            assert!(
+                f32::from(words.size.height) <= pb_theme::MONO_XS.line_height + 0.5,
+                "edge {edge}'s words wrap: {words:?}"
+            );
         }
     }
 }
