@@ -93,6 +93,7 @@ fn carry(
             },
             branch: branch(&name),
             autonomy: Autonomy::Manual,
+            by: pb_core::By::Person,
             now: clock.now(),
         };
         let mut world = World {
@@ -264,6 +265,7 @@ fn a_patch_ended_between_steps_starts_no_new_run() {
         },
         branch: branch(&name),
         autonomy: Autonomy::Manual,
+        by: pb_core::By::Person,
         now: clock.now(),
     };
     let mut world = World {
@@ -347,6 +349,7 @@ fn open_and_carry_fix(
         },
         branch: branch(&name),
         autonomy: Autonomy::Manual,
+        by: pb_core::By::Person,
         now: clock.now(),
     };
     let mut world = World {
@@ -566,6 +569,7 @@ fn carry_one_step_result(
         },
         branch: branch(&name),
         autonomy: Autonomy::Manual,
+        by: pb_core::By::Person,
         now: clock.now(),
     };
     let mut sink = DoneBeforeAsk {

@@ -57,7 +57,7 @@ impl Fixture {
             &format!(
                 "#!/bin/sh\n\
                  for a in \"$@\"; do\n\
-                 [ \"$a\" = --append-system-prompt ] && printf '%s' \"$PATCHBAY_TOKEN\" > '{root}/noting' && mv '{root}/noting' '{root}/token-'\"$PATCHBAY_CONDUCTOR\"\n\
+                 [ \"$a\" = --append-system-prompt ] && printf '%s' \"$PATCHBAY_TOKEN\" > '{root}/noting-'$$ && mv '{root}/noting-'$$ '{root}/token-'\"$PATCHBAY_CONDUCTOR\"\n\
                  done\n\
                  for a in \"$@\"; do\n\
                  [ \"$a\" = --append-system-prompt ] && mkdir '{}' 2>/dev/null && {{ echo '{{\"prompt\":\"x\"}}' | '{}' hook user-prompt-submit; exit 1; }}\n\
@@ -87,12 +87,14 @@ impl Fixture {
         let fake = format!(
             "#!/bin/sh\n\
              if [ \"$1\" = --version ]; then echo '2.1.296 (Claude Code)'; exit 0; fi\n\
+             for a in \"$@\"; do [ \"$a\" = --append-system-prompt ] && printf '%s' \"$PATCHBAY_TOKEN\" > '{root}/noting-'$$ && mv '{root}/noting-'$$ '{root}/token-'\"$PATCHBAY_CONDUCTOR\"; done\n\
              echo '{{\"last_assistant_message\":\"Added the flag.\",\"transcript_path\":\"{transcript}\"}}' | '{patchbay}' hook stop\n\
              perl -MPOSIX -MTime::HiRes=time -e '$t = time; printf \"{{\\\"type\\\":\\\"system\\\",\\\"subtype\\\":\\\"stop_hook_summary\\\",\\\"timestamp\\\":\\\"%s.%03dZ\\\"}}\\n\", strftime(\"%Y-%m-%dT%H:%M:%S\", gmtime $t), ($t - int $t) * 1000' >> '{transcript}'\n\
              for a in \"$@\"; do [ \"$a\" = --append-system-prompt ] && exec cat > /dev/null; done\n\
              echo '{{}}' | '{patchbay}' hook session-end\n",
             patchbay = env!("CARGO_BIN_EXE_patchbay"),
-            transcript = fixture.root.join("transcript.jsonl").display()
+            transcript = fixture.root.join("transcript.jsonl").display(),
+            root = fixture.root.display()
         );
         executable(&claude, &fake);
         fixture.claude = claude;
@@ -1192,4 +1194,561 @@ fn qa_attach_takes_a_patch_or_the_main_conductor_not_both_or_neither() {
         );
         assert_eq!(output.status.code(), Some(2), "{args:?}: {output:?}");
     }
+}
+
+// The main Conductor's tools (#485, D56).
+
+impl Fixture {
+    /// `patchbay mcp` as the main Conductor runs it.
+    fn main_conductor(&self) -> Host {
+        // Any call starts the daemon.
+        self.ok(&["status"]);
+        let socket = self.home.join("patchbayd.sock");
+        let mut client = or_panic(pb_client::Client::connect_to(&socket, "test"), "the daemon");
+        or_panic(
+            client.call::<pb_proto::TerminalOpenedResult>(pb_proto::Method::ConductorOpen),
+            "conductor.open",
+        );
+        // It has no patch, so it notes its token under no id.
+        let path = self.root.join("token-");
+        let token = eventually("the main Conductor noted its token", || {
+            fs::read_to_string(&path).ok()
+        });
+        self.host_with(&[
+            ("PATCHBAY_MAIN_CONDUCTOR", "1"),
+            ("PATCHBAY_TOKEN", &token),
+            ("PATCHBAY_SOCKET", socket.to_str().unwrap_or_default()),
+        ])
+    }
+}
+
+#[test]
+fn mcp_in_the_main_conductor_starts_a_patch_only_in_a_named_repo() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+
+    let unnamed = host.tool_result("start", json!({"brief": "add a --json flag"}));
+    let started = host.tool_result(
+        "start",
+        json!({"brief": "add a --json flag", "repo": fixture.repo}),
+    );
+
+    assert!(error_text(&unnamed).contains("repo"), "{unnamed}");
+    assert_ne!(started["isError"], true, "{started}");
+    let id = started["structuredContent"]["patch"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(!id.is_empty(), "{started}");
+}
+
+#[test]
+fn mcp_in_the_main_conductor_answers_an_ask_on_a_patch() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+
+    let result = host.tool_result("answer", json!({"ask": ask, "line": "rerun"}));
+
+    done(&result);
+}
+
+#[test]
+fn mcp_in_the_main_conductor_lists_no_title_and_asks_which_patch() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+
+    let listed = host.call("tools/list", json!({}));
+
+    let tools = listed["tools"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !tools.iter().any(|tool| tool["name"] == "title"),
+        "{listed}"
+    );
+    let close = tools
+        .iter()
+        .find(|tool| tool["name"] == "close")
+        .cloned()
+        .unwrap_or_default();
+    let required = &close["inputSchema"]["required"];
+    assert!(
+        required
+            .as_array()
+            .is_some_and(|all| all.contains(&json!("patch"))),
+        "{close}"
+    );
+}
+
+#[test]
+fn the_cli_refuses_to_act_inside_the_main_conductor() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let log = fixture.home.join("patches").join(&patch).join("log.jsonl");
+
+    for args in [
+        &["answer", "check", "rerun"][..],
+        &["rename", "check", "Other words"],
+        &["resume", "check"],
+    ] {
+        let output = or_panic(
+            fixture
+                .command(args)
+                .env("PATCHBAY_MAIN_CONDUCTOR", "1")
+                .stdin(Stdio::null())
+                .output(),
+            "patchbay",
+        );
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(error.contains("MCP tools"), "{args:?}: {error}");
+    }
+
+    // The log goes on by itself: its Conductor opens and closes.
+    let log = or_panic(fs::read_to_string(&log), "log.jsonl");
+    for acted in ["Answered", "PatchTitled", "PatchResumed"] {
+        assert!(!log.contains(acted), "{acted}: {log}");
+    }
+}
+
+#[test]
+fn qa_the_main_conductors_shell_takes_no_acting_command() {
+    let fixture = Fixture::new();
+    fixture.waiting("check");
+    let verbs: [&[&str]; 10] = [
+        &["start", "add a --json flag"],
+        &["answer", "check", "rerun"],
+        &["pause", "check"],
+        &["resume", "check"],
+        &["close", "check", "done", "delete"],
+        &["forget", "check"],
+        &["rename", "check", "Other words"],
+        &["attach", "--conductor"],
+        &["tui"],
+        &["daemon", "restart"],
+    ];
+
+    for args in verbs {
+        let output = or_panic(
+            fixture
+                .command(args)
+                .env("PATCHBAY_MAIN_CONDUCTOR", "1")
+                .stdin(Stdio::null())
+                .output(),
+            "patchbay",
+        );
+
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?}");
+        assert!(error.contains("MCP tools"), "{args:?}: {error}");
+    }
+    let listed = or_panic(
+        fixture
+            .command(&["status"])
+            .env("PATCHBAY_MAIN_CONDUCTOR", "1")
+            .output(),
+        "patchbay status",
+    );
+    assert!(listed.status.success(), "reading stays open");
+}
+
+#[test]
+fn qa_mcp_in_the_main_conductor_never_deletes_unfinished_work() {
+    let fixture = Fixture::new();
+    fixture.start_running("check", "echo x > unfinished.txt");
+    an_ask_opens(&fixture);
+    let mut host = fixture.main_conductor();
+    let ask = open_asks(&mut host).remove(0);
+
+    let closed = host.tool_result(
+        "close",
+        json!({"patch": "check", "resolution": "dropped", "cleanup": "delete", "confirm": true}),
+    );
+    let answered = host.tool_result(
+        "answer",
+        json!({"ask": ask, "line": "close dropped delete", "confirm": true}),
+    );
+
+    for refused in [&closed, &answered] {
+        let text = error_text(refused);
+        assert!(text.contains("unfinished.txt"), "{text}");
+        assert!(text.contains("main Conductor can't"), "{text}");
+    }
+    assert_eq!(open_asks(&mut host).len(), 1);
+}
+
+#[test]
+fn qa_mcp_in_the_main_conductor_refuses_a_bad_repo_and_a_missing_patch() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+    let plain = fixture.root.join("plain");
+    or_panic(fs::create_dir(&plain), "a folder that is no repo");
+
+    for repo in [json!(""), json!("/no/such/repo"), json!(plain), json!(null)] {
+        let result = host.tool_result("start", json!({"brief": "x", "repo": repo}));
+        assert_eq!(result["isError"], true, "{repo}: {result}");
+    }
+    for tool in ["pause", "resume", "reopen", "interrupt"] {
+        let text = error_text(&host.tool_result(tool, json!({})));
+        assert!(text.contains("patch"), "{tool}: {text}");
+    }
+    let (list, _) = host.tool("patches", json!({"all": true}));
+    assert_eq!(list["patches"], json!([]), "nothing was started");
+}
+
+#[test]
+fn the_main_conductors_follow_up_on_a_waiting_patch_is_pointed_at_answer() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+
+    let refused = host.tool_result("follow_up", json!({"patch": patch, "text": "more"}));
+
+    let text = error_text(&refused);
+    assert!(text.contains("`answer`"), "{text}");
+    assert!(text.contains(&ask), "{text}");
+    assert!(!text.contains("patchbay answer"), "{text}");
+    // The line it spells out works.
+    let spelled = text
+        .split('`')
+        .find(|part| part.starts_with("followup"))
+        .unwrap_or_default();
+    let line = spelled.replace("[workflow] ", "").replace("<text>", "more");
+    done(&host.tool_result("answer", json!({"ask": ask, "line": line})));
+}
+
+#[test]
+fn the_main_conductors_follow_up_past_the_phase_cap_is_the_persons() {
+    let fixture = Fixture::new();
+    let path = fixture.repo.join(".patchbay/workflows/check.toml");
+    or_panic(
+        fs::write(
+            &path,
+            "name = \"Check\"\nstart = \"work\"\nmax_phases = 1\n\n[[step]]\nid = \"work\"\nkind = \"shell\"\ncommand = 'echo ok'\n",
+        ),
+        "workflow file",
+    );
+    let path = path.to_str().unwrap_or_default();
+    let patch = fixture
+        .ok(&["start", path, "check", "--name", "check"])
+        .trim()
+        .to_string();
+    eventually("it finishes", || {
+        (row_of(&mut fixture.host(), &patch)["status"] == "finished").then_some(())
+    });
+    let mut host = fixture.main_conductor();
+
+    let refused = host.tool_result(
+        "follow_up",
+        json!({"patch": patch, "workflow": "check", "text": ""}),
+    );
+
+    let text = error_text(&refused);
+    assert!(text.contains("only a person"), "{text}");
+    let theirs = format!("patchbay answer {patch} followup");
+    assert!(text.contains(&theirs), "{text}");
+}
+
+#[test]
+fn only_a_host_that_may_confirm_is_told_to() {
+    let fixture = Fixture::new();
+    fixture.start_running("check", "echo x > unfinished.txt");
+    an_ask_opens(&fixture);
+    let close = json!({"patch": "check", "resolution": "dropped", "cleanup": "delete"});
+
+    let main = error_text(&fixture.main_conductor().tool_result("close", close.clone()));
+    let host = error_text(&fixture.host().tool_result("close", close));
+
+    assert!(!main.contains("confirm"), "{main}");
+    assert!(main.contains("the person"), "{main}");
+    assert!(main.contains("`keep`"), "{main}");
+    assert!(host.contains("`confirm`: true"), "{host}");
+    assert!(!host.contains("Conductor"), "{host}");
+}
+
+#[test]
+fn the_main_conductor_is_told_renaming_is_the_persons() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+
+    let text = error_text(&host.tool_result("title", json!({"title": "Other words"})));
+
+    assert!(text.contains("the person"), "{text}");
+    assert!(!text.contains("patchbay rename"), "{text}");
+}
+
+#[test]
+fn qa_mcp_in_the_main_conductor_closes_a_patch_paused_at_its_ask() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+
+    let by_tool = fixture.waiting("one");
+    done(&host.tool_result("pause", json!({"patch": by_tool})));
+    done(&host.tool_result(
+        "close",
+        json!({"patch": by_tool, "resolution": "done", "cleanup": "keep"}),
+    ));
+
+    let by_answer = fixture.waiting("two");
+    let ask = open_asks_of(&mut host, &by_answer).remove(0);
+    done(&host.tool_result("pause", json!({"patch": by_answer})));
+    done(&host.tool_result("answer", json!({"ask": ask, "line": "close done keep"})));
+
+    let (list, _) = host.tool("patches", json!({"all": true}));
+    for patch in [by_tool, by_answer] {
+        let row = list["patches"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["id"] == patch.as_str());
+        assert_eq!(row.map(|row| &row["status"]), Some(&json!("closed")));
+    }
+}
+
+#[test]
+fn qa_the_main_conductors_follow_up_on_a_paused_patch_leads_to_resume() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+    done(&host.tool_result("pause", json!({"patch": patch})));
+
+    let hint = error_text(&host.tool_result("follow_up", json!({"patch": patch, "text": "more"})));
+    let answer = host.tool_result("answer", json!({"ask": ask, "line": "followup -- more"}));
+
+    // Whatever it tries, one of the two says what to do first.
+    let refused = error_text(&answer);
+    assert!(
+        hint.contains("resume") || refused.contains("resume"),
+        "follow_up: {hint}\nanswer: {refused}"
+    );
+}
+
+#[test]
+fn qa_the_main_conductors_follow_up_with_nothing_to_answer_names_no_command() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+    let patch = fixture.start_running("busy", "sleep 30");
+    done(&host.tool_result("pause", json!({"patch": patch})));
+
+    let text = error_text(&host.tool_result("follow_up", json!({"patch": patch, "text": "more"})));
+
+    assert!(!text.contains("patchbay answer"), "{text}");
+    assert!(!text.contains("`answer`"), "{text}");
+}
+
+/// The row of `patch` once it has `status`.
+fn until_status(host: &mut Host, patch: &str, status: &str) {
+    eventually(status, || {
+        (row_of(host, patch)["status"] == status).then_some(())
+    });
+}
+
+#[test]
+fn the_main_conductor_is_told_to_resume_a_patch_paused_at_its_ask() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+    done(&host.tool_result("pause", json!({"patch": patch})));
+
+    for (tool, arguments) in [
+        ("answer", json!({"ask": ask, "line": "continue"})),
+        ("continue", json!({"patch": patch, "text": "more"})),
+        ("follow_up", json!({"patch": patch, "text": "more"})),
+    ] {
+        let text = error_text(&host.tool_result(tool, arguments));
+        assert!(text.contains("paused"), "{tool}: {text}");
+        assert!(text.contains("`resume`"), "{tool}: {text}");
+        assert!(!text.contains("`answer`"), "{tool}: {text}");
+    }
+
+    done(&host.tool_result("resume", json!({"patch": patch})));
+    done(&host.tool_result("answer", json!({"ask": ask, "line": "continue"})));
+}
+
+#[test]
+fn the_main_conductor_is_told_to_resume_a_finished_patch_that_is_paused() {
+    let fixture = Fixture::finishing();
+    let patch = finished(&mut fixture.host());
+    let mut host = fixture.main_conductor();
+    done(&host.tool_result("pause", json!({"patch": patch})));
+    until_status(&mut host, &patch, "paused");
+
+    for tool in ["continue", "follow_up"] {
+        let text = error_text(&host.tool_result(tool, json!({"patch": patch, "text": "more"})));
+        assert!(text.contains("paused"), "{tool}: {text}");
+        assert!(text.contains("`resume`"), "{tool}: {text}");
+        assert!(!text.contains("hasn't finished"), "{tool}: {text}");
+    }
+
+    done(&host.tool_result("resume", json!({"patch": patch})));
+    until_status(&mut host, &patch, "finished");
+    done(&host.tool_result("continue", json!({"patch": patch, "text": "more"})));
+}
+
+#[test]
+fn the_main_conductor_is_told_a_patch_paused_mid_run_takes_a_message_once_finished() {
+    let fixture = Fixture::new();
+    let mut host = fixture.main_conductor();
+    let patch = fixture.start_running("busy", "sleep 30");
+    done(&host.tool_result("pause", json!({"patch": patch})));
+    until_status(&mut host, &patch, "paused");
+
+    for tool in ["continue", "follow_up"] {
+        let text = error_text(&host.tool_result(tool, json!({"patch": patch, "text": "more"})));
+        assert!(text.contains("paused"), "{tool}: {text}");
+        assert!(text.contains("`resume`"), "{tool}: {text}");
+        assert!(
+            text.contains("once its phase has finished"),
+            "{tool}: {text}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_close_of_a_paused_patch_is_not_told_to_resume() {
+    let fixture = Fixture::new();
+    fixture.start_running("check", "echo x > unfinished.txt");
+    an_ask_opens(&fixture);
+    let mut host = fixture.main_conductor();
+    let ask = open_asks(&mut host).remove(0);
+    done(&host.tool_result("pause", json!({"patch": "check"})));
+
+    let refused = host.tool_result(
+        "answer",
+        json!({"ask": ask, "line": "close dropped delete"}),
+    );
+
+    let text = error_text(&refused);
+    assert!(text.contains("unfinished.txt"), "{text}");
+    assert!(!text.contains("resume"), "{text}");
+}
+
+#[test]
+fn the_main_conductors_continue_on_a_waiting_patch_is_pointed_at_answer() {
+    let fixture = Fixture::new();
+    // A session, which takes text. The first `claude` to start fails, so the
+    // patch goes before the main Conductor.
+    let mut person = fixture.host();
+    let (started, _) = person.tool("start", json!({"brief": "add a --json flag"}));
+    let patch = started["patch"].as_str().unwrap_or_default().to_string();
+    let ask = eventually("its ask opens", || {
+        open_asks_of(&mut person, &patch).into_iter().next()
+    });
+    let mut host = fixture.main_conductor();
+
+    let text = error_text(&host.tool_result("continue", json!({"patch": patch, "text": "more"})));
+
+    assert!(text.contains("`answer`"), "{text}");
+    assert!(text.contains(&ask), "{text}");
+    // The line it spells out works, and the agent reads only the text.
+    let spelled = text
+        .split('`')
+        .find(|part| part.starts_with("continue"))
+        .unwrap_or_default();
+    let line = spelled.replace("<text>", "more");
+    done(&host.tool_result("answer", json!({"ask": ask, "line": line})));
+    let log = or_panic(
+        fs::read_to_string(fixture.home.join("patches").join(&patch).join("log.jsonl")),
+        "log.jsonl",
+    );
+    let answered = log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["type"] == "Answered")
+        .unwrap_or_default();
+    assert_eq!(answered["action"]["kind"], "continue", "{answered}");
+    assert_eq!(answered["text"], "more", "{answered}");
+}
+
+#[test]
+fn qa_the_main_conductors_continue_line_keeps_any_text_whole() {
+    for sent in ["first line\n\n- second", "-- more", "continue the work"] {
+        let fixture = Fixture::new();
+        let mut person = fixture.host();
+        let (started, _) = person.tool("start", json!({"brief": "add a --json flag"}));
+        let patch = started["patch"].as_str().unwrap_or_default().to_string();
+        let ask = eventually("its ask opens", || {
+            open_asks_of(&mut person, &patch).into_iter().next()
+        });
+        let mut host = fixture.main_conductor();
+
+        let line = format!("continue {sent}");
+        done(&host.tool_result("answer", json!({"ask": ask, "line": line})));
+
+        let log = or_panic(
+            fs::read_to_string(fixture.home.join("patches").join(&patch).join("log.jsonl")),
+            "log.jsonl",
+        );
+        let answered = log
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .find(|event| event["type"] == "Answered")
+            .unwrap_or_default();
+        assert_eq!(answered["text"], sent, "{answered}");
+    }
+}
+
+#[test]
+fn qa_only_the_main_conductor_is_told_to_resume_or_answer() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut person = fixture.host();
+    let mut own = fixture.conductor(&patch);
+    let ask = open_asks_of(&mut person, &patch).remove(0);
+
+    for paused in [false, true] {
+        if paused {
+            done(&person.tool_result("pause", json!({"patch": patch})));
+        }
+        for host in [&mut person, &mut own] {
+            for tool in ["continue", "follow_up"] {
+                let text =
+                    error_text(&host.tool_result(tool, json!({"patch": patch, "text": "more"})));
+                assert!(!text.contains("`resume`"), "{tool}, {paused}: {text}");
+                assert!(!text.contains("`answer` tool"), "{tool}, {paused}: {text}");
+            }
+        }
+    }
+    let text = error_text(&own.tool_result("answer", json!({"ask": ask, "line": "continue"})));
+    assert!(text.contains("paused"), "{text}");
+    assert!(!text.contains("`resume`"), "{text}");
+}
+
+#[test]
+fn qa_the_main_conductors_message_to_a_closed_patch_is_not_told_to_resume_or_answer() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    // Paused, then closed: closed wins over paused.
+    done(&host.tool_result("pause", json!({"patch": patch})));
+    done(&host.tool_result(
+        "close",
+        json!({"patch": patch, "resolution": "done", "cleanup": "keep"}),
+    ));
+
+    for tool in ["continue", "follow_up"] {
+        let text = error_text(&host.tool_result(tool, json!({"patch": patch, "text": "more"})));
+        assert!(!text.contains("`resume`"), "{tool}: {text}");
+        assert!(!text.contains("`answer`"), "{tool}: {text}");
+        assert!(!text.contains("patchbay answer"), "{tool}: {text}");
+    }
+}
+
+#[test]
+fn qa_the_main_conductor_carries_on_a_waiting_shell_step_by_the_refusals_alone() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.main_conductor();
+    let ask = open_asks_of(&mut host, &patch).remove(0);
+
+    let hint = error_text(&host.tool_result("continue", json!({"patch": patch, "text": "more"})));
+    assert!(hint.contains(&ask), "{hint}");
+    let refused =
+        error_text(&host.tool_result("answer", json!({"ask": ask, "line": "continue more"})));
+    assert!(refused.contains("takes no text"), "{refused}");
+    // The refused answer left the ask open.
+    assert_eq!(open_asks_of(&mut host, &patch), std::slice::from_ref(&ask));
+    done(&host.tool_result("answer", json!({"ask": ask, "line": "continue"})));
 }

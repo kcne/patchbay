@@ -73,12 +73,14 @@ pub struct MainConductorRun<'a> {
     pub settings: &'a Path,
     /// The daemon's socket, `PATCHBAY_SOCKET`.
     pub socket: &'a Path,
+    /// Serves its tools, `patchbay mcp`.
+    pub patchbay: Option<&'a Path>,
 }
 
 /// What the main Conductor is told it is, on every launch.
 const ABOUT_MAIN: &str = "You are Patchbay's main Conductor: the one chat that belongs to \
-no patch, for work across every patch and repo. You start and watch patches; you don't edit \
-files, the work happens in patches. Act only when the person asks.";
+no patch, for work across every patch and repo. You start, watch and act on patches with \
+Patchbay's tools; you don't edit files, the work happens in patches. Act only when the person asks.";
 
 /// The launch spec of the main Conductor: interactive Claude Code with the
 /// person's own model and permission mode, and no first message, so it costs
@@ -89,16 +91,20 @@ pub fn main_conductor(run: &MainConductorRun<'_>) -> LaunchSpec {
     } else {
         "--session-id"
     };
+    let mut args = strings(&[
+        flag,
+        run.session.as_str(),
+        "--settings",
+        &run.settings.to_string_lossy(),
+        "--append-system-prompt",
+        ABOUT_MAIN,
+    ]);
+    if let Some(patchbay) = run.patchbay {
+        args.extend(mcp_config(patchbay));
+    }
     LaunchSpec {
         program: run.claude.to_path_buf(),
-        args: strings(&[
-            flag,
-            run.session.as_str(),
-            "--settings",
-            &run.settings.to_string_lossy(),
-            "--append-system-prompt",
-            ABOUT_MAIN,
-        ]),
+        args,
         env: vec![(
             "PATCHBAY_SOCKET".to_string(),
             run.socket.to_string_lossy().into_owned(),
@@ -107,14 +113,33 @@ pub fn main_conductor(run: &MainConductorRun<'_>) -> LaunchSpec {
     }
 }
 
-/// The hooks that tell the daemon which session the main Conductor is on. It
-/// answers none of its questions: the person is in its terminal.
+/// Serves Patchbay's tools to a Conductor, as `patchbay mcp`.
+fn mcp_config(patchbay: &Path) -> [String; 2] {
+    let servers = json!({"mcpServers": {"patchbay": {
+        "command": patchbay.to_string_lossy(),
+        "args": ["mcp"],
+    }}});
+    ["--mcp-config".to_string(), servers.to_string()]
+}
+
+/// Pre-allows Patchbay's tools: the person asked for what these do, so no second
+/// answer (D47).
+fn allow_patchbays_tools(settings: &mut Value) {
+    if let Some(allow) = settings["permissions"]["allow"].as_array_mut() {
+        allow.push(json!(PATCHBAY_TOOLS));
+    }
+}
+
+/// The hooks that tell the daemon which session the main Conductor is on, and
+/// Patchbay's tools pre-allowed. It answers none of its questions: the person is
+/// in its terminal.
 pub fn main_conductor_settings(patchbay: Option<&Path>) -> Value {
     let mut file = super::settings(&RunSettings {
         mode: StepMode::Interactive,
         patchbay,
         permissions: None,
     });
+    allow_patchbays_tools(&mut file);
     if let Some(patchbay) = patchbay {
         let pb = super::run_settings::shell_quoted(&patchbay.to_string_lossy());
         file["hooks"]["UserPromptSubmit"] = json!([{"hooks": [{
@@ -149,11 +174,7 @@ pub fn conductor(run: &ConductorRun<'_>) -> LaunchSpec {
         &run.settings.to_string_lossy(),
     ]));
     if let Some(patchbay) = run.patchbay {
-        let servers = json!({"mcpServers": {"patchbay": {
-            "command": patchbay.to_string_lossy(),
-            "args": ["mcp"],
-        }}});
-        args.extend(strings(&["--mcp-config", &servers.to_string()]));
+        args.extend(mcp_config(patchbay));
     }
     args.extend(strings(&["--append-system-prompt", ABOUT]));
     if !run.message.trim().is_empty() {
@@ -189,10 +210,7 @@ const WAKE_TIMEOUT_SECONDS: u32 = 2_000_000;
 /// them (D53).
 pub fn conductor_settings(input: &RunSettings<'_>) -> Value {
     let mut file = super::settings(input);
-    // The person asked for what these do, so no second answer (D47).
-    if let Some(allow) = file["permissions"]["allow"].as_array_mut() {
-        allow.push(json!(PATCHBAY_TOOLS));
-    }
+    allow_patchbays_tools(&mut file);
     if let Some(patchbay) = input.patchbay {
         let pb = super::run_settings::shell_quoted(&patchbay.to_string_lossy());
         file["hooks"]["StopFailure"] = json!([{"hooks": [{

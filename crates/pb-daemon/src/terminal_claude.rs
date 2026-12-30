@@ -1728,6 +1728,7 @@ mod tests {
             },
             branch: branch(&name),
             autonomy: Autonomy::Manual,
+            by: pb_core::By::Person,
             now: crate::carry::Clock::now(&clock),
         };
         let ending = Ending::new();
@@ -3389,9 +3390,19 @@ mod tests {
             run: Option<&str>,
             via: Via,
         ) -> oneshot::Receiver<Result<(), pb_proto::RpcError>> {
+            self.interrupt_by(By::Person, run, via)
+        }
+
+        /// The same, asked by `by`.
+        fn interrupt_by(
+            &self,
+            by: By,
+            run: Option<&str>,
+            via: Via,
+        ) -> oneshot::Receiver<Result<(), pb_proto::RpcError>> {
             let (reply, answer) = oneshot::channel();
             self.interrupts.lock().expect("lock").push(LiveInterrupt {
-                by: By::Person,
+                by,
                 run: run.map(|run| run.parse().expect("a run key")),
                 via,
                 reply,
@@ -5345,6 +5356,67 @@ mod tests {
             [(Some("deny".to_string()), By::Person, Via::App)]
         );
         assert_eq!(interrupts(&events), [By::Person]);
+    }
+
+    #[test]
+    fn qa_the_main_conductors_interrupt_at_a_permission_prompt_answers_as_it() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live(&dir, &rig, |run| {
+            let hook = run.ask_permission();
+            let result = wait_for(run.desk.interrupt_by(By::MainConductor, None, Via::Mcp));
+            assert!(result.is_ok(), "{result:?}");
+
+            drop(hook);
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(Timestamp::now())),
+            );
+
+            until("the ask closes", || !run.desk.has_permission_ask());
+            run.scene.ends_cleanly("other");
+        });
+
+        assert_eq!(interrupts(&events), [By::MainConductor]);
+        assert_eq!(
+            answers(&events),
+            [(Some("deny".to_string()), By::MainConductor, Via::Mcp)]
+        );
+    }
+
+    /// The main Conductor's interrupt is over: a later Esc is the person's.
+    #[test]
+    fn qa_a_persons_no_after_the_main_conductors_interrupt_is_the_persons() {
+        let (_tmp, dir) = carried_dir();
+        let rig = Rig::new();
+
+        let events = carry_live(&dir, &rig, |run| {
+            let result = wait_for(run.desk.interrupt_by(By::MainConductor, None, Via::Mcp));
+            assert!(result.is_ok(), "{result:?}");
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED, Some(Timestamp::now())),
+            );
+            let hook = run.ask_permission();
+
+            drop(hook);
+            run.a_moment();
+            let later = Timestamp::now() + jiff::SignedDuration::from_secs(10);
+            append(
+                &run.transcript,
+                &interrupt_line(INTERRUPTED_FOR_TOOL_USE, Some(later)),
+            );
+
+            until("the ask closes", || !run.desk.has_permission_ask());
+            run.scene.ends_cleanly("other");
+        });
+
+        assert_eq!(interrupts(&events), [By::MainConductor, By::Person]);
+        assert_eq!(
+            answers(&events),
+            [(Some("deny".to_string()), By::Person, Via::Terminal)]
+        );
     }
 
     #[test]

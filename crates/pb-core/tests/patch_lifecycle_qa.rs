@@ -129,6 +129,7 @@ fn open(text: &str) -> PatchCommand {
         workdir: worktree_spec(),
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
+        by: pb_core::By::Person,
         now: at(0),
     }
 }

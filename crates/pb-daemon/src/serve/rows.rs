@@ -308,6 +308,7 @@ harness = "claude-code"
                 },
                 branch: Branch::new("pb/rate-limit"),
                 autonomy: Autonomy::Manual,
+                by: pb_core::By::Person,
                 at: at(0),
             },
             PatchEvent::PhaseStarted {

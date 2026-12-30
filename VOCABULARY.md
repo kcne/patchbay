@@ -201,7 +201,7 @@ The harness's own way to stop an agent's turn: Esc in Claude Code (SIGINT to a h
 Code: `patch.interrupt`, `Interrupted`. _Avoid:_ stop, pause, cancel (for a turn).
 
 **Pause**
-A person stops an open patch from doing anything for now. A paused patch wants only its open asks: no workdir, run, restore or cleanup, and Patchbay answers nothing on it. A person can still answer, and what the answer starts waits for Resume. Resume brings back exactly the wants it had; closing ends the pause. Killing a live run's process is the daemon's job.
+A person stops an open patch from doing anything for now. A paused patch wants only its open asks: no workdir, run, restore or cleanup, and Patchbay answers nothing on it. A person can still answer, and what the answer starts waits for Resume; the main Conductor can only close it or resume it. Resume brings back exactly the wants it had; closing ends the pause. Killing a live run's process is the daemon's job.
 Code: `PatchCommand::{Pause, Resume}`, `PatchPaused`, `PatchResumed`, `PatchStatus::Paused`, `patch.pause`, `patch.resume`. _Avoid:_ stop, halt, suspend, park (for a patch).
 
 **Done**

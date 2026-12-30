@@ -64,6 +64,7 @@ fn open(driver: Driver) -> PatchCommand {
         },
         branch: Branch::new("pb/rate-limit"),
         autonomy: Autonomy::Manual,
+        by: pb_core::By::Person,
         now: at(0),
     }
 }

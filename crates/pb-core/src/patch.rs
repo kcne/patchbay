@@ -340,6 +340,7 @@ pub enum PatchCommand {
         workdir: WorkdirSpec,
         branch: Branch,
         autonomy: Autonomy,
+        by: By,
         now: Timestamp,
     },
     /// `by` gives the open patch its title (D53): one line of 1 to 80
@@ -536,7 +537,7 @@ pub enum PatchCommand {
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PatchEvent {
-    /// The patch exists.
+    /// `by` opened the patch.
     PatchOpened {
         patch: PatchId,
         name: PatchName,
@@ -544,6 +545,7 @@ pub enum PatchEvent {
         workdir: WorkdirSpec,
         branch: Branch,
         autonomy: Autonomy,
+        by: By,
         at: Timestamp,
     },
     /// A phase started, its driver pinned in full: a workflow's whole graph
@@ -799,6 +801,8 @@ pub enum By {
     Person,
     /// The patch's Conductor, acting when the person asks it to (D53).
     Conductor,
+    /// The main Conductor, acting when the person asks it to (D56).
+    MainConductor,
     Patchbay,
 }
 
@@ -953,7 +957,8 @@ pub enum PatchError {
     /// The Conductor answered an ask about a run on its own session.
     #[error("the Conductor can't answer an ask about its own run `{0}`: a person does")]
     OwnRunsAsk(RunKey),
-    /// Patchbay can't answer an ask on a paused patch; only a person can.
+    /// Only a person answers an ask on a paused patch; the main Conductor may
+    /// only close it (D56).
     #[error("the patch is paused")]
     Paused,
     /// The patch was already opened.
@@ -1251,6 +1256,7 @@ impl Decider for Patch {
                 workdir,
                 branch,
                 autonomy,
+                by,
                 now,
             } => {
                 let opened = PatchEvent::PatchOpened {
@@ -1260,6 +1266,7 @@ impl Decider for Patch {
                     workdir: workdir.clone(),
                     branch: branch.clone(),
                     autonomy: *autonomy,
+                    by: *by,
                     at: *now,
                 };
                 open(driver, opened, *now)

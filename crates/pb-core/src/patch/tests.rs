@@ -226,6 +226,7 @@ fn open(text: &str) -> PatchCommand {
         },
         branch: branch(),
         autonomy: Autonomy::Manual,
+        by: crate::By::Person,
         now: at(0),
     }
 }
@@ -302,6 +303,7 @@ fn opened(text: &str) -> Vec<PatchEvent> {
             },
             branch: branch(),
             autonomy: Autonomy::Manual,
+            by: crate::By::Person,
             at: at(0),
         },
         PatchEvent::PhaseStarted {
@@ -938,6 +940,7 @@ proptest! {
             },
             branch: branch(),
             autonomy: Autonomy::Auto,
+            by: crate::By::Person,
             now: at(0),
         };
         // Each run's live terminal.
@@ -6947,6 +6950,36 @@ fn qa_patchbay_cant_close_or_retry_a_paused_patch() {
             .when(answer_by(None, action, By::Patchbay))
             .then_err(PatchError::Paused);
     }
+}
+
+#[test]
+fn the_main_conductor_closes_a_paused_patch_and_answers_nothing_else_on_it() {
+    let shut = close(Resolution::Done, Cleanup::Keep);
+    let mut history = paused_after(impl_ended());
+
+    act(&mut history, answer_by(None, shut, By::MainConductor));
+
+    assert_eq!(fold(&history).status(), Some(PatchStatus::Closed));
+    for (text, action) in [
+        (None, Some(Action::Continue)),
+        (Some("go on"), None),
+        (None, rerun()),
+    ] {
+        given::<Patch>(paused_after(impl_ended()))
+            .when(answer_by(text, action, By::MainConductor))
+            .then_err(PatchError::Paused);
+    }
+}
+
+#[test]
+fn a_patchs_conductor_cant_close_its_paused_patch() {
+    given::<Patch>(paused_after(impl_ended()))
+        .when(answer_by(
+            None,
+            close(Resolution::Done, Cleanup::Keep),
+            By::Conductor,
+        ))
+        .then_err(PatchError::Paused);
 }
 
 #[test]
