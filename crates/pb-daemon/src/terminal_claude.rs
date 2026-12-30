@@ -193,7 +193,8 @@ const BEL: u8 = 0x07;
 /// 3000 bytes in that time, 530 with `prefersReducedMotion`; at its prompt 63.
 const IDLE_DRAWS: usize = 250;
 
-/// Watches a resumed session that has shown no turn. A person's slow
+/// Watches a terminal until it sits idle: of a resumed session that has shown no
+/// turn, and of a step whose `Stop` no line followed up. A person's slow
 /// `SessionStart` hooks and `/compact` hold its first line back for as long as
 /// they take, but Claude Code shows that it works all the while: so it is idle
 /// only once its time is over and its terminal looks idle too. Its last title
@@ -202,7 +203,7 @@ const IDLE_DRAWS: usize = 250;
 /// round: a status line with a clock draws as much as reduced motion at work.
 /// A session a person typed into is not judged again: they are in it, and
 /// ending it would lose what they wrote.
-struct Untaken {
+struct SitsStill {
     /// How long the terminal is watched at a time.
     window: Duration,
     ends: Instant,
@@ -213,7 +214,7 @@ struct Untaken {
     title: Title,
 }
 
-impl Untaken {
+impl SitsStill {
     const WINDOWS: u32 = 3;
 
     /// Of a session whose terminal started at `now` and that gets `within`.
@@ -226,6 +227,13 @@ impl Untaken {
             drawn: 0,
             title: Title::default(),
         }
+    }
+
+    /// Watches anew from `now`, keeping what the terminal last said of itself.
+    fn restart(&mut self, now: Instant) {
+        self.ends = now + self.window;
+        self.left = Self::WINDOWS;
+        self.drawn = 0;
     }
 
     /// Takes what its terminal shows.
@@ -336,6 +344,8 @@ struct StopHooks {
     /// One blocked: the turn goes on once all of them ran.
     blocked: bool,
     over: bool,
+    /// Since the `Stop`, the transcript showed the turn going on or cut off.
+    went_on: bool,
 }
 
 impl StopHooks {
@@ -343,11 +353,30 @@ impl StopHooks {
     /// stays, as a hook can be faster than Patchbay's.
     fn stops(&mut self) {
         self.over = false;
+        self.went_on = false;
+    }
+
+    /// Whether nothing told says the turn is still on: the step may end once
+    /// its terminal sits idle, though no line says the turn is over.
+    fn silent(&self) -> bool {
+        !self.blocked && !self.went_on
     }
 
     fn tells(&mut self, step: TurnStep) {
+        self.went_on |= matches!(
+            step,
+            TurnStep::Blocked
+                | TurnStep::GoesOn
+                | TurnStep::Replied
+                | TurnStep::Interrupted
+                | TurnStep::Failed
+        );
         match step {
-            TurnStep::Blocked => self.blocked = true,
+            TurnStep::Blocked => {
+                self.blocked = true;
+                self.over = false;
+            }
+            TurnStep::CommandOutput => self.over |= !self.blocked,
             TurnStep::StopsRan => {
                 self.over |= !self.blocked;
                 self.blocked = false;
@@ -593,7 +622,10 @@ impl TerminalClaude<'_> {
             }
         };
         // From here, not from the version check: that takes its own time.
-        let mut untaken = judged.then(|| Untaken::from(Instant::now(), self.taken_within));
+        let mut untaken = judged.then(|| SitsStill::from(Instant::now(), self.taken_within));
+        // The backstop of a step that passed its `Stop`: whatever its transcript
+        // leaves out, it doesn't stay live with nothing left to do.
+        let mut stopped_still = SitsStill::from(Instant::now(), self.taken_within);
         on(AgentSignal::Spawned);
         // A fresh interactive run is launched with its session's id: no
         // stream says it, nor Claude Code's version.
@@ -619,6 +651,9 @@ impl TerminalClaude<'_> {
                             tail.read(&path, on);
                         }
                         tail.stop_hooks.stops();
+                        stopped_still.restart(Instant::now());
+                        // What a person types from here on is theirs to finish.
+                        watched.forget();
                     }
                     pass_hook(call, &mut sent_comments, on);
                 }
@@ -682,7 +717,12 @@ impl TerminalClaude<'_> {
                 let told_of = self
                     .transcript_of(&spec.cwd, session.as_str(), told.transcript.as_deref())
                     .is_some_and(|path| path.is_file());
-                if tail.stop_hooks.over || !told_of {
+                if tail.stop_hooks.over
+                    || !told_of
+                    || (tail.stop_hooks.silent()
+                        && !watched.typed()
+                        && stopped_still.idle(Instant::now()))
+                {
                     gate.pass();
                 }
             }
@@ -697,6 +737,7 @@ impl TerminalClaude<'_> {
                 .block_on(async { tokio::time::timeout(HOOK_POLL, subscription.next()).await });
             match next {
                 Ok(Some(Output::Bytes(bytes))) => {
+                    stopped_still.shown(&bytes);
                     if let Some(untaken) = &mut untaken {
                         untaken.shown(&bytes);
                     }
@@ -1876,6 +1917,16 @@ mod tests {
 
     /// Carries the one interactive step while `script` plays its terminal.
     fn carry_playing(dir: &Path, rig: &Rig, script: impl FnOnce(&Scene) + Send) -> Vec<PatchEvent> {
+        carry_playing_within(dir, rig, conductor::TAKEN_WITHIN, script)
+    }
+
+    /// [`carry_playing`] with a session that has `within` to sit still.
+    fn carry_playing_within(
+        dir: &Path,
+        rig: &Rig,
+        within: Duration,
+        script: impl FnOnce(&Scene) + Send,
+    ) -> Vec<PatchEvent> {
         let environment = StepEnvironment::fixed(Vec::new());
         let hooks = Hooks {
             socket: dir.join("patchbayd.sock"),
@@ -1887,7 +1938,8 @@ mod tests {
             &environment,
             &rig.ending,
             hooks,
-        );
+        )
+        .with_taken_within(within);
         thread::scope(|scope| {
             scope.spawn(|| {
                 let (id, _) = spawned(&rig.host);
@@ -2060,6 +2112,92 @@ mod tests {
 
             assert!(!was_killed(&rig.host), "{sent_on:#?}\n{events:#?}");
         }
+    }
+
+    /// What a forked skill leaves the main transcript: no summary of its
+    /// `Stop` hooks and no duration.
+    fn forked_output() -> Vec<Value> {
+        vec![
+            json!({"type": "user", "isMeta": true,
+                   "message": {"role": "user", "content": "<local-command-caveat>"}}),
+            json!({"type": "user",
+                   "message": {"role": "user", "content": "<command-name>/inspect</command-name>"}}),
+            json!({"type": "system", "subtype": "local_command",
+                   "content": "<local-command-stdout>Done.</local-command-stdout>"}),
+        ]
+    }
+
+    /// Plays the step's run, with `within` to sit still, after its valid stop.
+    fn after_a_stop(within: Duration, script: impl FnOnce(&Stops<'_>) + Send) -> bool {
+        let tmp = tempfile::tempdir().expect("temp dir");
+        let dir = tmp.path().canonicalize().expect("canonical");
+        let rig = Rig::new();
+
+        carry_playing_within(&dir, &rig, within, |scene| {
+            let run = Stops::new(scene, &dir);
+            assert_eq!(run.hook("stop"), None);
+            script(&run);
+        });
+
+        was_killed(&rig.host)
+    }
+
+    #[test]
+    fn a_step_whose_turn_was_a_forked_command_ends() {
+        let ended = after_a_stop(conductor::TAKEN_WITHIN, |run| {
+            run.tells(&forked_output());
+            run.loses_its_terminal();
+        });
+
+        assert!(ended);
+    }
+
+    #[test]
+    fn a_step_a_hook_blocks_after_a_forked_command_keeps_its_terminal() {
+        let ended = after_a_stop(conductor::TAKEN_WITHIN, |run| {
+            let mut told = forked_output();
+            told.push(hook_blocked());
+            run.tells(&told);
+            run.keeps_its_terminal();
+            run.scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!ended);
+    }
+
+    const STILL: Duration = Duration::from_millis(600);
+
+    #[test]
+    fn a_step_ends_when_its_stopped_session_sits_idle() {
+        let ended = after_a_stop(STILL, |run| {
+            run.scene.print("\x1b]0;\u{2733} inspect\x07");
+            run.loses_its_terminal();
+        });
+
+        assert!(ended);
+    }
+
+    #[test]
+    fn a_step_keeps_its_terminal_while_a_stop_hook_runs() {
+        let ended = after_a_stop(STILL, |run| {
+            run.scene.print("\x1b]0;\u{25d0} inspect\x07");
+            thread::sleep(STILL * 3);
+            run.scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!ended);
+    }
+
+    #[test]
+    fn a_step_that_went_on_is_not_ended_for_sitting_idle() {
+        let ended = after_a_stop(STILL, |run| {
+            run.tells(&[hook_blocked(), stops_ran(), replied()]);
+            run.scene.print("\x1b]0;\u{2733} inspect\x07");
+            thread::sleep(STILL * 3);
+            run.scene.ends_cleanly("prompt_input_exit");
+        });
+
+        assert!(!ended);
     }
 
     #[test]
@@ -2690,7 +2828,7 @@ mod tests {
     fn a_session_with_reduced_motion_is_told_from_an_idle_one() {
         let start = Instant::now();
         let window = Duration::from_secs(10);
-        let mut untaken = Untaken::from(start, 3 * window);
+        let mut untaken = SitsStill::from(start, 3 * window);
 
         let mut idle_after = |windows: u32, drawn| {
             untaken.drawn = drawn;
@@ -2709,7 +2847,7 @@ mod tests {
     fn idle_after_writing(output: &[&[u8]], drawn: usize) -> bool {
         let start = Instant::now();
         let window = Duration::from_secs(10);
-        let mut untaken = Untaken::from(start, 3 * window);
+        let mut untaken = SitsStill::from(start, 3 * window);
         for bytes in output {
             untaken.shown(bytes);
         }
@@ -2840,7 +2978,7 @@ mod tests {
         let start = Instant::now();
         let window = Duration::from_secs(10);
         let idle = |drawn: [usize; 3]| {
-            let mut untaken = Untaken::from(start, 3 * window);
+            let mut untaken = SitsStill::from(start, 3 * window);
             let mut windows = 0;
             drawn.map(|bytes| {
                 windows += 1;

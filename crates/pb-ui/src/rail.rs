@@ -31,7 +31,7 @@ pub enum RailEvent {
     Answer(AskAnswer),
     /// Show the queue of every patch.
     Home,
-    /// Pick this step on the graph.
+    /// Pick this step.
     PickStep(StepId),
     /// Open the review page on this run.
     Review(PatchId, RunKey),
@@ -782,7 +782,7 @@ impl AskRail {
         })
     }
 
-    /// A click on a step of the graph of `patch`: with the Go to step picker
+    /// A step of `patch` picked on the page: with the Go to step picker
     /// open on one of that patch's asks, it answers with that step.
     pub(crate) fn step_picked(
         &mut self,
@@ -1914,7 +1914,7 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn a_graph_click_goes_to_that_step_while_the_picker_is_open(cx: &mut TestAppContext) {
+    fn a_picked_step_goes_to_it_while_the_picker_is_open(cx: &mut TestAppContext) {
         let one = ask_with(1, 1, "next", json!({"steps": ["build", "qa"]}));
         let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one.clone()]);
         pick(&rig, 1, cx);
@@ -1923,7 +1923,7 @@ pub(crate) mod tests {
             .update_in(cx, |shell, _, cx| shell.pick_step(qa.clone(), cx));
         assert!(
             rig.answers.try_recv().is_err(),
-            "a graph click only outlines the step while the picker is shut"
+            "a picked step answers nothing while the picker is shut"
         );
 
         cx.simulate_keystrokes("g");
@@ -2648,30 +2648,31 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
-    fn clicking_a_run_selects_its_step(cx: &mut TestAppContext) {
-        let (rig, cx) = open(cx, vec![patch(1, "running")], vec![]);
+    fn clicking_a_run_with_the_picker_open_goes_to_its_step(cx: &mut TestAppContext) {
+        let one = ask_with(1, 1, "next", json!({"steps": ["impl", "qa"]}));
+        let (rig, cx) = open(cx, vec![patch(1, "needs-you")], vec![one.clone()]);
         send_view(
             &rig,
             cx,
-            vec![
-                run("p1/impl#1", "done", Some(100), Some(160)),
-                run("p1/impl#2", "done", Some(200), Some(260)),
-            ],
+            vec![run("p1/impl#1", "done", Some(100), Some(160))],
             vec![run("p1/qa#1", "done", Some(300), Some(360))],
         );
         pick(&rig, 1, cx);
-        let qa: StepId = serde_json::from_value(json!("qa")).expect("a step id");
-        rig.shell
-            .update_in(cx, |shell, _, cx| shell.pick_step(qa, cx));
+        cx.simulate_keystrokes("g");
         let row = cx
-            .debug_bounds("rail-run-p1/impl#2")
+            .debug_bounds("rail-run-p1/impl#1")
             .expect("the row is drawn");
 
         cx.simulate_click(row.center(), gpui::Modifiers::none());
 
-        let picked = cx.update(|_, cx| rig.shell.read(cx).picked_step.clone());
-        let impl_step: StepId = serde_json::from_value(json!("impl")).expect("a step id");
-        assert_eq!(picked, Some(impl_step));
+        let step: StepId = serde_json::from_value(json!("impl")).expect("a step id");
+        assert_eq!(
+            rig.answers.try_recv().ok(),
+            Some(AskAnswer {
+                action: Some(AnswerAction::GoToStep { step }),
+                ..base(one.id)
+            })
+        );
     }
 
     #[gpui::test]

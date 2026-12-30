@@ -8,7 +8,7 @@ use gpui::{
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
-use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView, RunState, StepId, Stuck};
+use pb_proto::{PatchId, PatchStatus, PatchSummary, PatchView, RunState, Stuck};
 use pb_theme::{Appearance, SPACE_1, SPACE_2, SPACE_4, SPACE_6, Theme};
 
 use gpui::prelude::FluentBuilder as _;
@@ -1310,7 +1310,6 @@ fn graph_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
         .gap(px(SPACE_2))
         .child(match sample_view() {
             Ok(view) => WorkflowGraph::new(page_graph(&view))
-                .picked(StepId::new("resolve").ok())
                 .theme(theme.clone())
                 .into_any_element(),
             // A broken sample shows plainly, never as another graph.
@@ -1319,7 +1318,6 @@ fn graph_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement {
                 .child(format!("the sample workflow does not parse: {error}"))
                 .into_any_element(),
         })
-        .child(WorkflowGraph::new(page_graph(&session_view())).theme(theme.clone()))
         .into_any_element()
 }
 
@@ -1625,18 +1623,6 @@ fn dock_specimen(s: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElem
         .h(px(pb_theme::SIZE_PATCH_LIST * 3.0))
         .child(shell.clone())
         .into_any_element()
-}
-
-/// A session phase: no graph, so the panel says so in one line.
-fn session_view() -> PatchView {
-    PatchView {
-        summary: sample(3, "the-patch-page", PatchStatus::Running),
-        steps: Vec::new(),
-        edges_taken: Vec::new(),
-        graph: None,
-        asks: Vec::new(),
-        terminals: Vec::new(),
-    }
 }
 
 /// A made-up patch for the gallery, never one from the daemon.

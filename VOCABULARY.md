@@ -233,7 +233,7 @@ A plain `$SHELL` in the patch's workdir, on its branch, that the person opens wi
 Code: `terminal.open {patch, kind: shell}`, `terminal.close`, `TerminalKind::Shell`. _Avoid:_ console, scratch terminal, agent tab.
 
 **Preview tab**
-The one tab, in italics at the end of the patch page's tab bar, that shows a run that is over, opened from the graph or the Runs list. The next one opened replaces it; its × or ⌘W closes it, unless it is the only tab. A live run has a run tab instead, which takes the preview's place if the run goes live again.
+The one tab, in italics at the end of the patch page's tab bar, that shows a run that is over, opened from the Runs list. The next one opened replaces it; its × or ⌘W closes it, unless it is the only tab. A live run has a run tab instead, which takes the preview's place if the run goes live again.
 Code: `TabKind::Preview`. _Avoid:_ temporary tab, peek, ended tab.
 
 **Handoff tab**
