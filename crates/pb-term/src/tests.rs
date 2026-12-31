@@ -1391,6 +1391,47 @@ fn mouse_reports_follow_the_programs_mode() {
     );
 }
 
+#[test]
+fn a_program_that_asks_for_the_mouse_in_pixels_gets_the_middle_of_the_cell() {
+    use MouseAction::*;
+    use MouseButton::*;
+    let pixels = "\x1b[?1003h\x1b[?1016h";
+
+    assert_eq!(
+        mouse_sent(pixels, click(Left, Press, 10, 5)),
+        (true, text("\x1b[<0;84;88M"))
+    );
+    assert_eq!(
+        mouse_sent(pixels, click(Left, Release, 10, 5)),
+        (true, text("\x1b[<0;84;88m"))
+    );
+    assert_eq!(
+        mouse_sent(pixels, click(Motionless, Move, 39, 9)),
+        (true, text("\x1b[<35;316;152M")),
+        "the last cell"
+    );
+    assert_eq!(
+        mouse_sent(pixels, click(WheelDown, Press, 0, 0)),
+        (true, text("\x1b[<65;4;8M"))
+    );
+}
+
+#[test]
+fn clicks_reach_the_program_before_the_cell_size_is_known() {
+    let (out, written) = output();
+    let size = GridSize {
+        cell_width: 0,
+        cell_height: 0,
+        ..SIZE
+    };
+    let mut terminal = Terminal::new(size, &dark(), out);
+    show(&mut terminal, "\x1b[?1000h\x1b[?1006h");
+
+    terminal.mouse(click(MouseButton::Left, MouseAction::Press, 4, 2));
+
+    assert_eq!(replies(&written), ["\x1b[<0;5;3M"]);
+}
+
 /// A pane in a test window, drawn once so its bounds are known, and what it writes.
 fn pane_window(
     cx: &mut gpui::TestAppContext,
@@ -2158,4 +2199,38 @@ fn a_drag_that_ends_on_a_blank_line_copies_no_line_break_after_the_text() {
             );
         }
     }
+}
+
+#[test]
+fn a_program_that_asks_hears_whether_the_theme_is_dark() {
+    for (palette, answer) in [
+        (Palette::dark(), "\x1b[?997;1n"),
+        (Palette::light(), "\x1b[?997;2n"),
+    ] {
+        let (mut terminal, out) = screen(&palette);
+
+        show(&mut terminal, "\x1b[?996n");
+
+        assert_eq!(replies(&out), [answer]);
+    }
+}
+
+#[test]
+fn a_theme_change_reaches_the_program_that_asked_for_it() {
+    let (mut terminal, out) = screen(&dark());
+
+    terminal.set_palette(&Palette::light());
+    assert_eq!(replies(&out), [""; 0], "it did not ask");
+
+    show(&mut terminal, "\x1b[?2031h");
+    terminal.set_palette(&Palette::dark());
+    assert_eq!(replies(&out), ["\x1b[?997;1n"]);
+    terminal.set_palette(&Palette::light());
+    assert_eq!(replies(&out), ["\x1b[?997;2n"]);
+    show(&mut terminal, "\x1b[?996n");
+    assert_eq!(replies(&out), ["\x1b[?997;2n"], "a later query agrees");
+
+    show(&mut terminal, "\x1b[?2031l");
+    terminal.set_palette(&Palette::dark());
+    assert_eq!(replies(&out), [""; 0], "it stopped asking");
 }
