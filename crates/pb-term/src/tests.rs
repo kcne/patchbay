@@ -2126,14 +2126,13 @@ fn the_mouse_is_the_persons_again_once_reports_stop() {
     }
 }
 
+/// 2,046 bytes is the longest address libghostty's parser takes.
 #[test]
-fn a_very_long_osc8_address_is_still_a_link() {
+fn the_longest_osc8_address_ghostty_reads_is_kept_whole() {
     let (mut terminal, _) = screen(&dark());
-    let uri = format!("https://example.com/{}", "a".repeat(5000));
-    show(
-        &mut terminal,
-        &format!("\x1b]8;;{uri}\x1b\\here\x1b]8;;\x1b\\"),
-    );
+    let start = "https://example.com/";
+    let uri = format!("{start}{}", "a".repeat(2046 - start.len()));
+    show(&mut terminal, &format!("\x1b]8;;{uri}\x1b\\here"));
 
     let link = terminal.link_at(at(0, 1)).map(|link| link.uri);
 
