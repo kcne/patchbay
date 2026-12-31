@@ -473,6 +473,27 @@ fn an_older_test_that_changed_needs_checking() {
 }
 
 #[test]
+fn an_edit_is_not_hidden_by_an_identical_test_elsewhere() {
+    let original = "#[test]\nfn same() {\n    assert_eq!(1, 1);\n}\n";
+    let fixture = Fixture::new();
+    git(&fixture.root(), &["switch", "-q", "main"]);
+    fixture.write("tools/xtask/tests/a.rs", original);
+    fixture.write("tools/xtask/tests/b.rs", original);
+    fixture.commit();
+    git(&fixture.root(), &["switch", "-q", "-C", "pb/481-thing"]);
+    fixture.write("tools/xtask/tests/a.rs", "#[test]\nfn same() {}\n");
+    fixture.write("tools/xtask/tests/b.rs", &format!("// A comment.\n{original}"));
+    fixture.commit();
+
+    let packet = fixture.packet();
+
+    assert!(
+        outside_the_fold(&packet).contains("Older tests were edited or removed: `same`."),
+        "{packet}"
+    );
+}
+
+#[test]
 fn try_it_sits_between_the_check_and_the_fold() {
     let fixture = Fixture::new();
     fixture.write(
