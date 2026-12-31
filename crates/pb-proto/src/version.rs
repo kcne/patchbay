@@ -67,7 +67,7 @@ impl ProtocolVersion {
     /// Whether a daemon on this version has all a `client` asks of it: the
     /// same major, and no lower minor.
     pub fn serves(&self, client: &Self) -> bool {
-        todo!("serves {client}")
+        self.major == client.major && self.minor >= client.minor
     }
 }
 
