@@ -78,7 +78,11 @@ pub(super) enum Inbox {
     /// [`Self::List`] has it.
     Shown(PatchSummary, oneshot::Sender<PatchSummary>),
     /// A client starts a patch.
-    Start(PatchStart, By, oneshot::Sender<Result<PatchId, RpcError>>),
+    Start(
+        PatchStart,
+        (By, Option<PatchId>),
+        oneshot::Sender<Result<PatchId, RpcError>>,
+    ),
     /// A start passed its checks and waits for its name.
     Checked(
         Box<opening::Checked>,
@@ -575,7 +579,7 @@ pub(super) async fn keep(
                 registry.complete(&mut row);
                 let _ = reply.send(registry.shown(row));
             }
-            Inbox::Start(params, by, reply) => registry.check(params, by, reply),
+            Inbox::Start(params, starter, reply) => registry.check(params, starter, reply),
             Inbox::Checked(checked, reply) => {
                 let _ = reply.send(registry.open(*checked).await);
             }
@@ -690,18 +694,31 @@ impl Registry {
     fn check(
         &mut self,
         params: PatchStart,
-        by: By,
+        (by, parent): (By, Option<PatchId>),
         reply: oneshot::Sender<Result<PatchId, RpcError>>,
     ) {
         if self.stopping {
             return drop(reply.send(Err(shutting_down())));
+        }
+        // One level, so patches can't multiply on their own (D53).
+        let started_by_one = parent
+            .and_then(|parent| self.shapes.get(&parent))
+            .is_some_and(|shape| shape.parent.is_some());
+        if started_by_one {
+            return drop(
+                reply.send(Err(refused(
+                    "this patch was started by another patch's Conductor, so its own can't \
+                 start patches: tell the person, who can"
+                        .to_string(),
+                ))),
+            );
         }
         reap(&mut self.checks);
         let (inbox, ending) = (self.tools.inbox.clone(), self.checks_ending.clone());
         self.checks.spawn(async move {
             let checked = tokio::task::spawn_blocking({
                 let ending = ending.clone();
-                move || opening::check(params, by, &ending)
+                move || opening::check(params, (by, parent), &ending)
             })
             .await
             .map_err(|error| internal(format!("the start broke: {error}")))
@@ -2723,6 +2740,7 @@ mod tests {
                 branch: Branch::new("pb/rate-limit"),
                 autonomy: Autonomy::Manual,
                 by: pb_core::By::Person,
+                parent: None,
                 at: at(0),
             },
             PatchEvent::PhaseStarted {

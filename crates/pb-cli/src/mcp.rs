@@ -70,7 +70,8 @@ struct StartInput {
     brief: String,
     /// A workflow's id in the repo's `.patchbay/workflows/`; one Claude Code session otherwise.
     workflow: Option<String>,
-    /// The repo's path; the session's working directory otherwise.
+    /// The repo's path. Without it: your patch's repo when you are a patch's
+    /// Conductor, else the session's working directory.
     repo: Option<String>,
     /// The patch's name; a slug of the brief otherwise.
     name: Option<String>,
@@ -279,6 +280,11 @@ impl ServerHandler for Tools {
     }
 }
 
+/// What a patch's Conductor is told `start` does.
+const CONDUCTORS_START: &str = "Starts a new patch on a brief, only when the person asks. The \
+brief is all it gets: uncommitted work in your workdir is not carried over. To run a workflow \
+on your own patch use `follow_up`.";
+
 /// The tools, `title` only for a patch's Conductor. Elsewhere a tool that takes
 /// a patch must be told which, and the main Conductor's `start` which repo.
 fn tool_list(conductor: Option<&Conductor>) -> Vec<Tool> {
@@ -352,6 +358,10 @@ fn tool_list(conductor: Option<&Conductor>) -> Vec<Tool> {
         ),
     ];
     if conductor.is_some_and(|conductor| conductor.patch.is_some()) {
+        tools
+            .iter_mut()
+            .filter(|tool| tool.name == "start")
+            .for_each(|tool| tool.description = Some(CONDUCTORS_START.into()));
         tools.push(Tool::new(
             "title",
             "Titles your patch in 3 to 6 words.",
@@ -411,13 +421,6 @@ fn call(
     // A Conductor that names no patch means its own; the main one has none.
     let own = conductor.and_then(|conductor| conductor.patch.as_deref());
     let main = conductor.is_some_and(Conductor::is_main);
-    if name == "start" && own.is_some() {
-        return Err(
-            "`start` opens a new patch, which stays the person's; to run a workflow \
-             on your own patch use `follow_up`"
-                .to_string(),
-        );
-    }
     let arguments = Value::Object(arguments);
     let patch_id = |client: &mut Client, word: Option<String>| {
         let word = word
@@ -440,9 +443,14 @@ fn call(
             handoff(client, id, &input.run)
         }
         "start" => {
-            let input: StartInput = read(arguments)?;
-            if conductor.is_some() && input.repo.is_none() {
+            let mut input: StartInput = read(arguments)?;
+            if main && input.repo.is_none() {
                 return Err("bad arguments: missing field `repo`".to_string());
+            }
+            // A patch's Conductor runs in its patch's worktree: what it means
+            // is the repo.
+            if let (None, Some(own)) = (&input.repo, own) {
+                input.repo = Some(repo_of(client, own)?);
             }
             start(client, input)
         }
@@ -628,6 +636,18 @@ pub(crate) fn inside_a_run() -> bool {
     ["PATCHBAY_RUN", "PATCHBAY_TOKEN"]
         .iter()
         .any(|name| set(name).is_some())
+}
+
+/// The repo of the patch `patch` names.
+fn repo_of(client: &mut Client, patch: &str) -> Result<String, String> {
+    let id = patch_named(client, patch)?;
+    let list: PatchList = client.call(Method::PatchList).map_err(|e| e.to_string())?;
+    list.patches
+        .into_iter()
+        .find(|row| row.id == id)
+        .map(|row| row.repo)
+        .filter(|repo| !repo.is_empty())
+        .ok_or_else(|| "your patch names no repo: pass `repo`".to_string())
 }
 
 fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {

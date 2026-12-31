@@ -205,6 +205,9 @@ enum StoredEvent {
         /// patches then.
         #[serde(default = "person")]
         by: StoredBy,
+        /// Missing in a log written before #527: no Conductor started it.
+        #[serde(default)]
+        parent: Option<PatchId>,
         at: Timestamp,
     },
     PhaseStarted {
@@ -863,6 +866,7 @@ impl From<&PatchEvent> for StoredEvent {
                 branch,
                 autonomy,
                 by,
+                parent,
                 at,
             } => Self::PatchOpened {
                 patch: *patch,
@@ -881,6 +885,7 @@ impl From<&PatchEvent> for StoredEvent {
                 branch: branch.clone(),
                 autonomy: *autonomy,
                 by: (*by).into(),
+                parent: *parent,
                 at: *at,
             },
             PatchEvent::PhaseStarted {
@@ -1165,6 +1170,7 @@ impl StoredEvent {
                 branch,
                 autonomy,
                 by,
+                parent,
                 at,
             } => PatchEvent::PatchOpened {
                 name: match name {
@@ -1182,6 +1188,7 @@ impl StoredEvent {
                 branch,
                 autonomy,
                 by: by.into(),
+                parent,
                 at,
             },
             Self::PhaseStarted {
@@ -1699,6 +1706,7 @@ mod tests {
             branch: Branch::new("pb/x"),
             autonomy: Autonomy::Manual,
             by: crate::By::Person,
+            parent: None,
             at: Timestamp::from_second(1_800_000_000).unwrap(),
         };
 
@@ -1723,6 +1731,7 @@ mod tests {
             branch: Branch::new(branch),
             autonomy: Autonomy::Manual,
             by: crate::By::Person,
+            parent: None,
             at: Timestamp::from_second(1_800_000_000).unwrap(),
         }
     }
@@ -1786,6 +1795,7 @@ mod tests {
             branch: Branch::new("pb/rate-limit"),
             autonomy: Autonomy::Manual,
             by: crate::By::Person,
+            parent: None,
             at,
         };
         let ready = PatchEvent::WorkdirReady {

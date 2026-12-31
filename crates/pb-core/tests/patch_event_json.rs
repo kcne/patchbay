@@ -474,6 +474,7 @@ fn first_events() -> Vec<PatchEvent> {
             branch: branch(),
             autonomy: Autonomy::Manual,
             by: pb_core::By::Person,
+            parent: None,
             at: at(0),
         },
         phase_started(),
@@ -861,6 +862,7 @@ fn feature_log() -> (Vec<PatchEvent>, pb_core::PatchState) {
             branch: branch(),
             autonomy: Autonomy::Manual,
             by: pb_core::By::Person,
+            parent: None,
             now: at(0),
         },
         PatchCommand::WorkdirReady {
@@ -1137,6 +1139,7 @@ fn a_reused_branch_is_stored_in_the_patchs_workdir() {
         branch: Branch::new("topic"),
         autonomy: Autonomy::Auto,
         by: pb_core::By::Person,
+        parent: None,
         at: Timestamp::UNIX_EPOCH,
     };
 

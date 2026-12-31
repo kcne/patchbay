@@ -122,6 +122,7 @@ struct Identity {
     workdir: PathBuf,
     branch: Branch,
     reused_branch: bool,
+    parent: Option<PatchId>,
 }
 
 /// A run answered before the workdir was ready: its step, the ask it
@@ -341,6 +342,8 @@ pub enum PatchCommand {
         branch: Branch,
         autonomy: Autonomy,
         by: By,
+        /// The patch whose Conductor starts it (D53).
+        parent: Option<PatchId>,
         now: Timestamp,
     },
     /// `by` gives the open patch its title (D53): one line of 1 to 80
@@ -546,6 +549,8 @@ pub enum PatchEvent {
         branch: Branch,
         autonomy: Autonomy,
         by: By,
+        /// The patch whose Conductor started this one (D53).
+        parent: Option<PatchId>,
         at: Timestamp,
     },
     /// A phase started, its driver pinned in full: a workflow's whole graph
@@ -1257,6 +1262,7 @@ impl Decider for Patch {
                 branch,
                 autonomy,
                 by,
+                parent,
                 now,
             } => {
                 let opened = PatchEvent::PatchOpened {
@@ -1267,6 +1273,7 @@ impl Decider for Patch {
                     branch: branch.clone(),
                     autonomy: *autonomy,
                     by: *by,
+                    parent: *parent,
                     at: *now,
                 };
                 open(driver, opened, *now)
@@ -1521,6 +1528,11 @@ impl PatchState {
     /// The edges the current phase took, in order, repeats kept.
     pub fn edges_taken(&self) -> &[EdgeId] {
         &self.edges
+    }
+
+    /// The patch whose Conductor started this one, if one did (D53).
+    pub fn parent(&self) -> Option<PatchId> {
+        self.identity.as_ref().and_then(|identity| identity.parent)
     }
 
     /// Whether the patch works on a branch that was there before it.
@@ -2535,6 +2547,7 @@ impl PatchState {
                 brief,
                 workdir,
                 branch,
+                parent,
                 ..
             } => {
                 self.opened = true;
@@ -2549,6 +2562,7 @@ impl PatchState {
                     workdir: path.clone(),
                     branch: branch.clone(),
                     reused_branch,
+                    parent: *parent,
                 });
             }
             // The ask it opens holds the want back.

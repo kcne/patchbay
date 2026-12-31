@@ -43,6 +43,8 @@ pub(super) struct Shape {
     graph: Option<GraphView>,
     /// Whether the patch's branch was there before it, so a delete keeps it.
     pub(super) reused_branch: bool,
+    /// The patch whose Conductor started this one, if one did (D53).
+    pub(super) parent: Option<PatchId>,
     /// The patch's own terminals, oldest first.
     terminals: Vec<PatchTerminalView>,
     /// Every run the patch spawned, in any phase, with where its valid
@@ -130,6 +132,7 @@ pub(super) fn shape(
         edges_taken: taken_edges(workflow, state),
         graph: driver.workflow().map(graph),
         reused_branch: state.reuses_branch(),
+        parent: state.parent(),
         terminals: state
             .patch_terminals()
             .iter()
@@ -309,6 +312,7 @@ harness = "claude-code"
                 branch: Branch::new("pb/rate-limit"),
                 autonomy: Autonomy::Manual,
                 by: pb_core::By::Person,
+                parent: None,
                 at: at(0),
             },
             PatchEvent::PhaseStarted {
