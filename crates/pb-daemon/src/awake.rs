@@ -27,17 +27,27 @@ impl Awake {
         }
     }
 
-    /// Starts or ends the hold when `wanted` changes. A program that can't run
-    /// is a log line, tried again the next time work starts.
+    /// Starts or ends the hold when `wanted` changes, and replaces one that
+    /// something else ended. A program that can't run is a log line, tried
+    /// again the next time work starts.
     pub(crate) fn keep(&mut self, wanted: bool) {
-        if wanted == self.wanted {
-            return;
-        }
-        self.wanted = wanted;
+        let was_wanted = std::mem::replace(&mut self.wanted, wanted);
         if !wanted {
             self.release();
-            return;
+        } else if !was_wanted || self.ended() {
+            self.hold();
         }
+    }
+
+    /// Whether the hold's process is gone, though nothing here ended it.
+    fn ended(&mut self) -> bool {
+        self.child
+            .as_mut()
+            .is_some_and(|child| matches!(child.try_wait(), Ok(Some(_))))
+    }
+
+    fn hold(&mut self) {
+        self.child = None;
         let Some(program) = &self.program else {
             return;
         };
