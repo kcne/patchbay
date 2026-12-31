@@ -4,8 +4,6 @@ use pb_theme::Terminal as Palette;
 
 use gpui::Focusable as _;
 
-use alacritty_terminal::term::TermMode;
-
 use super::*;
 
 const SIZE: GridSize = GridSize {
@@ -1675,9 +1673,16 @@ fn typing_in_the_pane_writes_to_the_output(cx: &mut gpui::TestAppContext) {
 fn x10_reports_the_last_cell_it_can() {
     let report = click(MouseButton::Left, MouseAction::Press, 222, 2);
 
-    let bytes = crate::input::encode_mouse(report, TermMode::MOUSE_REPORT_CLICK);
+    let (mut terminal, out) = screen(&dark());
+    show(&mut terminal, "\x1b[?1000h");
+    terminal.resize(GridSize {
+        columns: 240,
+        ..SIZE
+    });
+    terminal.mouse(report);
 
-    assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', 32, 255, 35]));
+    let sent: Vec<Vec<u8>> = out.try_iter().collect();
+    assert_eq!(sent, [vec![0x1b, b'[', b'M', 32, 255, 35]]);
 }
 
 // --- smooth scrolling (#448) ---
@@ -1955,4 +1960,68 @@ fn the_title_is_the_one_the_program_sets() {
 
     show(&mut terminal, "\x1b]2;\x07");
     assert_eq!(terminal.title(), None);
+}
+
+// --- libghostty-vt (#504) ---
+
+/// The whole suite above runs on the engine the manifest names.
+#[test]
+fn the_terminal_tests_pass_on_ghostty() {
+    let manifest = include_str!("../Cargo.toml");
+
+    assert!(manifest.contains("libghostty-vt"));
+    assert!(!manifest.contains("alacritty_terminal.workspace"));
+}
+
+/// Claude Code asks for the protocol, then pushes "disambiguate escape codes".
+#[test]
+fn claude_codes_kitty_keys_are_encoded() {
+    let keys = [
+        (key(KeyCode::Enter).shift(), "\x1b[13;2u"),
+        (key(KeyCode::Enter), "\r"),
+        (key(KeyCode::Escape), "\x1b[27u"),
+        (ch('c').ctrl(), "\x1b[99;5u"),
+        (ch('o').ctrl(), "\x1b[111;5u"),
+        (key(KeyCode::Tab).shift(), "\x1b[9;2u"),
+        (key(KeyCode::Backspace), "\x7f"),
+        (key(KeyCode::Up), "\x1b[A"),
+        (ch('a'), "a"),
+        (ch('?').shift(), "?"),
+    ];
+
+    for (key, expected) in keys {
+        assert_eq!(sent("\x1b[?u\x1b[>1u", &key), text(expected), "{key:?}");
+    }
+}
+
+#[test]
+fn a_query_from_the_program_is_answered() {
+    let (mut terminal, out) = screen(&dark());
+
+    show(&mut terminal, "ab\x1b[c\x1b[5n\x1b[6n");
+
+    assert_eq!(replies(&out), ["\x1b[?6c", "\x1b[0n", "\x1b[1;3R"]);
+}
+
+#[test]
+fn selection_copies_the_same_text() {
+    let (mut terminal, _) = screen(&dark());
+    let wrapped = "w".repeat(45);
+    show(
+        &mut terminal,
+        &format!("one   \r\n\r\n  漢字 é\r\n{wrapped}\r\n(src/a.rs) end"),
+    );
+
+    terminal.select_start(at(0, 0), SelectionKind::Simple);
+    terminal.select_to(at(4, 39));
+    assert_eq!(
+        terminal.selection_text(),
+        Some(format!("one\n\n  漢字 é\n{wrapped}"))
+    );
+
+    terminal.select_start(at(5, 3), SelectionKind::Word);
+    assert_eq!(terminal.selection_text().as_deref(), Some("src/a.rs"));
+
+    terminal.select_start(at(4, 1), SelectionKind::Line);
+    assert_eq!(terminal.selection_text(), Some(format!("{wrapped}\n")));
 }
