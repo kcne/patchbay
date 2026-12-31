@@ -1404,6 +1404,18 @@ fn toolbar_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElement
         .patch(repo, "The window toolbar", "pb/458-window-toolbar")
         .asks(1)
         .theme(theme.clone()),
+        Toolbar::new(Link::Reconnecting {
+            why: "the daemon speaks protocol 0.13.0, this client 0.14.0; \
+                  restart it with `patchbay daemon restart`"
+                .into(),
+        })
+        .patch(
+            repo,
+            "Refuse a daemon older than the client's protocol",
+            "pb/359-refuse-old-daemon",
+        )
+        .asks(1)
+        .theme(theme.clone()),
     ];
     div()
         .flex()
