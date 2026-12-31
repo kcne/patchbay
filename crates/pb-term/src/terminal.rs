@@ -27,9 +27,12 @@ const SYNC_TIMEOUT: Duration = Duration::from_millis(150);
 const SYNC_BEGIN: &[u8] = b"\x1b[?2026h";
 const SYNC_END: &[u8] = b"\x1b[?2026l";
 
-/// The line limit of the history. libghostty drops whole pages of up to about a thousand
-/// lines to stay under it, so this keeps at least 10,000.
-const SCROLLBACK_LINES: usize = 12_000;
+/// The lines of history a person can scroll through.
+const SCROLLBACK_LINES: usize = 10_000;
+
+/// libghostty's own limit. It drops whole pages of up to about a thousand lines to stay
+/// under it, so this keeps at least [`SCROLLBACK_LINES`].
+const KEPT_LINES: usize = 12_000;
 
 /// The smallest grid: a wide character needs two columns.
 const MIN_COLUMNS: u16 = 2;
@@ -159,7 +162,7 @@ impl Engine {
             size.cell_height.into(),
         )?;
         // Lines are the only limit: `None` would be Ghostty's few hundred kilobytes.
-        vt.set_scrollback_max_lines(Some(SCROLLBACK_LINES))?
+        vt.set_scrollback_max_lines(Some(KEPT_LINES))?
             .set_scrollback_max_bytes(Some(usize::MAX))?;
         // A full-screen program with no mouse mode gets the wheel as arrows.
         vt.set_default_mode(Mode::ALT_SCROLL, true)?
@@ -368,7 +371,10 @@ impl Terminal {
         }
         self.rebuilt.clear();
         // An error leaves rows as they were, so the next frame rebuilds them all.
-        if self.build_rows(history - offset, full, output).is_err() {
+        if self
+            .build_rows(self.lines_above() - offset, full, output)
+            .is_err()
+        {
             self.all_dirty = true;
         }
 
@@ -452,10 +458,15 @@ impl Terminal {
         Ok(())
     }
 
+    /// The lines kept above the live screen: where it starts in the grid.
+    fn lines_above(&self) -> usize {
+        self.engine.vt.scrollback_rows().unwrap_or(0)
+    }
+
     /// The lines of history above the live screen, and how many of them the view is
     /// scrolled back.
     fn scroll_position(&self) -> (usize, usize) {
-        let history = self.engine.vt.scrollback_rows().unwrap_or(0);
+        let history = self.lines_above().min(SCROLLBACK_LINES);
         let offset = self
             .engine
             .vt
@@ -504,6 +515,7 @@ impl Terminal {
     /// After output: the selection moves with the grid or is dropped, and the hovered link
     /// is looked up again under the pointer.
     fn follow_output(&mut self) {
+        self.keep_in_history();
         if let Some(selection) = self.selection.as_mut()
             && !selection.follow(&mut self.engine.vt)
         {
@@ -531,7 +543,24 @@ impl Terminal {
         // libghostty counts up as negative.
         let delta = -(lines as isize);
         let _ = self.engine.vt.scroll_viewport(ScrollViewport::Delta(delta));
+        self.keep_in_history();
         self.all_dirty = true;
+    }
+
+    /// Brings a view that is further back than the history shown onto its top.
+    fn keep_in_history(&mut self) {
+        let offset = self
+            .engine
+            .vt
+            .scrollbar()
+            .map_or(0, |bar| bar.total.saturating_sub(bar.offset + bar.len));
+        let beyond = usize::try_from(offset)
+            .unwrap_or(0)
+            .saturating_sub(SCROLLBACK_LINES);
+        if beyond > 0 {
+            let down = ScrollViewport::Delta(beyond as isize);
+            let _ = self.engine.vt.scroll_viewport(down);
+        }
     }
 
     /// Scrolls the view by `lines`, which may end between two lines; clamped to the
@@ -706,7 +735,7 @@ impl Terminal {
 
     /// `point` inside the grid.
     fn grid_at(&self, point: Point) -> At {
-        let history = i64::try_from(self.scroll_position().0).unwrap_or(0);
+        let history = i64::try_from(self.lines_above()).unwrap_or(0);
         let bottom = history + i64::from(self.size.rows) - 1;
         let line = (history + i64::from(point.row)).clamp(0, bottom);
         (
@@ -717,7 +746,7 @@ impl Terminal {
 
     /// The link under `point` and the cells it covers.
     fn link_span(&self, point: Point) -> Option<LinkSpan> {
-        let bottom = self.scroll_position().0 + usize::from(self.size.rows) - 1;
+        let bottom = self.lines_above() + usize::from(self.size.rows) - 1;
         let bottom = u32::try_from(bottom).unwrap_or(u32::MAX);
         LinkSpan::find(
             &self.engine.vt,

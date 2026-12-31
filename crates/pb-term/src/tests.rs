@@ -2060,5 +2060,10 @@ fn history_is_kept_up_to_its_limit() {
     show(&mut terminal, &numbered(30_000));
 
     let history = terminal.frame().scrollbar.map_or(0, |s| s.history);
-    assert!((10_000..=12_000).contains(&history), "{history}");
+    assert_eq!(history, 10_000);
+
+    // New output does not carry a view at the top past it.
+    terminal.scroll(20_000);
+    show(&mut terminal, &"\r\nmore".repeat(500));
+    assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(10_000));
 }
