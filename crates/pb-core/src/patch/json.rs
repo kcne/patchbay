@@ -205,8 +205,9 @@ enum StoredEvent {
         /// patches then.
         #[serde(default = "person")]
         by: StoredBy,
-        /// Missing in a log written before #527: no Conductor started it.
-        #[serde(default)]
+        /// Written only when a Conductor started the patch, unlike the other
+        /// options: missing, as in every log before #527, means none did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         parent: Option<PatchId>,
         at: Timestamp,
     },

@@ -13540,7 +13540,7 @@ fn the_conductor_acting_on_another_patch_is_other_patch() {
 }
 
 #[test]
-fn the_conductor_cannot_close_pause_or_start() {
+fn the_conductor_cannot_close_or_pause() {
     let fixture = waiting_fixture();
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -13555,7 +13555,6 @@ fn the_conductor_cannot_close_pause_or_start() {
     };
 
     let calls = [
-        Method::PatchStart(fixture.start_params(&shell_flow("true"), "another")),
         Method::PatchPause { patch },
         Method::PatchResume { patch },
         Method::PatchReopen { patch },
