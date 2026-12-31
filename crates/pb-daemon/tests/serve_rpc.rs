@@ -17316,3 +17316,85 @@ fn qa_a_patch_closed_while_paused_reads_back_closed_and_reopens_unpaused() {
     assert_eq!(main.listed(&patch).status, PatchStatus::NeedsYou);
     or_panic(main.answer(ask, continue_on()), "ask.answer");
 }
+
+// A patch's Conductor starts new patches (#527, D53).
+
+/// A patch waiting at its ask whose Conductor heard the person since it was
+/// woken by a note.
+fn asked_by_the_person() -> (Fixture, Daemon, Client, String) {
+    let (fixture, daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let refused = conductor.refusal_of(rerun(ask));
+    assert!(refused.message.contains("note"), "{refused:?}");
+    type_into_conductor(&fixture, &mut client, &patch, "start another");
+    (fixture, daemon, client, patch)
+}
+
+/// What `patch`'s Conductor gets for starting a patch on `brief`, once the
+/// daemon has heard the person type.
+fn started_by(fixture: &Fixture, patch: &str, brief: &str) -> String {
+    let mut conductor = fixture.as_conductor(patch);
+    let params = fixture.start_params(&shell_flow("true"), brief);
+    eventually("the person's turn may start a patch", || {
+        conductor.start(params.clone()).ok()
+    })
+}
+
+/// `patch`'s `PatchOpened`.
+fn opened(fixture: &Fixture, patch: &str) -> Value {
+    events_named(fixture, patch, "PatchOpened").remove(0)
+}
+
+#[test]
+fn a_conductor_starts_a_patch_when_the_person_asked() {
+    let (fixture, _daemon, mut client, patch) = asked_by_the_person();
+
+    let child = started_by(&fixture, &patch, "add a flag");
+
+    assert_eq!(opened(&fixture, &child)["by"]["kind"], "conductor");
+    client.ask_of(&child);
+}
+
+#[test]
+fn a_patch_a_conductor_started_records_its_parent() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+
+    let child = started_by(&fixture, &patch, "two");
+
+    assert_eq!(opened(&fixture, &child)["parent"], patch.as_str());
+    assert_eq!(opened(&fixture, &patch)["parent"], Value::Null);
+}
+
+#[test]
+fn a_conductor_woken_by_a_note_cannot_start_a_patch() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let mut conductor = fixture.as_conductor(&patch);
+    let params = fixture.start_params(&shell_flow("true"), "add a flag");
+
+    let error = conductor.refusal_of(Method::PatchStart(params));
+
+    assert!(error.message.contains("note"), "{error:?}");
+    assert_eq!(client.list().len(), 1);
+}
+
+#[test]
+fn a_patch_with_a_parent_cannot_start_patches() {
+    let fixture = waiting_fixture();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let child = started_by(&fixture, &patch, "two");
+    client.ask_of(&child);
+    let params = fixture.start_params(&shell_flow("true"), "three");
+    let mut conductor = fixture.as_conductor(&child);
+
+    let error = conductor.refusal_of(Method::PatchStart(params.clone()));
+
+    assert!(error.message.contains("started by"), "{error:?}");
+    assert_eq!(client.list().len(), 2);
+    drop(daemon);
+}

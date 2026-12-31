@@ -1051,19 +1051,39 @@ fn a_conductor_asked_to_run_a_workflow_is_pointed_at_follow_up() {
     let mut host = fixture.conductor(&patch);
 
     let listed = host.call("tools/list", json!({}));
-    let refused = host.tool_result("start", json!({"brief": "run ship-light"}));
 
-    let follow_up = listed["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|tool| tool["name"] == "follow_up")
-        .cloned()
+    let description = |name: &str| {
+        listed["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|tool| tool["name"] == name)
+            .and_then(|tool| tool["description"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(description("follow_up").contains("workflow"), "{listed}");
+    let start = description("start");
+    assert!(start.contains("`follow_up`"), "{start}");
+    assert!(start.contains("uncommitted"), "{start}");
+}
+
+#[test]
+fn a_conductors_start_with_no_repo_uses_its_patchs_repo() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+
+    let result = host.tool_result("start", json!({"brief": "add a --json flag"}));
+
+    done(&result);
+    let child = result["structuredContent"]["patch"]
+        .as_str()
         .unwrap_or_default();
-    let described = follow_up["description"].as_str().unwrap_or_default();
-    assert!(described.contains("workflow"), "{described}");
-    let text = error_text(&refused);
-    assert!(text.contains("`follow_up`"), "{text}");
+    assert_eq!(
+        row_of(&mut host, child)["repo"],
+        row_of(&mut host, &patch)["repo"],
+    );
 }
 
 /// qa (#442): the command a refused follow-up spells out must be one the

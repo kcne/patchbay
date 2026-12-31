@@ -1190,3 +1190,19 @@ fn an_opened_event_without_by_reads_as_a_persons() {
 
     assert_eq!(read(stored), opened);
 }
+
+/// #527: the patch whose Conductor started it.
+#[test]
+fn an_opened_events_parent_round_trips_and_a_missing_one_reads_as_none() {
+    let none = first_events().remove(0).to_json();
+    let mut with = none.clone();
+    with["by"] = serde_json::json!({"kind": "conductor"});
+    with["parent"] = serde_json::json!("00000000-0000-0000-0000-000000000009");
+
+    let mut without = none.clone();
+    without.as_object_mut().unwrap().remove("parent");
+
+    assert_eq!(none["parent"], serde_json::Value::Null, "{none}");
+    assert_eq!(read(with.clone()).to_json(), with);
+    assert_eq!(read(without).to_json(), none);
+}
