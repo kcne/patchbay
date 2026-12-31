@@ -1,6 +1,8 @@
-//! `cargo xtask packet`: what a person needs to decide a merge, as the block
-//! of Markdown a pull request carries.
+//! `cargo xtask packet`: the lower half of a pull request's description. What
+//! a person must check before merging and how to try it, then the details for
+//! reviewers, folded.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -20,8 +22,10 @@ pub struct Sources {
     pub repo: PathBuf,
 }
 
-/// The packet. A field whose source is missing or unreadable says "unknown",
-/// and no absolute path gets through: the repo is public.
+/// The packet: `## Check before merging`, `## Try it` when `.work/resolve.md`
+/// has one, and the folded details. A field whose source is missing or
+/// unreadable says "unknown", and no absolute path gets through: the repo is
+/// public.
 pub fn packet(sources: &Sources) -> String {
     let contract = sources
         .body
@@ -34,54 +38,80 @@ pub fn packet(sources: &Sources) -> String {
         .unwrap_or_default();
     let runs = issue_rows(sources);
 
-    // Findings come first: an open one is what most changes the decision.
-    let mut text = String::from("## Review packet\n\n");
-    text.push_str(&findings(&sources.worktree));
+    let report = fs::read_to_string(sources.worktree.join(".work/resolve.md")).unwrap_or_default();
+    let ledger = list(&report, "## Findings ledger");
+    let reviewed = reviewed(&sources.worktree);
+    let size = size(&sources.worktree, contract.get("Size"));
+    let acceptance = acceptance(&sources.worktree, &tests);
+    let gate = gate_result(&sources.worktree);
+
+    let mut check = Vec::new();
+    if !reviewed {
+        check.push("No review ran.".to_string());
+    }
+    match &ledger {
+        Some(items) => check.extend(
+            items
+                .iter()
+                .filter(|item| !fixed(item))
+                .map(|item| format!("Open finding: {item}")),
+        ),
+        None => check.push("The review findings are unknown.".to_string()),
+    }
+    check.extend(list(&report, "## Check before merging").unwrap_or_default());
+    check.extend(size.unmet);
+    check.extend(older_tests(&sources.worktree));
+    check.extend(acceptance.unmet);
+    check.extend(gate.unmet);
+
+    let mut text = String::from("## Check before merging\n\n");
+    if check.is_empty() {
+        text.push_str("Nothing\n");
+    }
+    for item in check {
+        text.push_str(&format!("- {item}\n"));
+    }
+    if let Some(steps) = section(&report, "## Try it") {
+        text.push_str(&format!("\n## Try it\n\n{steps}\n"));
+    }
+
+    text.push_str("\n<details>\n<summary>For reviewers</summary>\n\n");
+    text.push_str(&findings(ledger.as_deref(), reviewed));
     let lines = [
-        ("Size", size(&sources.worktree, contract.get("Size"))),
+        ("Size", size.value),
         ("Files", files(&sources.worktree, contract.get("Files"))),
-        ("Acceptance tests", acceptance(&sources.worktree, &tests)),
-        ("Gate", gate_result(&sources.worktree)),
+        ("Acceptance tests", acceptance.value),
+        ("Gate", gate.value),
         ("Runs", run_count(&runs)),
         ("Tokens", tokens(&runs)),
     ];
-    for (field, value) in lines {
-        // A trailing backslash keeps each field on its own line in Markdown.
-        text.push_str(&format!("**{field}:** {value}\\\n"));
-    }
-    text.truncate(text.trim_end_matches(['\\', '\n']).len());
-    text.push('\n');
+    let lines = lines.map(|(field, value)| format!("**{field}:** {value}"));
+    // A trailing backslash keeps each field on its own line in Markdown.
+    text.push_str(&lines.join("\\\n"));
+    text.push_str("\n\n</details>\n");
 
     redact(&text, &[&sources.worktree, &sources.repo])
 }
 
-/// The findings line, then the ledger's items, open ones first. Without a qa or
-/// inspect report the line says so, as no findings there isn't a clean review.
-fn findings(worktree: &Path) -> String {
-    let report = fs::read_to_string(worktree.join(".work/resolve.md")).unwrap_or_default();
-    let Some(items) = finding_items(&report) else {
+/// A field of the details, and what of it the person must check, if anything.
+struct Field {
+    value: String,
+    unmet: Option<String>,
+}
+
+/// The findings line, then the ledger's items, open ones first. Without a
+/// review report the line says so, as no findings there isn't a clean review.
+fn findings(items: Option<&[String]>, reviewed: bool) -> String {
+    let Some(items) = items else {
         return "**Findings:** unknown\n\n".to_string();
-    };
-    let unreviewed = if reviewed(worktree) {
-        ""
-    } else {
-        "no review ran"
     };
     // Anything not plainly fixed is shown as open.
     let (fixed, open): (Vec<&String>, Vec<&String>) = items.iter().partition(|item| fixed(item));
     if items.is_empty() {
-        let none = if unreviewed.is_empty() {
-            "none"
-        } else {
-            unreviewed
-        };
+        let none = if reviewed { "none" } else { "no review ran" };
         return format!("**Findings:** {none}\n\n");
     }
-    let note = if unreviewed.is_empty() {
-        String::new()
-    } else {
-        format!("{unreviewed}; ")
-    };
+    let note = if reviewed { "" } else { "no review ran; " };
     let mut text = format!(
         "**Findings:** {note}{} left open, {} fixed\n\n",
         open.len(),
@@ -94,8 +124,8 @@ fn findings(worktree: &Path) -> String {
     text
 }
 
-/// Whether qa or inspect left a report in `.work/`, where resolve renames them
-/// `qa-<n>.md` and `inspect-<n>.md`.
+/// Whether qa, inspect or verify left a report in `.work/`, where resolve
+/// renames the first two `qa-<n>.md` and `inspect-<n>.md`.
 fn reviewed(worktree: &Path) -> bool {
     let Ok(entries) = fs::read_dir(worktree.join(".work")) else {
         return false;
@@ -109,20 +139,33 @@ fn reviewed(worktree: &Path) -> bool {
             Some((stage, round)) if round.parse::<u32>().is_ok() => stage,
             _ => stem,
         };
-        matches!(stage, "qa" | "inspect")
+        matches!(stage, "qa" | "inspect" | "verify")
     })
 }
 
-/// The items under `## Findings ledger`, a wrapped one joined into one line;
+/// The text under `heading`, up to the next `## ` heading outside a code block;
 /// none when there is no such section or nothing is written in it.
-fn finding_items(report: &str) -> Option<Vec<String>> {
-    let mut lines = report
-        .lines()
-        .skip_while(|line| line.trim() != "## Findings ledger");
+fn section(report: &str, heading: &str) -> Option<String> {
+    let mut lines = report.lines().skip_while(|line| line.trim() != heading);
     lines.next()?;
+    let mut fenced = false;
+    let text: Vec<&str> = lines
+        .take_while(|line| {
+            fenced ^= line.trim_start().starts_with("```");
+            fenced || !line.starts_with("## ")
+        })
+        .collect();
+    let text = text.join("\n").trim_matches('\n').to_string();
+    (!text.is_empty()).then_some(text)
+}
+
+/// The list items under `heading`, a wrapped one joined into one line; none when
+/// there is no such section or nothing is written in it.
+fn list(report: &str, heading: &str) -> Option<Vec<String>> {
+    let section = section(report, heading)?;
     let mut items: Vec<String> = Vec::new();
     let mut written = false;
-    for line in lines.take_while(|line| !line.starts_with("## ")) {
+    for line in section.lines() {
         let text = line.trim();
         if text.is_empty() {
             continue;
@@ -173,7 +216,7 @@ fn changes(worktree: &Path) -> Result<Vec<(u64, u64, String)>> {
 }
 
 /// The diff against the size the issue estimated.
-fn size(worktree: &Path, estimate: Option<&String>) -> String {
+fn size(worktree: &Path, estimate: Option<&String>) -> Field {
     let estimate = estimate.map(String::as_str);
     // The added lines the issue form allows each size.
     let limit = match estimate {
@@ -183,16 +226,72 @@ fn size(worktree: &Path, estimate: Option<&String>) -> String {
     };
     let estimated = format!("estimated {}", estimate.unwrap_or("unknown"));
     let Ok(changes) = changes(worktree) else {
-        return format!("{estimated}; diff unknown");
+        return Field {
+            value: format!("{estimated}; diff unknown"),
+            unmet: None,
+        };
     };
     let added: u64 = changes.iter().map(|change| change.0).sum();
     let removed: u64 = changes.iter().map(|change| change.1).sum();
+    let mut unmet = None;
     let verdict = match limit {
-        Some(limit) if added > limit => format!(", over its {limit} added lines"),
+        Some(limit) if added > limit => {
+            unmet = Some(format!(
+                "Over size: {added} added lines, where the budget is {limit}."
+            ));
+            format!(", over its {limit} added lines")
+        }
         Some(limit) => format!(", within its {limit} added lines"),
         None => String::new(),
     };
-    format!("{estimated}; +{added} −{removed}{verdict}")
+    Field {
+        value: format!("{estimated}; +{added} −{removed}{verdict}"),
+        unmet,
+    }
+}
+
+/// The line naming the tests `main` had that the branch changed or removed. A
+/// test that only moved is neither: its code is still there.
+fn older_tests(worktree: &Path) -> Option<String> {
+    let Ok(edited) = edited_tests(worktree) else {
+        return Some("Whether older tests were edited is unknown.".to_string());
+    };
+    let names: Vec<String> = edited.iter().map(|name| format!("`{name}`")).collect();
+    (!names.is_empty())
+        .then(|| format!("Older tests were edited or removed: {}.", names.join(", ")))
+}
+
+fn edited_tests(worktree: &Path) -> Result<BTreeSet<String>> {
+    let base = green::merge_base(worktree)?;
+    let mut before = Vec::new();
+    // Counted, as two files can hold the same test and only one be edited.
+    let mut after = BTreeMap::<String, usize>::new();
+    for (_, _, path) in changes(worktree)? {
+        if !path.ends_with(".rs") {
+            continue;
+        }
+        // A new file has nothing at the base, and a removed one nothing now.
+        if let Ok(text) = green::git(worktree, &[], &["show", &format!("{base}:{path}")]) {
+            before.extend(lock::tests(Path::new(&path), &text)?);
+        }
+        if let Ok(text) = green::git(worktree, &[], &["show", &format!("HEAD:{path}")]) {
+            let tests = lock::tests(Path::new(&path), &text)?;
+            for (_, code) in tests {
+                *after.entry(code).or_default() += 1;
+            }
+        }
+    }
+    Ok(before
+        .into_iter()
+        .filter(|(_, code)| match after.get_mut(code) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                false
+            }
+            _ => true,
+        })
+        .map(|(name, _)| name)
+        .collect())
 }
 
 /// The changed files the issue didn't declare.
@@ -325,12 +424,16 @@ fn expand_braces(word: &str) -> Vec<String> {
 
 /// How many of the contract's tests are in the code. Whether they pass is the
 /// gate's and CI's to say.
-fn acceptance(worktree: &Path, tests: &[String]) -> String {
+fn acceptance(worktree: &Path, tests: &[String]) -> Field {
+    let unknown = || Field {
+        value: "unknown".to_string(),
+        unmet: Some("Whether the acceptance tests are written is unknown.".to_string()),
+    };
     if tests.is_empty() {
-        return "unknown".to_string();
+        return unknown();
     }
     let Ok(rust) = green::rust_files(worktree) else {
-        return "unknown".to_string();
+        return unknown();
     };
     let sources: Vec<String> = rust
         .iter()
@@ -347,20 +450,39 @@ fn acceptance(worktree: &Path, tests: &[String]) -> String {
         .collect();
     let count = format!("{} of {} written", tests.len() - missing.len(), tests.len());
     if missing.is_empty() {
-        return count;
+        return Field {
+            value: count,
+            unmet: None,
+        };
     }
-    format!("{count}; missing {}", missing.join(", "))
+    let missing = missing.join(", ");
+    Field {
+        value: format!("{count}; missing {missing}"),
+        unmet: Some(format!("Acceptance tests not written: {missing}.")),
+    }
 }
 
-fn gate_result(worktree: &Path) -> String {
-    let broken = lock::broken(worktree);
-    if broken.is_ok_and(|lines| !lines.is_empty()) {
-        return "failed: a locked test changed".to_string();
+fn gate_result(worktree: &Path) -> Field {
+    let field = |value: &str, unmet: Option<&str>| Field {
+        value: value.to_string(),
+        unmet: unmet.map(str::to_string),
+    };
+    if lock::broken(worktree).is_ok_and(|lines| !lines.is_empty()) {
+        return field(
+            "failed: a locked test changed",
+            Some("A locked test was changed."),
+        );
     }
     match gate::passed(worktree) {
-        Ok(Some(true)) => "passed on this tree".to_string(),
-        Ok(Some(false)) => "not passed on this tree (it last passed another)".to_string(),
-        Ok(None) | Err(_) => "unknown".to_string(),
+        Ok(Some(true)) => field("passed on this tree", None),
+        Ok(Some(false)) => field(
+            "not passed on this tree (it last passed another)",
+            Some("The local checks have not passed on this code."),
+        ),
+        Ok(None) | Err(_) => field(
+            "unknown",
+            Some("Whether the local checks passed is unknown."),
+        ),
     }
 }
 
