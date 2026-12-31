@@ -6,9 +6,11 @@ default:
     @just --list
 
 # Run every test in the workspace; a pass is the new green mark
-test: vt
+test:
     #!/usr/bin/env bash
     set -euo pipefail
+    # Not a dependency: the recipe also runs in workspaces that link no libghostty-vt.
+    if [ -f tools/xtask/vt.sha256 ]; then cargo xtask vt; fi
     # The tree is taken before the tests start: an edit during the run is not marked green.
     tree=$(cargo xtask tree 2>/dev/null || true)
     {{nextest}} --workspace
