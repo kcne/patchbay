@@ -158,7 +158,13 @@ async fn daemon(
         typed: crate::terminal_claude::Typed::default(),
         notify: crate::notify::from_environment(),
     };
-    let registry = tokio::spawn(registry::keep(found, main_terminals, inbox_rx, tools));
+    let registry = tokio::spawn(registry::keep(
+        found,
+        main_terminals,
+        inbox_rx,
+        tools,
+        crate::awake::from_environment(),
+    ));
     // Each answer being made holds a `busy`, so the daemon can wait for them to be sent.
     let (busy, mut idle) = mpsc::channel::<()>(1);
     let accepting = tokio::spawn(accept(
