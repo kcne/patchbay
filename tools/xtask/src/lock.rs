@@ -173,6 +173,18 @@ fn codes(functions: Vec<Function>) -> Vec<String> {
     functions.into_iter().map(|f| f.code).collect()
 }
 
+/// The tests of `text`, the source at `path`: each name with its code as
+/// tokens, so that formatting and plain comments don't count.
+pub(crate) fn tests(path: &Path, text: &str) -> Result<Vec<(String, String)>> {
+    let mut tests = Vec::new();
+    for (test, matches) in functions(path, text)? {
+        for function in matches.into_iter().filter(|function| function.is_test) {
+            tests.push((name_of(&test).to_string(), function.code));
+        }
+    }
+    Ok(tests)
+}
+
 /// The functions of `text`, the source at `path`.
 fn functions(path: &Path, text: &str) -> Result<Functions> {
     let tokens = TokenStream::from_str(text)
