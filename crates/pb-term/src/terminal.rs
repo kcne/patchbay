@@ -131,6 +131,8 @@ pub struct Terminal {
     /// The last frame showed a selection, a link or scrolled-back history, so the next one
     /// rebuilds every row to drop them.
     decorated: bool,
+    /// The program gets clicks and drags, as of the last parsed output.
+    wants_mouse: bool,
     /// Output was parsed since the last frame.
     output_since_frame: bool,
     /// How far the view is between two lines, as a part of a line further back.
@@ -164,6 +166,8 @@ impl Engine {
         // Lines are the only limit: `None` would be Ghostty's few hundred kilobytes.
         vt.set_scrollback_max_lines(Some(KEPT_LINES))?
             .set_scrollback_max_bytes(Some(usize::MAX))?;
+        // No image is drawn, so a program that asks must not hear that they work.
+        vt.set_kitty_image_storage_limit(0)?;
         // A full-screen program with no mouse mode gets the wheel as arrows.
         vt.set_default_mode(Mode::ALT_SCROLL, true)?
             .set_mode(Mode::ALT_SCROLL, true)?;
@@ -174,7 +178,8 @@ impl Engine {
         })?
         .with_on_pty_write()?
         .with_on_size()?
-        .with_on_device_attributes()?;
+        .with_on_device_attributes()?
+        .with_on_xtversion()?;
         let mut render = RenderState::new()?;
         // The line above the view, for scrolling by a part of a line.
         render.set_overscan(Overscan { above: 1, below: 0 })?;
@@ -223,6 +228,7 @@ impl Terminal {
             hovered: None,
             cursor_hidden: false,
             decorated: false,
+            wants_mouse: false,
             output_since_frame: false,
             shift: 0.0,
             preedit: None,
@@ -286,6 +292,7 @@ impl Terminal {
 
     fn write(&mut self, bytes: &[u8]) {
         self.engine.vt.vt_write(bytes);
+        self.wants_mouse = self.engine.encoders.sends_mouse(&self.engine.vt);
         self.output_since_frame = true;
         self.follow_output();
     }
@@ -638,9 +645,7 @@ impl Terminal {
 
     /// Whether the program asked for mouse events, so clicks and drags go to it.
     pub(crate) fn wants_mouse(&self) -> bool {
-        [Mode::NORMAL_MOUSE, Mode::BUTTON_MOUSE, Mode::ANY_MOUSE]
-            .into_iter()
-            .any(|mode| self.mode(mode))
+        self.wants_mouse
     }
 
     /// Whether the wheel is the program's: it asked for the mouse, or it is a

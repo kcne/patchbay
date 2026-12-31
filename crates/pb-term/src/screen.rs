@@ -5,7 +5,7 @@
 use libghostty_vt::color::{self, Palette as VtPalette};
 use libghostty_vt::effect::{
     ConformanceLevel, DeviceAttributes, DeviceType, OnDeviceAttributes, OnPtyWrite, OnSize,
-    PrimaryDeviceAttributes, SecondaryDeviceAttributes, TertiaryDeviceAttributes,
+    OnXtversion, PrimaryDeviceAttributes, SecondaryDeviceAttributes, TertiaryDeviceAttributes,
 };
 use libghostty_vt::error::Result;
 use libghostty_vt::point::{Coordinate, Point};
@@ -122,7 +122,8 @@ impl OnSize for Effects {
 }
 
 impl OnDeviceAttributes for Effects {
-    /// A VT102, which every program knows how to talk to.
+    /// A VT102, which every program knows how to talk to. Vim picks how it reads the mouse
+    /// from the firmware version, so that stays one high enough for the modern way.
     fn on_device_attributes(
         &mut self,
         _vt: &libghostty_vt::Terminal<'_>,
@@ -131,11 +132,18 @@ impl OnDeviceAttributes for Effects {
             primary: PrimaryDeviceAttributes::new(ConformanceLevel::VT102, &[]),
             secondary: SecondaryDeviceAttributes {
                 device_type: DeviceType::VT100,
-                firmware_version: 0,
-                rom_cartridge: 0,
+                firmware_version: 2600,
+                rom_cartridge: 1,
             },
             tertiary: TertiaryDeviceAttributes::default(),
         })
+    }
+}
+
+impl OnXtversion for Effects {
+    /// Patchbay's own name: a program that reads "ghostty" counts on features not drawn here.
+    fn on_xtversion<'t>(&mut self, _vt: &'t libghostty_vt::Terminal<'_>) -> Option<&'t [u8]> {
+        Some(concat!("Patchbay ", env!("CARGO_PKG_VERSION")).as_bytes())
     }
 }
 
@@ -273,6 +281,7 @@ pub(crate) fn hyperlink_at(vt: &Vt, at: At) -> Option<String> {
     if !cell.cell().ok()?.has_hyperlink().ok()? {
         return None;
     }
+    // Room for every address: libghostty drops a longer OSC while parsing it.
     let mut uri = vec![0; 2048];
     let length = cell.hyperlink_uri(&mut uri).ok()?;
     uri.truncate(length);
