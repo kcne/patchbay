@@ -30,7 +30,7 @@ Your handoff names each locked test, its file, and what you assumed where the is
 
 ## review
 
-1. `git fetch origin`, then `git diff origin/main` and `git log origin/main..HEAD`. When `.work/verify.md` exists, this is a later round: read it, check its findings were fixed, and review only `git diff <its Reviewed: sha>..HEAD`.
+1. `git fetch origin`, then `git diff origin/main` and `git log origin/main..HEAD`. When `.work/verify.md` exists, this is a later round: read it, check its findings were fixed, and review only `git diff <its Reviewed: sha>..HEAD`. When only `.work/verify-1.md` exists, an earlier reviewer looked and you take over: check that its findings were fixed, carry them into `.work/verify.md`, each marked fixed or open, and still review the whole diff.
 2. Run `just gate`.
 3. **Review** by the checklist in `.claude/skills/inspect/SKILL.md` § Checklist and § Findings. Walk one realistic scenario through the code and say what a person would see. No `.work/locks.json`, or a locked test that doesn't test what its name says, is a finding.
 4. **Attack** as in `.claude/skills/qa/SKILL.md` § Steps 1 to 3: write down the invariants, then try to break them with tests, uncommitted, in a crate's `tests/` folder (the pull request step refuses other uncommitted files on `done`). A test that fails is a finding: keep it and mark it `#[ignore = "qa: <one line>"]`.
