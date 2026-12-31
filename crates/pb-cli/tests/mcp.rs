@@ -1870,7 +1870,6 @@ fn qa_a_started_patchs_conductor_is_told_why_it_starts_none() {
 /// A Conductor may name its own workdir as the repo: the workflow is then
 /// still one of the patch's repo.
 #[test]
-#[ignore = "qa: a start naming the worktree looks its workflow up there, not in the patch's repo"]
 fn qa_a_conductor_naming_its_worktree_starts_a_workflow_of_the_patchs_repo() {
     let fixture = Fixture::new();
     let patch = fixture.waiting("check");
@@ -1886,4 +1885,66 @@ fn qa_a_conductor_naming_its_worktree_starts_a_workflow_of_the_patchs_repo() {
         row_of(&mut host, &child)["repo"],
         row_of(&mut host, &patch)["repo"],
     );
+}
+
+/// A workflow the parent's branch changed is not the repo's: the new patch
+/// runs the repo's, whichever folder of the worktree names it.
+#[test]
+fn a_conductors_start_from_a_folder_of_its_worktree_ignores_the_branchs_workflow() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+    let workdir = workdir_of(&mut host, &patch);
+    let workflows = workdir.join(".patchbay/workflows");
+    or_panic(fs::create_dir_all(&workflows), "the branch's workflows");
+    or_panic(
+        fs::write(workflows.join("check.toml"), "not a workflow"),
+        "the branch's workflow",
+    );
+
+    let child = started(&host.tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "check", "name": "second", "repo": ".patchbay"}),
+    ));
+
+    assert_eq!(
+        row_of(&mut host, &child)["repo"],
+        row_of(&mut host, &patch)["repo"],
+    );
+}
+
+/// Another repo inside the worktree is that repo, not the patch's.
+#[test]
+fn a_conductors_start_on_a_repo_inside_its_worktree_is_of_that_repo() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+    let inner = workdir_of(&mut host, &patch).join("inner");
+    or_panic(
+        fs::create_dir_all(inner.join(".patchbay/workflows")),
+        "its workflows",
+    );
+    git(&inner, &["init", "-q", "-b", "main"]);
+    git(&inner, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let check = fixture.repo.join(".patchbay/workflows/check.toml");
+    or_panic(
+        fs::copy(check, inner.join(".patchbay/workflows/own.toml")),
+        "its workflow",
+    );
+
+    let child = started(&host.tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "own", "name": "second", "repo": "inner"}),
+    ));
+
+    let inner = or_panic(inner.canonicalize(), "its path");
+    assert_eq!(row_of(&mut host, &child)["repo"].as_str(), inner.to_str(),);
+}
+
+/// Where `patch` works.
+fn workdir_of(host: &mut Host, patch: &str) -> std::path::PathBuf {
+    let row = row_of(host, patch);
+    std::path::PathBuf::from(row["workdir"].as_str().unwrap_or_default())
 }
