@@ -1905,7 +1905,7 @@ fn output_while_scrolled_back_redraws_the_history_in_view(cx: &mut gpui::TestApp
 
     pane.update(cx, |pane, _| show(pane.terminal_mut(), "new\r\n"));
 
-    // Alacritty keeps the view on the same lines.
+    // libghostty keeps the view on the same lines.
     assert_eq!(view_position(&pane, cx), (4, 0.25));
     assert_eq!(above_text(&pane, cx).as_deref(), Some("line 17"));
     let top = pane.update(cx, |pane, _| pane.terminal_mut().frame().rows[0].text());
@@ -1998,9 +1998,12 @@ fn claude_codes_kitty_keys_are_encoded() {
 fn a_query_from_the_program_is_answered() {
     let (mut terminal, out) = screen(&dark());
 
-    show(&mut terminal, "ab\x1b[c\x1b[5n\x1b[6n");
+    show(&mut terminal, "ab\x1b[c\x1b[>c\x1b[5n\x1b[6n");
 
-    assert_eq!(replies(&out), ["\x1b[?6c", "\x1b[0n", "\x1b[1;3R"]);
+    assert_eq!(
+        replies(&out),
+        ["\x1b[?6c", "\x1b[>0;2600;1c", "\x1b[0n", "\x1b[1;3R"]
+    );
 }
 
 #[test]
@@ -2066,4 +2069,94 @@ fn history_is_kept_up_to_its_limit() {
     terminal.scroll(20_000);
     show(&mut terminal, &"\r\nmore".repeat(500));
     assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(10_000));
+}
+
+/// Nothing here draws an image, so a program that asks must fall back to text.
+#[test]
+fn a_program_is_not_told_that_images_work() {
+    let query = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+    for before in ["", "\x1b[?1049h", "\x1bc", "\x1b[?1049h\x1bc"] {
+        let (mut terminal, out) = screen(&dark());
+
+        show(&mut terminal, &format!("{before}{query}"));
+
+        assert_eq!(replies(&out), [""; 0], "{before:?}");
+    }
+}
+
+/// A program that matches on "ghostty" would count on features that are not here.
+#[test]
+fn a_program_that_asks_for_the_terminals_name_gets_patchbay() {
+    let (mut terminal, out) = screen(&dark());
+
+    show(&mut terminal, "\x1b[>q");
+
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(replies(&out), [format!("\x1bP>|Patchbay {version}\x1b\\")]);
+}
+
+#[test]
+fn double_click_stops_at_angle_brackets() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "<src/a.rs> Vec<String>");
+
+    terminal.select_start(at(0, 3), SelectionKind::Word);
+    assert_eq!(terminal.selection_text().as_deref(), Some("src/a.rs"));
+
+    terminal.select_start(at(0, 17), SelectionKind::Word);
+    assert_eq!(terminal.selection_text().as_deref(), Some("String"));
+}
+
+/// Turning one mouse mode off stops the reports even when an older one was never turned
+/// off, so clicks and the wheel are the person's again.
+#[test]
+fn the_mouse_is_the_persons_again_once_reports_stop() {
+    use MouseAction::Press;
+    use MouseButton::{Left, WheelUp};
+
+    for setup in [
+        "\x1b[?1002h\x1b[?1003h\x1b[?1003l",
+        "\x1b[?1003h\x1b[?1000h\x1b[?1000l",
+        "\x1b[?1000h\x1bc",
+    ] {
+        for button in [Left, WheelUp] {
+            let sent = mouse_sent(setup, click(button, Press, 4, 2));
+            assert_eq!(sent, (false, None), "{setup:?} {button:?}");
+        }
+    }
+}
+
+#[test]
+fn a_very_long_osc8_address_is_still_a_link() {
+    let (mut terminal, _) = screen(&dark());
+    let uri = format!("https://example.com/{}", "a".repeat(5000));
+    show(
+        &mut terminal,
+        &format!("\x1b]8;;{uri}\x1b\\here\x1b]8;;\x1b\\"),
+    );
+
+    let link = terminal.link_at(at(0, 1)).map(|link| link.uri);
+
+    // Not `assert_eq!`: a failure would print the address twice.
+    assert!(link == Some(uri), "the whole address");
+}
+
+/// A line break at the end would run the command when it is pasted into a shell.
+#[test]
+fn a_drag_that_ends_on_a_blank_line_copies_no_line_break_after_the_text() {
+    let (mut terminal, _) = screen(&dark());
+    // Lines a program blanked with spaces, as a full-screen one does.
+    show(&mut terminal, "one\r\ntwo\r\n     \r\n     ");
+
+    for kind in [SelectionKind::Simple, SelectionKind::Word] {
+        for last in [2, 3, 4] {
+            terminal.select_start(at(0, 0), kind);
+            terminal.select_to(at(last, 5));
+            assert_eq!(
+                terminal.selection_text().as_deref(),
+                Some("one\ntwo"),
+                "{kind:?} to row {last}"
+            );
+        }
+    }
 }
