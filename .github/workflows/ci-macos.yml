@@ -11,6 +11,10 @@ on:
       - crates/pb-ui/**
       - tools/tokens2rust/**
       - design/**
+      # What pb-term links: the library's checksum and its fetch, the bindings' revision.
+      - tools/xtask/vt.sha256
+      - tools/xtask/src/vt.rs
+      - Cargo.lock
       - .github/workflows/ci-macos.yml
 
 concurrency:
