@@ -1,7 +1,8 @@
-# The owner workflow (see #476): one agent plans and builds the whole change, a
-# check in code gates it and a fresh agent verifies it, to compare with ship.
-# Start: patchbay start owner "<issue> <words>".
-name = "Owner"
+# The bouncer workflow (see #476): one agent plans and builds the whole change, a
+# check in code gates it, and a script at the door picks the reviewer by risk:
+# glance (Sonnet), or patdown (Opus).
+# Start: patchbay start bouncer "<issue> <words>".
+name = "Bouncer"
 start = "prep"
 max_runs = 1
 
@@ -47,17 +48,17 @@ prompt = "tests first. This workdir is the issue's worktree. Your Patchbay hando
 max_runs = 1
 
 [[step]]
-id = "owner"
+id = "builder"
 kind = "agent"
-label = "Owner"
+label = "Builder"
 harness = "claude-code"
 model = "sonnet"
 effort = "medium"
-skill = "project:owner"
+skill = "project:builder"
 prompt = "This workdir is the issue's worktree. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
 max_runs = 5
 
-# The owner commits its work, so that whatever is uncommitted after verify is
+# The builder commits its work, so that whatever is uncommitted after verify is
 # the verifier's.
 [[step]]
 id = "gate"
@@ -77,21 +78,78 @@ exit $rc
 '''
 max_runs = 5
 
+# Who reviews this round: exit 0 is the glance, anything else the patdown, so a
+# door that fails leans to the patdown. It looks again after every round.
 [[step]]
-id = "verify"
+id = "door"
+kind = "shell"
+label = "Door"
+command = '''
+n=$(git branch --show-current | sed -n 's|^pb/\([0-9][0-9]*\).*|\1|p')
+issue=
+if [ -n "$n" ]; then
+  issue=$(gh issue view "$n" --json body,labels --jq '.body, (.labels[] | "label: " + .name)') || issue=
+fi
+files=$(git diff --no-renames --name-only origin/main...HEAD) || files=
+
+# The contract's `Risk: high`, or the issue form's `### Risk` section.
+high=$(printf '%s\n' "$issue" | tr -d '*\r' | awk '
+  /^#+ / { form = ($2 == "Risk"); next }
+  form && NF { if (tolower($1) == "high") print; form = 0 }
+  tolower($0) ~ /(^|·)[ \t]*(- )?risk:[ \t]*high/ { print }')
+# Stored events, the protocol, the daemon, git, and what checks the work.
+risky=$(printf '%s\n' "$files" | grep -E '^(crates/(pb-core|pb-store|pb-proto|pb-daemon|pb-git)/|schema/|tools/xtask/|\.claude/hooks/|\.claude/settings\.json$|\.patchbay/workflows/|justfile$)' | head -n 3)
+
+why=
+if [ -z "$issue" ]; then why="the issue can't be read"
+elif [ -z "$files" ]; then why="the diff can't be read"
+elif [ -n "$high" ]; then why="the issue is high risk"
+elif printf '%s\n' "$issue" | grep -qx 'label: stored-format'; then why="the issue changes a stored format"
+elif [ -n "$risky" ]; then why="the change touches $risky"
+fi
+
+last=$(tail -n 1 .work/reviewers 2>/dev/null)
+if [ -z "$why" ]; then
+  [ "$last" = "glance (Sonnet)" ] || echo "glance (Sonnet)" >> .work/reviewers
+  echo "glance: nothing risky"
+  exit 0
+fi
+if [ "$last" != "patdown (Opus)" ]; then
+  # A patdown reads the whole diff, not only what changed since a glance.
+  [ ! -f .work/verify.md ] || mv .work/verify.md .work/verify-1.md
+  echo "patdown (Opus)" >> .work/reviewers
+fi
+echo "patdown: $why"
+exit 1
+'''
+max_runs = 5
+
+[[step]]
+id = "glance"
 kind = "route"
-label = "Verify"
+label = "Glance"
 harness = "claude-code"
 model = "sonnet"
 effort = "medium"
 skill = "project:verify"
-prompt = "review. This workdir is the issue's worktree. Report `done` when you found nothing to fix, `fix` to send your findings to the owner, `blocked` when you can't go on. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+prompt = "review. This workdir is the issue's worktree. Report `done` when you found nothing to fix, `fix` to send your findings to the builder, `blocked` when you can't go on. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
 max_runs = 3
 
-# The pull request, from the owner's .work/pr.md (title, then body) and the
-# review packet. The verifier's passing tests go in; anything else it left
+[[step]]
+id = "patdown"
+kind = "route"
+label = "Patdown"
+harness = "claude-code"
+model = "opus"
+effort = "medium"
+skill = "project:verify"
+prompt = "review. This workdir is the issue's worktree, and this change is a risky one. Report `done` when you found nothing to fix, `fix` to send your findings to the builder, `blocked` when you can't go on. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+max_runs = 3
+
+# The pull request, from the builder's .work/pr.md (title, then body) and the
+# review packet. The reviewer's passing tests go in; anything else it left
 # uncommitted stops here, since it fixes nothing. CI is the only full run of
-# the suite, so a red check goes back to the owner.
+# the suite, so a red check goes back to the builder.
 [[step]]
 id = "pr"
 kind = "shell"
@@ -117,6 +175,9 @@ cargo xtask packet "$n" > .work/packet.md || exit 1
   tail -n +2 .work/pr.md
   echo
   cat .work/packet.md
+  if [ -s .work/reviewers ]; then
+    printf '\nReviewed by: %s\n' "$(paste -s -d, .work/reviewers | sed 's/,/, /g')"
+  fi
   printf '\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'
 } > .work/pr-body.md
 git push -u origin HEAD || exit 1
@@ -150,7 +211,7 @@ max_runs = 3
 id = "blocked"
 kind = "shell"
 label = "Blocked"
-command = "echo 'the verifier is blocked; see .work/verify.md'; exit 1"
+command = "echo 'the reviewer is blocked; see .work/verify.md'; exit 1"
 
 [[edge]]
 from = "prep"
@@ -158,41 +219,66 @@ to = "verify_first"
 
 [[edge]]
 from = "verify_first"
-to = "owner"
+to = "builder"
 
 [[edge]]
-from = "owner"
+from = "builder"
 to = "gate"
 
 [[edge]]
 from = "gate"
-to = "verify"
+to = "door"
 
-# Back to the owner, on its own session: it keeps what it already read.
+# Back to the builder, on its own session: it keeps what it already read.
 [[edge]]
 from = "gate"
-to = "owner"
+to = "builder"
 on = "fail"
 session = "continue"
 
 [[edge]]
-from = "verify"
+from = "door"
+to = "glance"
+
+[[edge]]
+from = "door"
+to = "patdown"
+on = "fail"
+
+[[edge]]
+from = "glance"
 to = "pr"
 on = "done"
 
 [[edge]]
-from = "verify"
-to = "owner"
+from = "glance"
+to = "builder"
 on = "fix"
 session = "continue"
 
 [[edge]]
-from = "verify"
+from = "glance"
+to = "blocked"
+on = "blocked"
+
+[[edge]]
+from = "patdown"
+to = "pr"
+on = "done"
+
+[[edge]]
+from = "patdown"
+to = "builder"
+on = "fix"
+session = "continue"
+
+[[edge]]
+from = "patdown"
 to = "blocked"
 on = "blocked"
 
 [[edge]]
 from = "pr"
-to = "owner"
+to = "builder"
 on = "fail"
 session = "continue"
