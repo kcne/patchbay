@@ -184,6 +184,21 @@ impl Encoders {
         Ok(bytes)
     }
 
+    /// Whether the terminal's modes send clicks to the program. The modes alone do not say:
+    /// turning one off stops every report, even with an older one still on.
+    pub(crate) fn sends_mouse(&mut self, terminal: &Vt<'_>) -> bool {
+        // Every mode but X10's, which has no wheel or drag, sends a release.
+        let release = MouseReport {
+            button: MouseButton::Left,
+            action: MouseAction::Release,
+            column: 0,
+            row: 0,
+            modifiers: Mods::default(),
+        };
+        self.mouse(release, 1, 1, terminal)
+            .is_ok_and(|bytes| !bytes.is_empty())
+    }
+
     /// The bytes a mouse event sends under the terminal's modes; empty when it sends
     /// nothing. `columns` and `rows` are the grid the event's cell is in.
     pub(crate) fn mouse(
