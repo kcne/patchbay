@@ -1,9 +1,9 @@
 //! `patchbay mcp`: the operator's tools over MCP on stdio (D47): reads, and the
 //! actions an owner takes (refused for an agent in a patch, except its
-//! Conductor, which acts on its own patch: D53, and the main Conductor, which
-//! acts on any: D56). Each tool is one daemon call; the result is the daemon's JSON beside a short
-//! text Claude can quote, and that JSON again as text for a host that forwards
-//! only `content`.
+//! Conductor, which acts on its own patch and starts new ones: D53, and the main
+//! Conductor, which acts on any: D56). Each tool is one daemon call; the result
+//! is the daemon's JSON beside a short text Claude can quote, and that JSON
+//! again as text for a host that forwards only `content`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

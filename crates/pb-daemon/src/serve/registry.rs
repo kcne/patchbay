@@ -30,12 +30,13 @@ use super::actor::{self, Actors, Command, Rename, Reply};
 use super::asks::{Answer, AnswerReply, Proceeding, ask_closed, refused, unfinished_work};
 use super::conductor;
 use super::main_conductor::{self, MainCommand, MainConductorHandle};
+use super::opening::{self, Parent};
 use super::rows::Shape;
 use super::shell_tabs::TabCommand;
 use super::terminals::RunOf;
 use super::tokens::Caller;
 use super::tokens::Tokens;
-use super::{diff, opening, remote, rows, terminals};
+use super::{diff, remote, rows, terminals};
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
@@ -689,6 +690,43 @@ impl Registry {
         );
     }
 
+    /// `patch` as the parent of a patch its Conductor starts, when it may start
+    /// one. A Conductor's connection can outlast its patch, so one that is
+    /// closed or not listed is refused.
+    fn parent(&self, patch: PatchId) -> Result<Parent, RpcError> {
+        // A row whose log couldn't be read names no repo, and its shape no parent.
+        let known = self
+            .patches
+            .get(&patch.to_string())
+            .filter(|row| !row.repo.is_empty());
+        let (Some(row), Some(shape)) = (known, self.shapes.get(&patch)) else {
+            return Err(refused(
+                "Patchbay no longer lists this patch (it was forgotten, or its log can't be \
+                 read), so its Conductor can't start patches: tell the person, who can"
+                    .to_string(),
+            ));
+        };
+        // One level, so patches can't multiply on their own (D53).
+        if shape.parent.is_some() {
+            return Err(refused(
+                "this patch was started by another patch's Conductor, so its own can't \
+                 start patches: tell the person, who can"
+                    .to_string(),
+            ));
+        }
+        if row.status == PatchStatus::Closed {
+            return Err(refused(
+                "this patch is closed, so its Conductor can't start patches: tell the \
+                 person, who can"
+                    .to_string(),
+            ));
+        }
+        Ok(Parent {
+            patch,
+            repo: PathBuf::from(&row.repo),
+        })
+    }
+
     /// Checks a start off this task, which goes on answering meanwhile; a
     /// start that passes comes back as [`Inbox::Checked`].
     fn check(
@@ -700,19 +738,10 @@ impl Registry {
         if self.stopping {
             return drop(reply.send(Err(shutting_down())));
         }
-        // One level, so patches can't multiply on their own (D53).
-        let started_by_one = parent
-            .and_then(|parent| self.shapes.get(&parent))
-            .is_some_and(|shape| shape.parent.is_some());
-        if started_by_one {
-            return drop(
-                reply.send(Err(refused(
-                    "this patch was started by another patch's Conductor, so its own can't \
-                 start patches: tell the person, who can"
-                        .to_string(),
-                ))),
-            );
-        }
+        let parent = match parent.map(|parent| self.parent(parent)).transpose() {
+            Ok(parent) => parent,
+            Err(error) => return drop(reply.send(Err(error))),
+        };
         reap(&mut self.checks);
         let (inbox, ending) = (self.tools.inbox.clone(), self.checks_ending.clone());
         self.checks.spawn(async move {
