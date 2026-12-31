@@ -340,3 +340,159 @@ fn a_negated_files_entry_declares_nothing() {
     let files = field(&packet, "Files");
     assert!(files.contains("2 outside"), "{files}");
 }
+
+/// What stands before the folded block, where a person reads first.
+fn outside_the_fold(packet: &str) -> &str {
+    let fold = packet
+        .find("<details>")
+        .unwrap_or_else(|| panic!("no fold in:\n{packet}"));
+    &packet[..fold]
+}
+
+#[test]
+fn a_verify_report_counts_as_a_review() {
+    let fixture = Fixture::new();
+    fixture.ledger("none");
+    fixture.write(".work/verify.md", "Reviewed: abc\n");
+
+    let packet = fixture.packet();
+
+    assert_eq!(field(&packet, "Findings"), "**Findings:** none");
+}
+
+#[test]
+fn the_packet_folds_its_details_for_reviewers() {
+    let fixture = Fixture::new();
+    fixture.ledger("- one → fixed (abc1234)");
+
+    let packet = fixture.packet();
+
+    let fold = &packet[outside_the_fold(&packet).len()..];
+    assert!(
+        fold.contains("<summary>For reviewers</summary>"),
+        "{packet}"
+    );
+    assert!(fold.trim_end().ends_with("</details>"), "{packet}");
+    for name in [
+        "Findings",
+        "Size",
+        "Files",
+        "Acceptance tests",
+        "Gate",
+        "Runs",
+        "Tokens",
+    ] {
+        field(fold, name);
+    }
+    assert!(fold.contains("one → fixed"), "{packet}");
+    assert!(
+        !outside_the_fold(&packet).contains("one → fixed"),
+        "{packet}"
+    );
+}
+
+#[test]
+fn the_packet_lists_what_needs_checking_outside_the_fold() {
+    let fixture = Fixture::new();
+    fixture.write("tools/xtask/src/a.rs", &"// line\n".repeat(401));
+    fixture.commit();
+    fixture.write(
+        ".work/resolve.md",
+        "## Findings ledger\n\n- the list jumps → unfixed: your call\n- a typo → fixed (abc1234)\n\n\
+         ## Check before merging\n\n- Nobody tried it with a screen reader.\n\n## Known gaps\n\ny\n",
+    );
+
+    let packet = fixture.packet();
+
+    let check = outside_the_fold(&packet);
+    assert!(check.starts_with("## Check before merging\n"), "{packet}");
+    for needed in [
+        "No review ran",
+        "the list jumps → unfixed: your call",
+        "Over size: 401 added lines",
+        "Nobody tried it with a screen reader.",
+        "`the_thing_works`",
+    ] {
+        assert!(check.contains(needed), "{needed}:\n{packet}");
+    }
+    assert!(!check.contains("a typo"), "{packet}");
+}
+
+#[test]
+fn nothing_to_check_says_nothing() {
+    let fixture = Fixture::new();
+    fixture.write(
+        "tools/xtask/tests/t.rs",
+        "#[test]\nfn the_thing_works() {}\n#[test]\nfn the_thing_fails_loudly() {}\n",
+    );
+    fixture.commit();
+    fixture.ledger("none");
+    fixture.write(".work/verify.md", "Reviewed: abc\n");
+    gate::run(&fixture.root(), || Ok(true), || Ok(true)).expect("gate");
+
+    let packet = fixture.packet();
+
+    assert!(
+        outside_the_fold(&packet).starts_with("## Check before merging\n\nNothing\n"),
+        "{packet}"
+    );
+}
+
+#[test]
+fn an_older_test_that_changed_needs_checking() {
+    let fixture = Fixture::new();
+    git(&fixture.root(), &["switch", "-q", "main"]);
+    fixture.write(
+        "tools/xtask/tests/t.rs",
+        "#[test]\nfn kept() {}\n#[test]\nfn weakened() {\n    assert_eq!(1, 1);\n}\n\
+         #[test]\nfn dropped() {}\n#[test]\nfn reworded() {}\nfn helper() {}\n",
+    );
+    fixture.write("tools/xtask/tests/moved.rs", "#[test]\nfn moved() {}\n");
+    fixture.commit();
+    git(&fixture.root(), &["switch", "-q", "-C", "pb/481-thing"]);
+    fixture.write(
+        "tools/xtask/tests/t.rs",
+        "#[test]\nfn kept() {}\n#[test]\nfn weakened() {}\n\
+         // Another comment.\n#[test]\nfn reworded() {}\n#[test]\nfn added() {}\n",
+    );
+    fs::remove_file(fixture.root().join("tools/xtask/tests/moved.rs")).expect("remove");
+    fixture.write("tools/xtask/tests/there.rs", "#[test]\nfn moved() {}\n");
+    fixture.commit();
+
+    let packet = fixture.packet();
+
+    let line = outside_the_fold(&packet)
+        .lines()
+        .find(|line| line.contains("Older tests"))
+        .unwrap_or_else(|| panic!("no older tests in:\n{packet}"));
+    assert!(line.contains("`weakened`"), "{line}");
+    assert!(line.contains("`dropped`"), "{line}");
+    for name in ["kept", "reworded", "helper", "added", "moved"] {
+        assert!(!line.contains(&format!("`{name}`")), "{name}: {line}");
+    }
+}
+
+#[test]
+fn try_it_sits_between_the_check_and_the_fold() {
+    let fixture = Fixture::new();
+    fixture.write(
+        ".work/resolve.md",
+        "## Findings ledger\n\nnone\n\n## Try it\n\n1. Run `just ui`.\n\n```sh\njust shots patches\n```\n\n## Known gaps\n\ny\n",
+    );
+
+    let packet = fixture.packet();
+
+    let before = outside_the_fold(&packet);
+    let at = before
+        .find("## Try it\n")
+        .unwrap_or_else(|| panic!("no Try it in:\n{packet}"));
+    assert!(
+        at > before.find("## Check before merging").unwrap_or(at),
+        "{packet}"
+    );
+    assert!(
+        before[at..].contains("1. Run `just ui`.\n\n```sh\njust shots patches\n```"),
+        "{packet}"
+    );
+    assert!(!before.contains("Known gaps"), "{packet}");
+}
