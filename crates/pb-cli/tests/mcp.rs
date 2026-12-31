@@ -166,9 +166,15 @@ impl Fixture {
     }
 
     fn host_with(&self, env: &[(&str, &str)]) -> Host {
+        let mut command = self.command(&["mcp"]);
+        command.envs(env.iter().copied());
+        Self::host_of(command)
+    }
+
+    /// The `patchbay mcp` that `command` runs, initialized.
+    fn host_of(mut command: Command) -> Host {
         let mut child = or_panic(
-            self.command(&["mcp"])
-                .envs(env.iter().copied())
+            command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -1771,4 +1777,94 @@ fn qa_the_main_conductor_carries_on_a_waiting_shell_step_by_the_refusals_alone()
     // The refused answer left the ask open.
     assert_eq!(open_asks_of(&mut host, &patch), std::slice::from_ref(&ask));
     done(&host.tool_result("answer", json!({"ask": ask, "line": "continue"})));
+}
+
+// What #527 leaves open to attack.
+
+impl Fixture {
+    /// [`Self::conductor`], run in `patch`'s worktree as `claude` runs it.
+    fn conductor_in_its_workdir(&self, patch: &str) -> Host {
+        let workdir = row_of(&mut self.host(), patch)["workdir"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_ne!(std::path::Path::new(&workdir), self.repo);
+        let token = or_panic(
+            fs::read_to_string(self.root.join(format!("token-{patch}"))),
+            "the Conductor's token",
+        );
+        let socket = self.home.join("patchbayd.sock");
+        let mut command = self.command(&["mcp"]);
+        command
+            .current_dir(workdir)
+            .env("PATCHBAY_CONDUCTOR", patch)
+            .env("PATCHBAY_TOKEN", token)
+            .env("PATCHBAY_SOCKET", socket);
+        Self::host_of(command)
+    }
+}
+
+/// The patch a `start` answered with.
+fn started(result: &Value) -> String {
+    done(result);
+    result["structuredContent"]["patch"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The other test's server runs in the repo itself, where no `repo` would
+/// come out right without the parent.
+#[test]
+fn qa_from_its_worktree_a_conductors_start_is_of_the_patchs_repo() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+
+    // `check.toml` is only in the main checkout, uncommitted.
+    let session = started(&host.tool_result("start", json!({"brief": "add a flag"})));
+    let workflow = started(&host.tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "check", "name": "second"}),
+    ));
+
+    let repo = row_of(&mut host, &patch)["repo"].clone();
+    assert_eq!(row_of(&mut host, &session)["repo"], repo);
+    assert_eq!(row_of(&mut host, &workflow)["repo"], repo);
+}
+
+#[test]
+fn qa_a_conductors_bad_start_says_why_and_starts_nothing() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+
+    let unknown = host.tool_result("start", json!({"brief": "x", "workflow": "nope"}));
+    let gone = host.tool_result("start", json!({"brief": "x", "repo": "/no/such/repo"}));
+    let no_brief = host.tool_result("start", json!({}));
+
+    let text = error_text(&unknown);
+    assert!(text.contains("nope") && text.contains("check"), "{text}");
+    assert!(error_text(&gone).contains("/no/such/repo"), "{gone}");
+    assert!(error_text(&no_brief).contains("brief"), "{no_brief}");
+    let (list, _) = host.tool("patches", json!({"all": true}));
+    assert_eq!(list["patches"].as_array().map(Vec::len), Some(1), "{list}");
+}
+
+#[test]
+fn qa_a_started_patchs_conductor_is_told_why_it_starts_none() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let child = started(&fixture.conductor(&patch).tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "check", "name": "second"}),
+    ));
+
+    let refused = fixture
+        .conductor(&child)
+        .tool_result("start", json!({"brief": "another"}));
+
+    let text = error_text(&refused);
+    assert!(text.contains("tell the person"), "{text}");
 }

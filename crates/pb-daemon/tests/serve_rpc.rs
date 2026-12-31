@@ -17397,3 +17397,282 @@ fn a_patch_with_a_parent_cannot_start_patches() {
     assert_eq!(client.list().len(), 2);
     drop(daemon);
 }
+
+// What #527 leaves open to attack.
+
+/// A fixture serving a patch and the child its Conductor started, both waiting
+/// at their asks.
+fn parent_and_child(fixture: &Fixture, client: &mut Client) -> (String, String) {
+    let parent = patch_at_its_ask(fixture, client, "one");
+    let child = started_by(fixture, &parent, "two");
+    client.ask_of(&child);
+    (parent, child)
+}
+
+/// Closes `patch` and waits until its workdir is gone.
+fn delete(client: &mut Client, patch: &str) {
+    let workdir = PathBuf::from(client.listed(patch).workdir);
+    or_panic(
+        client.close(patch, Resolution::Done, Cleanup::Delete, true),
+        "patch.close",
+    );
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+}
+
+/// Asserts that `child`'s Conductor, let act by the person, starts nothing.
+fn starts_nothing(fixture: &Fixture, client: &mut Client, child: &str) {
+    let mut conductor = fixture.as_conductor(child);
+    let listed = client.list().len();
+    let params = fixture.start_params(&shell_flow("true"), "three");
+    let error = conductor.refusal_of(Method::PatchStart(params));
+    assert!(error.message.contains("started by"), "{error:?}");
+    assert_eq!(client.list().len(), listed);
+}
+
+/// One level holds when the parent is read back from the log.
+#[test]
+fn qa_after_a_restart_a_patch_with_a_parent_still_starts_none() {
+    let fixture = Fixture::new();
+    fixture.fake_session("ok");
+    let script = or_panic(
+        fs::read_to_string(fixture.root.join("conductor.sh")),
+        "the Conductor's script",
+    );
+    // By patch, not by launch as `noting_tokens` does: a restart launches both
+    // Conductors at once.
+    fixture.conductor(&format!(
+        "token={calls}/token-$PATCHBAY_CONDUCTOR\n\
+         printf '%s' \"$PATCHBAY_TOKEN\" > \"$token.new\"; mv \"$token.new\" \"$token\"\n\
+         {script}",
+        calls = fixture.root.join("calls").display()
+    ));
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (parent, child) = parent_and_child(&fixture, &mut client);
+    drop((client, daemon));
+    for patch in [&parent, &child] {
+        or_panic(
+            fs::remove_file(fixture.root.join("calls").join(format!("token-{patch}"))),
+            "forget the token",
+        );
+    }
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    // Reopened, both are held until the person types.
+    for patch in [&parent, &child] {
+        let params = fixture.start_params(&shell_flow("true"), "three");
+        let error = fixture
+            .as_conductor(patch)
+            .refusal_of(Method::PatchStart(params));
+        assert!(error.message.contains("restart"), "{error:?}");
+        type_into_conductor(&fixture, &mut client, patch, "start another");
+    }
+
+    // The parent's goes through, so the hold is not what refuses the child's.
+    let again = started_by(&fixture, &parent, "three");
+    assert_eq!(opened(&fixture, &again)["parent"], parent.as_str());
+    let error = eventually("the child's hold lifted", || {
+        let params = fixture.start_params(&shell_flow("true"), "four");
+        let error = fixture
+            .as_conductor(&child)
+            .refusal_of(Method::PatchStart(params));
+        (!error.message.contains("restart")).then_some(error)
+    });
+    assert!(error.message.contains("started by"), "{error:?}");
+    assert_eq!(client.list().len(), 3);
+}
+
+/// The child keeps its parent when that one is closed and forgotten.
+#[test]
+fn qa_a_child_outlives_its_parent_and_still_starts_none() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (parent, child) = parent_and_child(&fixture, &mut client);
+
+    delete(&mut client, &parent);
+    starts_nothing(&fixture, &mut client, &child);
+    eventually("the parent is forgotten", || client.forget(&parent).ok());
+    starts_nothing(&fixture, &mut client, &child);
+
+    let ask = client.ask_of(&child).id;
+    assert!(matches!(client.call(rerun(ask)), Line::Response(_)));
+}
+
+#[test]
+fn qa_a_reopened_child_still_starts_none() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (_, child) = parent_and_child(&fixture, &mut client);
+    let mut before = fixture.as_conductor(&child);
+
+    or_panic(
+        client.close(&child, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    or_panic(client.reopen(&child), "patch.reopen");
+    client.ask_of(&child);
+
+    let params = fixture.start_params(&shell_flow("true"), "three");
+    let error = before.refusal_of(Method::PatchStart(params));
+    assert!(error.message.contains("started by"), "{error:?}");
+    assert_eq!(client.list().len(), 2);
+}
+
+/// The parent is asked of the live list, which a forgotten patch has left.
+#[test]
+#[ignore = "qa: a forgotten child's Conductor starts patches: the registry forgot its parent"]
+fn qa_a_forgotten_childs_conductor_starts_no_patch() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (_, child) = parent_and_child(&fixture, &mut client);
+    let mut conductor = fixture.as_conductor(&child);
+    delete(&mut client, &child);
+    eventually("the child is forgotten", || client.forget(&child).ok());
+
+    let started = conductor.start(fixture.start_params(&shell_flow("true"), "three"));
+
+    assert!(started.is_err(), "{started:?}");
+    assert_eq!(client.list().len(), 1);
+}
+
+/// "Start these 3": one brief, sent before any has opened.
+#[test]
+fn qa_three_starts_at_once_on_one_brief_are_three_children() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let conductors: Vec<Client> = (0..3).map(|_| fixture.as_conductor(&parent)).collect();
+    let params = fixture.start_params(&shell_flow("true"), "the same");
+
+    let children: Vec<String> = thread::scope(|scope| {
+        let starts: Vec<_> = conductors
+            .into_iter()
+            .map(|mut conductor| {
+                let params = params.clone();
+                scope.spawn(move || or_panic(conductor.start(params), "patch.start"))
+            })
+            .collect();
+        starts
+            .into_iter()
+            .map(|start| start.join().expect("a start"))
+            .collect()
+    });
+
+    for child in &children {
+        assert_eq!(opened(&fixture, child)["parent"], parent.as_str());
+        client.ask_of(child);
+    }
+    let mut names: Vec<String> = client.list().into_iter().map(|row| row.name).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 4, "{names:?}");
+}
+
+/// A refused start writes nothing, on the parent's log or anywhere.
+#[test]
+fn qa_a_conductors_bad_start_writes_nothing() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let events = fixture.log_types(&parent);
+    let mut conductor = fixture.as_conductor(&parent);
+    let good = fixture.start_params(&shell_flow("true"), "two");
+
+    let bad = [
+        PatchStart {
+            repo: ".".to_string(),
+            ..good.clone()
+        },
+        PatchStart {
+            repo: "/no/such/repo".to_string(),
+            ..good.clone()
+        },
+        PatchStart {
+            name: Some("Not A Name/".to_string()),
+            ..good.clone()
+        },
+        fixture.start_params("start = ", "two"),
+    ];
+    for params in bad {
+        let error = conductor.refusal_of(Method::PatchStart(params.clone()));
+        assert_eq!(error.code, code::INVALID_PARAMS, "{params:?}: {error:?}");
+    }
+
+    assert_eq!(client.list().len(), 1);
+    assert_eq!(fixture.log_types(&parent), events);
+}
+
+/// The person's word is good for their turn, not for the next note's.
+#[test]
+fn qa_the_next_note_holds_a_conductors_start_again() {
+    let (fixture, _daemon, mut client, patch) = asked_by_the_person();
+    started_by(&fixture, &patch, "add a flag");
+    let ask = client.ask_of(&patch).id;
+    let told = fixture.notes().len();
+
+    assert!(matches!(client.call(rerun(ask)), Line::Response(_)));
+    eventually("another note", || {
+        (fixture.notes().len() > told).then_some(())
+    });
+    settle();
+
+    let params = fixture.start_params(&shell_flow("true"), "another flag");
+    let error = fixture
+        .as_conductor(&patch)
+        .refusal_of(Method::PatchStart(params));
+    assert!(error.message.contains("note"), "{error:?}");
+    assert_eq!(client.list().len(), 2);
+}
+
+/// Only a patch's Conductor is a parent: the person's and the main
+/// Conductor's patches have none, so theirs can start patches.
+#[test]
+fn qa_a_patch_the_main_conductor_started_has_no_parent() {
+    let fixture = waiting_fixture();
+    noting_the_main_token(&fixture);
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = or_panic(
+        main.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    main.ask_of(&patch);
+
+    assert_eq!(opened(&fixture, &patch)["parent"], Value::Null);
+    let child = started_by(&fixture, &patch, "two");
+    assert_eq!(opened(&fixture, &child)["parent"], patch.as_str());
+}
+
+/// A Conductor works in its patch's worktree, so that is the path it has at
+/// hand. A patch opened on it must outlive the parent's workdir.
+#[test]
+#[ignore = "qa: the parent's worktree is recorded as the repo, and goes with the parent"]
+fn qa_a_patch_started_on_the_parents_worktree_outlives_it() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let row = client.listed(&parent);
+    let child = or_panic(
+        fixture.as_conductor(&parent).start(PatchStart {
+            repo: row.workdir.clone(),
+            ..fixture.start_params(&shell_flow("true"), "two")
+        }),
+        "patch.start",
+    );
+    client.ask_of(&child);
+
+    delete(&mut client, &parent);
+
+    let repo = client.listed(&child).repo;
+    let line = client.call(Method::WorkflowList { repo: repo.clone() });
+    assert!(matches!(line, Line::Response(_)), "{line:?}");
+    assert_eq!(repo, row.repo);
+}
