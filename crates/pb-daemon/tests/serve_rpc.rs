@@ -17316,3 +17316,164 @@ fn qa_a_patch_closed_while_paused_reads_back_closed_and_reopens_unpaused() {
     assert_eq!(main.listed(&patch).status, PatchStatus::NeedsYou);
     or_panic(main.answer(ask, continue_on()), "ask.answer");
 }
+
+// The Mac doesn't idle-sleep while a run is working (#540).
+
+/// A stand-in `caffeinate`: it notes its pid and arguments, then stays, as
+/// the real one does, until the process `-w` names is gone.
+struct Caffeinate {
+    program: PathBuf,
+    calls: PathBuf,
+}
+
+impl Caffeinate {
+    fn in_(fixture: &Fixture) -> Self {
+        let program = fixture.root.join("caffeinate");
+        let calls = fixture.root.join("caffeinated");
+        or_panic(
+            program::write(
+                &program,
+                &format!(
+                    "#!/bin/sh\necho \"$$ $*\" >> {}\nwhile kill -0 \"$3\" 2>/dev/null; do sleep 0.05; done\n",
+                    calls.display()
+                ),
+            ),
+            "stand-in caffeinate",
+        );
+        Self { program, calls }
+    }
+
+    fn serve(&self, fixture: &Fixture) -> Daemon {
+        fixture.serve_with(&[("PATCHBAY_CAFFEINATE", &self.program)])
+    }
+
+    /// Each call's pid and arguments, oldest first.
+    fn calls(&self) -> Vec<(i32, String)> {
+        fs::read_to_string(&self.calls)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(pid, args)| (or_panic(pid.parse(), "a pid"), args.to_string()))
+            .collect()
+    }
+
+    /// Whether one of the calls still runs, holding the Mac awake.
+    fn awake(&self) -> bool {
+        self.calls()
+            .iter()
+            .any(|(pid, _)| nix::sys::signal::kill(nix::unistd::Pid::from_raw(*pid), None).is_ok())
+    }
+
+    fn wait_until_awake(&self) {
+        eventually("the Mac is kept awake", || self.awake().then_some(()));
+    }
+
+    fn wait_until_it_may_sleep(&self) {
+        eventually("the Mac may sleep", || (!self.awake()).then_some(()));
+    }
+}
+
+#[test]
+fn a_working_run_keeps_the_mac_awake() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let caffeinate = Caffeinate::in_(&fixture);
+    let daemon = caffeinate.serve(&fixture);
+    fake_gated(&fixture, &release);
+
+    or_panic(
+        fixture.connect().start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    caffeinate.wait_until_awake();
+
+    let args: Vec<String> = caffeinate.calls().into_iter().map(|call| call.1).collect();
+    assert_eq!(args, [format!("-i -w {}", daemon.child.id())]);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_working_shell_step_keeps_the_mac_awake() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let caffeinate = Caffeinate::in_(&fixture);
+    let _daemon = caffeinate.serve(&fixture);
+    let mut client = fixture.connect();
+
+    client.start_shell(&fixture, &until_exists(&release), "waits");
+
+    caffeinate.wait_until_awake();
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn the_mac_may_sleep_once_no_run_is_working() {
+    let fixture = Fixture::new();
+    let (first, second) = (fixture.root.join("first"), fixture.root.join("second"));
+    let caffeinate = Caffeinate::in_(&fixture);
+    let _daemon = caffeinate.serve(&fixture);
+    let mut client = fixture.connect();
+    let one = client.start_shell(&fixture, &until_exists(&first), "one");
+    let two = client.start_shell(&fixture, &until_exists(&second), "two");
+    caffeinate.wait_until_awake();
+
+    or_panic(fs::write(&first, ""), "release the first");
+    client.summary_where(&one, "the first is done", |s| {
+        s.status != PatchStatus::Running
+    });
+    let while_one_works = caffeinate.awake();
+    or_panic(fs::write(&second, ""), "release the second");
+    client.summary_where(&two, "the second is done", |s| {
+        s.status != PatchStatus::Running
+    });
+
+    assert!(while_one_works, "the second run was still working");
+    caffeinate.wait_until_it_may_sleep();
+    assert_eq!(caffeinate.calls().len(), 1, "held once, for both runs");
+}
+
+#[test]
+fn a_run_waiting_for_an_answer_lets_the_mac_sleep() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let caffeinate = Caffeinate::in_(&fixture);
+    let _daemon = caffeinate.serve(&fixture);
+
+    let (mut client, _patch, hook, ask) = waiting_for_permission(&fixture, &release);
+    caffeinate.wait_until_it_may_sleep();
+    assert!(!caffeinate.calls().is_empty(), "it was awake while working");
+    or_panic(
+        answer_permission(&mut client, ask.id, "allow", None),
+        "ask.answer",
+    );
+
+    caffeinate.wait_until_awake();
+    hook_reply(hook);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_daemon_that_stops_leaves_nothing_keeping_the_mac_awake() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let caffeinate = Caffeinate::in_(&fixture);
+    let mut daemon = caffeinate.serve(&fixture);
+    let mut client = fixture.connect();
+    client.start_shell(&fixture, &until_exists(&release), "waits");
+    caffeinate.wait_until_awake();
+
+    let pid = or_panic(i32::try_from(daemon.child.id()), "the daemon's pid");
+    or_panic(
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(pid),
+            nix::sys::signal::Signal::SIGTERM,
+        ),
+        "SIGTERM",
+    );
+    eventually("the daemon stops", || {
+        or_panic(daemon.child.try_wait(), "serve's status")
+    });
+
+    // The daemon ends its own, rather than leaving it to notice.
+    assert!(!caffeinate.awake());
+}
