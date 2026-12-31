@@ -1866,3 +1866,24 @@ fn qa_a_started_patchs_conductor_is_told_why_it_starts_none() {
     let text = error_text(&refused);
     assert!(text.contains("tell the person"), "{text}");
 }
+
+/// A Conductor may name its own workdir as the repo: the workflow is then
+/// still one of the patch's repo.
+#[test]
+#[ignore = "qa: a start naming the worktree looks its workflow up there, not in the patch's repo"]
+fn qa_a_conductor_naming_its_worktree_starts_a_workflow_of_the_patchs_repo() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+
+    let child = started(&host.tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "check", "name": "second", "repo": "."}),
+    ));
+
+    assert_eq!(
+        row_of(&mut host, &child)["repo"],
+        row_of(&mut host, &patch)["repo"],
+    );
+}

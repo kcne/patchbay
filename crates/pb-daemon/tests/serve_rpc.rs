@@ -17736,3 +17736,109 @@ fn a_conductors_start_on_another_repo_is_of_that_repo() {
     let repo = PathBuf::from(client.listed(&child).repo);
     assert_eq!(repo, or_panic(other.canonicalize(), "its path"));
 }
+
+/// Every way to name a checkout of the parent's repo comes to that repo, and a
+/// submodule, which has a git dir of its own inside the parent's, does not.
+#[test]
+fn qa_only_the_parents_own_checkouts_mean_its_repo() {
+    let fixture = waiting_fixture();
+    let module = fixture.root.join("module");
+    or_panic(fs::create_dir(&module), "the module's repo");
+    git(&module, &["init", "-q", "-b", "main"]);
+    git(&module, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let url = module.display().to_string();
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    git(&fixture.repo, &[&add[..], &[&url, "sub"]].concat());
+    git(&fixture.repo, &["commit", "-q", "-m", "a submodule"]);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let row = client.listed(&parent);
+    let folder = Path::new(&row.workdir).join("deep/er");
+    or_panic(fs::create_dir_all(&folder), "a folder in the worktree");
+    let link = fixture.root.join("link");
+    or_panic(
+        std::os::unix::fs::symlink(&row.workdir, &link),
+        "a link to the worktree",
+    );
+    let sub = fixture.repo.join("sub");
+    let subs = or_panic(sub.canonicalize(), "its path")
+        .display()
+        .to_string();
+
+    for (name, at, expected) in [
+        ("folder", &folder, &row.repo),
+        ("link", &link, &row.repo),
+        ("main", &fixture.repo, &row.repo),
+        ("sub", &sub, &subs),
+    ] {
+        let child = or_panic(
+            fixture.as_conductor(&parent).start(PatchStart {
+                repo: at.display().to_string(),
+                ..fixture.start_params(&shell_flow("true"), name)
+            }),
+            "patch.start",
+        );
+        assert_eq!(&client.listed(&child).repo, expected, "{name}");
+    }
+}
+
+/// The parent's repo can itself be a linked worktree; once that is gone, the
+/// main checkout is still a repo to start on.
+#[test]
+fn qa_a_parent_on_a_linked_worktree_starts_there_and_past_its_removal() {
+    let fixture = waiting_fixture();
+    let linked = fixture.root.join("linked");
+    let at = linked.display().to_string();
+    git(&fixture.repo, &["worktree", "add", "-q", "-b", "side", &at]);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let on = |repo: &Path, name: &str| PatchStart {
+        repo: repo.display().to_string(),
+        ..fixture.start_params(&shell_flow("true"), name)
+    };
+    let parent = or_panic(client.start(on(&linked, "one")), "patch.start");
+    client.ask_of(&parent);
+    let row = client.listed(&parent);
+
+    let from_workdir = or_panic(
+        fixture
+            .as_conductor(&parent)
+            .start(on(Path::new(&row.workdir), "two")),
+        "patch.start",
+    );
+    assert_eq!(client.listed(&from_workdir).repo, row.repo);
+
+    git(&fixture.repo, &["worktree", "remove", "--force", &at]);
+    let after = or_panic(
+        fixture
+            .as_conductor(&parent)
+            .start(on(&fixture.repo, "three")),
+        "patch.start",
+    );
+    let main = or_panic(fixture.repo.canonicalize(), "its path");
+    assert_eq!(PathBuf::from(client.listed(&after).repo), main);
+}
+
+/// Closed is refused only while closed.
+#[test]
+fn qa_a_reopened_patchs_conductor_starts_patches_again() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let mut before = fixture.as_conductor(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    let params = fixture.start_params(&shell_flow("true"), "two");
+    let error = before.refusal_of(Method::PatchStart(params.clone()));
+    assert!(error.message.contains("closed"), "{error:?}");
+
+    or_panic(client.reopen(&patch), "patch.reopen");
+    client.ask_of(&patch);
+
+    let child = or_panic(before.start(params), "patch.start");
+    assert_eq!(opened(&fixture, &child)["parent"], patch.as_str());
+}
