@@ -14,6 +14,9 @@ use crate::tree::repo_name;
 
 type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
+/// How much sooner the title shrinks than the link's state.
+const TITLE_SHRINK: f32 = 1000.0;
+
 /// The patch the toolbar names.
 struct Named {
     repo: SharedString,
@@ -243,6 +246,8 @@ impl RenderOnce for Toolbar {
                     div()
                         .debug_selector(|| title)
                         .min_w_0()
+                        // Gives way before the link's state does.
+                        .flex_shrink(TITLE_SHRINK)
                         .truncate()
                         .child(patch.title),
                 )
@@ -266,7 +271,10 @@ impl RenderOnce for Toolbar {
                     typeset(div(), pb_theme::SMALL)
                         .debug_selector(|| "toolbar-link".to_string())
                         .min_w_0()
-                        .truncate()
+                        // Two lines fit the bar, and a refusal ends with the
+                        // command to run.
+                        .line_clamp(2)
+                        .text_ellipsis()
                         .text_color(link_color)
                         .child(text),
                 )
