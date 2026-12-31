@@ -1074,20 +1074,19 @@ fn a_conductor_asked_to_run_a_workflow_is_pointed_at_follow_up() {
     assert!(start.contains("uncommitted"), "{start}");
 }
 
+/// Run in the patch's worktree, as `claude` runs it: in the repo itself, no
+/// `repo` would come out right without the patch.
 #[test]
 fn a_conductors_start_with_no_repo_uses_its_patchs_repo() {
     let fixture = Fixture::new();
     let patch = fixture.waiting("check");
-    let mut host = fixture.conductor(&patch);
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
 
-    let result = host.tool_result("start", json!({"brief": "add a --json flag"}));
+    let child = started(&host.tool_result("start", json!({"brief": "add a --json flag"})));
 
-    done(&result);
-    let child = result["structuredContent"]["patch"]
-        .as_str()
-        .unwrap_or_default();
     assert_eq!(
-        row_of(&mut host, child)["repo"],
+        row_of(&mut host, &child)["repo"],
         row_of(&mut host, &patch)["repo"],
     );
 }
@@ -1813,25 +1812,24 @@ fn started(result: &Value) -> String {
         .to_string()
 }
 
-/// The other test's server runs in the repo itself, where no `repo` would
-/// come out right without the parent.
+/// The workflow is looked up in the patch's repo too: `check.toml` is only in
+/// the main checkout, uncommitted.
 #[test]
-fn qa_from_its_worktree_a_conductors_start_is_of_the_patchs_repo() {
+fn qa_from_its_worktree_a_conductor_starts_a_workflow_of_the_patchs_repo() {
     let fixture = Fixture::new();
     let patch = fixture.waiting("check");
     drop(fixture.conductor(&patch));
     let mut host = fixture.conductor_in_its_workdir(&patch);
 
-    // `check.toml` is only in the main checkout, uncommitted.
-    let session = started(&host.tool_result("start", json!({"brief": "add a flag"})));
-    let workflow = started(&host.tool_result(
+    let child = started(&host.tool_result(
         "start",
         json!({"brief": "add a flag", "workflow": "check", "name": "second"}),
     ));
 
-    let repo = row_of(&mut host, &patch)["repo"].clone();
-    assert_eq!(row_of(&mut host, &session)["repo"], repo);
-    assert_eq!(row_of(&mut host, &workflow)["repo"], repo);
+    assert_eq!(
+        row_of(&mut host, &child)["repo"],
+        row_of(&mut host, &patch)["repo"],
+    );
 }
 
 #[test]

@@ -17523,7 +17523,6 @@ fn qa_a_reopened_child_still_starts_none() {
 
 /// The parent is asked of the live list, which a forgotten patch has left.
 #[test]
-#[ignore = "qa: a forgotten child's Conductor starts patches: the registry forgot its parent"]
 fn qa_a_forgotten_childs_conductor_starts_no_patch() {
     let fixture = waiting_fixture();
     let _daemon = fixture.serve();
@@ -17533,9 +17532,31 @@ fn qa_a_forgotten_childs_conductor_starts_no_patch() {
     delete(&mut client, &child);
     eventually("the child is forgotten", || client.forget(&child).ok());
 
-    let started = conductor.start(fixture.start_params(&shell_flow("true"), "three"));
+    let params = fixture.start_params(&shell_flow("true"), "three");
+    let error = conductor.refusal_of(Method::PatchStart(params));
 
-    assert!(started.is_err(), "{started:?}");
+    assert!(error.message.contains("forgotten"), "{error:?}");
+    assert_eq!(client.list().len(), 1);
+}
+
+/// Closing ends the Conductor's terminal, so what a leftover connection asks
+/// is not the person's.
+#[test]
+fn a_closed_patchs_conductor_starts_no_patch() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let mut conductor = fixture.as_conductor(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+
+    let params = fixture.start_params(&shell_flow("true"), "two");
+    let error = conductor.refusal_of(Method::PatchStart(params));
+
+    assert!(error.message.contains("closed"), "{error:?}");
     assert_eq!(client.list().len(), 1);
 }
 
@@ -17650,16 +17671,29 @@ fn qa_a_patch_the_main_conductor_started_has_no_parent() {
     assert_eq!(opened(&fixture, &child)["parent"], patch.as_str());
 }
 
+/// The commit `dir` is on.
+fn head_of(dir: &Path) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output();
+    let output = or_panic(output, "git did not run");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
 /// A Conductor works in its patch's worktree, so that is the path it has at
 /// hand. A patch opened on it must outlive the parent's workdir.
 #[test]
-#[ignore = "qa: the parent's worktree is recorded as the repo, and goes with the parent"]
 fn qa_a_patch_started_on_the_parents_worktree_outlives_it() {
     let fixture = waiting_fixture();
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
     let parent = patch_at_its_ask(&fixture, &mut client, "one");
     let row = client.listed(&parent);
+    let own = ["commit", "-q", "--allow-empty", "-m", "the parent's own"];
+    git(Path::new(&row.workdir), &own);
     let child = or_panic(
         fixture.as_conductor(&parent).start(PatchStart {
             repo: row.workdir.clone(),
@@ -17668,6 +17702,8 @@ fn qa_a_patch_started_on_the_parents_worktree_outlives_it() {
         "patch.start",
     );
     client.ask_of(&child);
+    let childs = PathBuf::from(client.listed(&child).workdir);
+    assert_eq!(head_of(&childs), head_of(&fixture.repo));
 
     delete(&mut client, &parent);
 
@@ -17675,4 +17711,28 @@ fn qa_a_patch_started_on_the_parents_worktree_outlives_it() {
     let line = client.call(Method::WorkflowList { repo: repo.clone() });
     assert!(matches!(line, Line::Response(_)), "{line:?}");
     assert_eq!(repo, row.repo);
+}
+
+/// Only the parent's own repo is meant by one of its worktrees.
+#[test]
+fn a_conductors_start_on_another_repo_is_of_that_repo() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let other = fixture.root.join("other");
+    or_panic(fs::create_dir(&other), "another repo");
+    git(&other, &["init", "-q", "-b", "main"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "first"]);
+
+    let child = or_panic(
+        fixture.as_conductor(&parent).start(PatchStart {
+            repo: other.display().to_string(),
+            ..fixture.start_params(&shell_flow("true"), "two")
+        }),
+        "patch.start",
+    );
+
+    let repo = PathBuf::from(client.listed(&child).repo);
+    assert_eq!(repo, or_panic(other.canonicalize(), "its path"));
 }
