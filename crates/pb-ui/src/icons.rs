@@ -1,5 +1,5 @@
 //! The app's icons: the few gpui-component draws (a panel's ⋯, a menu's check
-//! and submenu arrow), the toolbar's branch and the patch tree's. Without them
+//! and submenu arrow), the toolbar's, the composer's and the patch tree's. Without them
 //! the buttons are there but blank.
 
 use std::borrow::Cow;
@@ -19,7 +19,7 @@ macro_rules! svg {
     };
 }
 
-const ICONS: [(&str, &str); 17] = [
+const ICONS: [(&str, &str); 19] = [
     ("icons/chevron-down.svg", svg!("m6 9 6 6 6-6")),
     (
         "icons/folder.svg",
@@ -74,6 +74,11 @@ const ICONS: [(&str, &str); 17] = [
         ),
     ),
     ("icons/ellipsis.svg", svg!("M5 12h.01M12 12h.01M19 12h.01")),
+    ("icons/plus.svg", svg!("M12 5v14M5 12h14")),
+    (
+        "icons/shield.svg",
+        svg!("M12 3l8 3v6c0 4.5-3.4 7.9-8 9.5-4.6-1.6-8-5-8-9.5V6z"),
+    ),
     ("icons/check.svg", svg!("M20 6 9 17l-5-5")),
     ("icons/chevron-right.svg", svg!("m9 18 6-6-6-6")),
 ];

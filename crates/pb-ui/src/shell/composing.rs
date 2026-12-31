@@ -62,6 +62,10 @@ impl Shell {
     pub(crate) fn leave_composer(&mut self, cx: &mut Context<'_, Self>) {
         if self.composing {
             self.composing = false;
+            // A list doesn't outlive what it was opened on.
+            if let Some(composer) = &self.composer {
+                composer.update(cx, |composer, cx| composer.close_menu(cx));
+            }
             cx.notify();
         }
     }
@@ -72,6 +76,9 @@ impl Shell {
         result: Result<Vec<WorkflowEntry>, String>,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(sheet) = &self.sheet {
+            sheet.update(cx, |sheet, cx| sheet.listed(repo, result.clone(), cx));
+        }
         if let Some(composer) = &self.composer {
             composer.update(cx, |composer, cx| composer.listed(repo, result, cx));
         }

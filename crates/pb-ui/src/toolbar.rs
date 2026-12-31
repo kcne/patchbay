@@ -179,6 +179,12 @@ fn new_patch_button(theme: &Theme, click: Option<Click>) -> Stateful<Div> {
         .border_1()
         .border_color(theme.line_strong)
         .child(
+            svg()
+                .path("icons/plus.svg")
+                .size(px(pb_theme::SMALL.size))
+                .text_color(theme.text_1),
+        )
+        .child(
             typeset(div(), pb_theme::LABEL)
                 .text_color(theme.text_1)
                 .child("New patch"),
@@ -191,20 +197,26 @@ fn new_patch_button(theme: &Theme, click: Option<Click>) -> Stateful<Div> {
 }
 
 impl RenderOnce for Toolbar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| tokens(cx));
         let link_color = match self.link {
             Link::Connecting { why: None } => theme.text_3,
             _ => theme.failed,
         };
         let link = link_text(&self.link);
+        // Room for the traffic lights over the transparent title bar; macOS
+        // hides them in fullscreen.
+        let left = if window.is_fullscreen() {
+            SPACE_3
+        } else {
+            pb_theme::SIZE_TRAFFIC_LIGHTS
+        };
         let bar = typeset(div(), pb_theme::BODY_STRONG)
             .size_full()
             .flex()
             .items_center()
             .gap(px(SPACE_2))
-            // Room for the traffic lights over the transparent title bar.
-            .pl(px(pb_theme::SIZE_TRAFFIC_LIGHTS))
+            .pl(px(left))
             .pr(px(SPACE_3))
             .bg(theme.bg_panel)
             .border_b_1()
@@ -269,7 +281,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
+    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px};
     use pb_proto::PatchSummary;
 
     use super::link_text;
@@ -348,6 +360,32 @@ mod tests {
             .as_deref(),
             Some("reconnecting… hung up")
         );
+    }
+
+    #[gpui::test]
+    fn the_toolbar_leaves_no_room_for_hidden_window_buttons(cx: &mut TestAppContext) {
+        let (_shell, _tell, cx) = open(cx, patches());
+        let left = |cx: Cx<'_>| bounds(cx, "new-patch-key").expect("New patch").left();
+        let toggle = |cx: Cx<'_>| {
+            cx.update(|window, _| {
+                window.toggle_fullscreen();
+                window.refresh();
+            });
+        };
+        let windowed = left(cx);
+        assert!(
+            windowed >= px(pb_theme::SIZE_TRAFFIC_LIGHTS),
+            "{windowed:?}"
+        );
+
+        toggle(cx);
+
+        let fullscreen = left(cx);
+        assert!(fullscreen <= px(pb_theme::SPACE_3), "{fullscreen:?}");
+
+        toggle(cx);
+
+        assert_eq!(left(cx), windowed, "the buttons are back");
     }
 
     #[gpui::test]

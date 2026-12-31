@@ -15,13 +15,14 @@ use gpui::prelude::FluentBuilder as _;
 
 use crate::card::Answering;
 use crate::components::{Key, Led, Tone};
-use crate::composer::Composer;
+use crate::composer::{Composer, Menu};
 use crate::conductor::ConductorRow;
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::WorkflowGraph;
 use crate::patches::{PatchRow, indented, repo_row};
 use crate::rail::{AskRail, Form};
+use crate::sheet::{Choice, Sheet};
 use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
 use crate::store::{Heard, Link, Refusal, Store};
@@ -179,8 +180,19 @@ pub(crate) fn entries() -> Vec<Entry> {
                 "broken-workflow",
                 "lost-workflow",
                 "daemon-away",
+                "repo-open",
+                "driver-open",
+                "autonomy-open",
+                "more",
             ],
             render: composer_specimen,
+        },
+        Entry {
+            group: Group::PatchPage,
+            slug: "follow-up",
+            name: "Follow up",
+            states: &["session", "workflows", "unlisted"],
+            render: follow_up_specimen,
         },
         Entry {
             group: Group::PatchPage,
@@ -856,7 +868,7 @@ fn composer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App)
         let mut ship = entry("ship");
         ship.warnings = vec!["step \"qa\" has no handoff".to_string()];
         let mut full = entry("ship-full");
-        if state == "broken-workflow" {
+        if state == "broken-workflow" || state == "driver-open" {
             full.error = Some("step \"qa\" names no harness".to_string());
         }
         composer.listed(repo, Ok(vec![entry("ship-light"), ship, full]), cx);
@@ -879,6 +891,10 @@ fn composer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App)
                 composer.pick_driver(Some("ship".to_string()), cx);
                 composer.listed(repo, Ok(vec![entry("ship-light")]), cx);
             }
+            "repo-open" => composer.toggle_menu(Menu::Repo, cx),
+            "driver-open" => composer.toggle_menu(Menu::Driver, cx),
+            "autonomy-open" => composer.toggle_menu(Menu::Autonomy, cx),
+            "more" => composer.toggle_more(cx),
             _ => {}
         }
         composer
@@ -886,6 +902,43 @@ fn composer_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App)
     div()
         .h(px(pb_theme::SIZE_GRAPH * 2.0))
         .child(composer)
+        .into_any_element()
+}
+
+/// The Follow up dialog: before the repo's workflows are heard, with them,
+/// and when they can't be listed.
+fn follow_up_specimen(specimen: &Specimen<'_>, window: &mut Window, cx: &mut App) -> AnyElement {
+    let (theme, state) = (specimen.theme, specimen.state);
+    let key = format!("follow-up-{}-{state}", theme_name(specimen.appearance));
+    let sheet = window.use_keyed_state(key, cx, |window, cx| {
+        let repo = "/work/patchbay";
+        let choices = vec![("Follow up".to_string(), Choice::FollowUp)];
+        let mut sheet = Sheet::new("Follow up new-patch-composer", None, choices, cx)
+            .input("What next?", window, cx)
+            .drivers(repo);
+        sheet.theme = Some(theme.clone());
+        let entry = |id: &str| {
+            let source = pb_proto::WorkflowSource {
+                text: String::new(),
+                path: format!("{repo}/.patchbay/workflows/{id}.toml"),
+            };
+            pb_proto::WorkflowEntry::new(id, source)
+        };
+        match state {
+            "workflows" => {
+                let mut full = entry("ship-full");
+                full.error = Some("step \"qa\" names no harness".to_string());
+                sheet.listed(repo, Ok(vec![entry("ship-light"), entry("ship"), full]), cx);
+            }
+            "unlisted" => sheet.listed(repo, Err("the daemon hung up".to_string()), cx),
+            _ => {}
+        }
+        sheet
+    });
+    div()
+        .relative()
+        .h(px(pb_theme::SIZE_GRAPH * 2.0))
+        .child(sheet)
         .into_any_element()
 }
 
