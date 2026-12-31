@@ -115,6 +115,8 @@ struct Changed {
     terminals: usize,
     /// The messages Claude Code took, by its transcript, oldest first.
     messages: Vec<String>,
+    /// Its transcripts and the patch's log, for a failure to print.
+    left: String,
 }
 
 /// A reviewed run that gets `comments` as its Changes, with `draft` typed into
@@ -168,9 +170,13 @@ prompt = "Write your handoff with `## What I did` and `## For the next step` sec
     let approved = e2e.patchbay(&["answer", "e2e", "approve"]);
     assert!(approved.status.success(), "{approved:?}");
     e2e.wait_until("the patch finishes", || logged("RunDone") == 1);
+    // `RunDone` is logged as the approval arrives, before the terminal is
+    // ended: until its `claude` is gone, the transcript can lack the last turn.
+    e2e.wait_until("the step's claude ends", || !e2e.claude_runs("runs/"));
     Changed {
         terminals: terminals.len(),
         messages: e2e.messages(),
+        left: format!("{}--- log.jsonl\n{}", e2e.transcripts(), log()),
     }
 }
 
@@ -294,7 +300,12 @@ fn e2e_changes_go_with_the_draft_in_the_input_box() {
 
     assert_eq!(changed.terminals, 1);
     let sent = "mind the tests. rename X".to_string();
-    assert!(changed.messages.contains(&sent), "{:?}", changed.messages);
+    assert!(
+        changed.messages.contains(&sent),
+        "{:?}\n{}",
+        changed.messages,
+        changed.left
+    );
 }
 
 #[test]
@@ -530,17 +541,22 @@ impl E2e {
 
     /// The messages in Claude Code's transcripts.
     fn messages(&self) -> Vec<String> {
+        self.transcripts()
+            .lines()
+            .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+            .filter(|line| line["type"] == "user")
+            .filter_map(|line| Some(line["message"]["content"].as_str()?.to_string()))
+            .collect()
+    }
+
+    /// Claude Code's transcripts, each under its path.
+    fn transcripts(&self) -> String {
         let projects = ok(fs::read_dir(self.root.join("home/.claude/projects")));
         projects
             .flat_map(|project| ok(fs::read_dir(ok(project).path())))
-            .filter_map(|file| fs::read_to_string(ok(file).path()).ok())
-            .flat_map(|text| {
-                text.lines()
-                    .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
-                    .filter(|line| line["type"] == "user")
-                    .filter_map(|line| Some(line["message"]["content"].as_str()?.to_string()))
-                    .collect::<Vec<_>>()
-            })
+            .map(|file| ok(file).path())
+            .filter_map(|path| Some((fs::read_to_string(&path).ok()?, path)))
+            .map(|(text, path)| format!("--- {}\n{text}", path.display()))
             .collect()
     }
 
