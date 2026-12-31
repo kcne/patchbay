@@ -22,7 +22,7 @@ Patchbay is a local-first macOS app for running coding agents (Claude Code, Code
 | `pb-tui` | `patchbay tui`: patches and ask queue, live, in a terminal; `patchbay attach`'s terminal passthrough | `pb-proto`, `pb-client` |
 | `pb-cli` | `patchbay`: hook, statusline, init, start, status, watch, asks, answer, tui, report, attach, export; `mcp` from v0.1 | `pb-proto`, `pb-harness`, `pb-client`, `pb-tui` |
 | `pb-theme` | Generated from `design/tokens.json` | nothing internal |
-| `pb-term` | `alacritty_terminal` → GPUI element | `pb-theme` |
+| `pb-term` | `libghostty-vt` → GPUI element | `pb-theme` |
 | `pb-ui` | Patchbay.app (bin `patchbay-app`). Talks only RPC, through two daemon connections `pb-client` holds: one for typing and resizes, one for the rest. | `pb-proto`, `pb-client`, `pb-theme`, `pb-term` |
 
 Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/tokens2rust`, and `tools/xtask` (repo checks).
@@ -40,7 +40,7 @@ Tools: `tools/fake-agent`, `tools/mock-anthropic`, `tools/mock-daemon`, `tools/t
 | `just lint` | fmt, clippy `-D warnings`, dependency rule, licences, cargo-deny, cargo-machete |
 | `just ledger` | A row per run of this repo's patches (time, outcome, tokens, meta-harness version) in the main checkout's `.ledger/runs.jsonl` |
 | `just gen` | Regenerate `pb-theme` and `schema/` |
-| `just vt` | Download the pinned, prebuilt libghostty-vt into `target/vt` (no Zig needed) |
+| `just vt` | Download the pinned, prebuilt libghostty-vt into `target/vt` (no Zig needed); `pb-term` and what depends on it build only with it |
 | `just ui` / `just gallery` | Run the app / the component gallery |
 | `just e2e` | Real Claude Code against `mock-anthropic` |
 | `cargo check -p <crate>` | Fast feedback on one crate |

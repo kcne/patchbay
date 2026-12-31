@@ -31,5 +31,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-nextest
+      # The libghostty-vt that pb-term links.
+      - run: cargo xtask vt
       - run: cargo clippy -p pb-theme -p pb-term -p pb-ui --all-targets -- -D warnings
       - run: cargo nextest run --no-tests=warn -p pb-theme -p pb-term -p pb-ui
