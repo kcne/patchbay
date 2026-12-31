@@ -1,10 +1,12 @@
 //! The Patches widget: a tree, Repo → Patch, with filters (D55).
 
+use std::time::Duration;
+
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Div, ElementId, InteractiveElement, IntoElement,
-    ParentElement, Render, RenderOnce, SharedString, Stateful, StatefulInteractiveElement, Styled,
-    Window, div, px, relative, svg,
+    Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, ElementId,
+    InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString, Stateful,
+    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, px, relative, svg,
 };
 use pb_proto::{AskView, PatchId, PatchStatus, PatchSummary};
 use pb_theme::{SPACE_1, SPACE_2, SPACE_3, Theme};
@@ -20,6 +22,10 @@ use crate::tree::{Filter, Now, PatchNode, RepoNode, RowState, now, repo_name, ti
 mod tests;
 
 type Click = Box<dyn Fn(&mut Window, &mut App)>;
+
+/// One turn of a running patch's icon, and how often it is redrawn.
+const SPIN: Duration = Duration::from_millis(1200);
+const SPIN_FPS: f32 = 20.0;
 
 fn icon(path: &'static str, color: gpui::Hsla) -> gpui::Svg {
     svg()
@@ -48,6 +54,21 @@ fn state_color(theme: &Theme, state: RowState) -> gpui::Hsla {
         RowState::Finished => theme.text_2,
         RowState::Waiting | RowState::Paused | RowState::Closed => theme.text_3,
     }
+}
+
+/// A row's state icon; a running patch's turns, so it reads as at work.
+fn row_icon(theme: &Theme, state: RowState) -> AnyElement {
+    let icon = icon(state_icon(state), state_color(theme, state));
+    if state != RowState::Running {
+        return icon.into_any_element();
+    }
+    // A shared clock keeps the rows in step; few frames keep a window with a
+    // patch at work cheap.
+    let turn = Animation::new(SPIN).repeat_synced().with_max_fps(SPIN_FPS);
+    icon.with_animation("running-icon", turn, |icon, delta| {
+        icon.with_transformation(Transformation::rotate(percentage(delta)))
+    })
+    .into_any_element()
 }
 
 /// A pin that shows while pinned, or while its row (`group`) is hovered.
@@ -297,10 +318,7 @@ impl RenderOnce for PatchRow {
                     .flex_none()
                     .flex()
                     .items_center()
-                    .child(icon(
-                        state_icon(self.state),
-                        state_color(&theme, self.state),
-                    )),
+                    .child(row_icon(&theme, self.state)),
             )
             .child(
                 div()

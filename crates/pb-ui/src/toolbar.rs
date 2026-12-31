@@ -179,6 +179,12 @@ fn new_patch_button(theme: &Theme, click: Option<Click>) -> Stateful<Div> {
         .border_1()
         .border_color(theme.line_strong)
         .child(
+            svg()
+                .path("icons/plus.svg")
+                .size(px(pb_theme::SMALL.size))
+                .text_color(theme.text_1),
+        )
+        .child(
             typeset(div(), pb_theme::LABEL)
                 .text_color(theme.text_1)
                 .child("New patch"),
@@ -191,20 +197,26 @@ fn new_patch_button(theme: &Theme, click: Option<Click>) -> Stateful<Div> {
 }
 
 impl RenderOnce for Toolbar {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = self.theme.unwrap_or_else(|| tokens(cx));
         let link_color = match self.link {
             Link::Connecting { why: None } => theme.text_3,
             _ => theme.failed,
         };
         let link = link_text(&self.link);
+        // Room for the traffic lights over the transparent title bar; macOS
+        // hides them in fullscreen.
+        let left = if window.is_fullscreen() {
+            SPACE_3
+        } else {
+            pb_theme::SIZE_TRAFFIC_LIGHTS
+        };
         let bar = typeset(div(), pb_theme::BODY_STRONG)
             .size_full()
             .flex()
             .items_center()
             .gap(px(SPACE_2))
-            // Room for the traffic lights over the transparent title bar.
-            .pl(px(pb_theme::SIZE_TRAFFIC_LIGHTS))
+            .pl(px(left))
             .pr(px(SPACE_3))
             .bg(theme.bg_panel)
             .border_b_1()

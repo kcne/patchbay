@@ -5,13 +5,13 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     Focusable, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement,
     PathPromptOptions, Render, SharedString, Stateful, StatefulInteractiveElement, Styled, Window,
-    div, prelude::FluentBuilder as _, px,
+    anchored, deferred, div, point, prelude::FluentBuilder as _, px, svg,
 };
 use gpui_component::input::{
     Enter, Escape, Input, InputEvent, InputState, Textarea, TextareaState,
 };
 use pb_proto::{Autonomy, Method, PatchStart, WorkflowEntry};
-use pb_theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, SPACE_8, TextStyle, Theme};
+use pb_theme::{SPACE_1, SPACE_2, SPACE_3, SPACE_4, SPACE_6, TextStyle, Theme};
 
 use crate::components::{Key, Led, Tone};
 use crate::skin::{tokens, typeset};
@@ -28,6 +28,14 @@ pub(crate) enum ComposerEvent {
     Leave,
 }
 
+/// A list floating over the composer, opened from one of its chips.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Menu {
+    Repo,
+    Driver,
+    Autonomy,
+}
+
 pub(crate) struct Composer {
     store: Entity<Store>,
     brief: Entity<TextareaState>,
@@ -36,7 +44,8 @@ pub(crate) struct Composer {
     repo: Option<String>,
     /// Folders picked in the macOS picker, newest first.
     chosen: Vec<String>,
-    repos_open: bool,
+    /// The open list, at most one.
+    menu: Option<Menu>,
     more: bool,
     /// The picked workflow's id; none is a session. It stays picked when the
     /// workflow breaks or goes away, and then nothing starts.
@@ -103,7 +112,7 @@ impl Composer {
             branch,
             repo,
             chosen: Vec::new(),
-            repos_open: false,
+            menu: None,
             more: false,
             driver: None,
             autonomy: None,
@@ -185,6 +194,7 @@ impl Composer {
         });
         if usable {
             self.driver = id;
+            self.menu = None;
             cx.notify();
         }
     }
@@ -203,11 +213,38 @@ impl Composer {
             .filter(|_| self.picked_workflow().is_none())
     }
 
+    /// Opens `menu`, or closes it when it is the open one.
+    pub(crate) fn toggle_menu(&mut self, menu: Menu, cx: &mut Context<'_, Self>) {
+        if self.starting {
+            return;
+        }
+        self.menu = (self.menu != Some(menu)).then_some(menu);
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, cx: &mut Context<'_, Self>) {
+        self.menu = None;
+        cx.notify();
+    }
+
+    /// Esc: closes the open list, else leaves.
+    fn escape(&mut self, cx: &mut Context<'_, Self>) {
+        match self.menu {
+            Some(_) => self.close_menu(cx),
+            None => cx.emit(ComposerEvent::Leave),
+        }
+    }
+
+    pub(crate) fn toggle_more(&mut self, cx: &mut Context<'_, Self>) {
+        self.more = !self.more;
+        cx.notify();
+    }
+
     fn pick_repo(&mut self, repo: String, cx: &mut Context<'_, Self>) {
         if self.starting {
             return;
         }
-        self.repos_open = false;
+        self.menu = None;
         if self.repo() != Some(repo.as_str()) {
             self.repo = Some(repo);
             self.driver = None;
@@ -233,7 +270,7 @@ impl Composer {
         if self.starting {
             return;
         }
-        self.repos_open = false;
+        self.menu = None;
         let chosen = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
@@ -304,6 +341,7 @@ impl Composer {
             autonomy: self.autonomy,
         };
         self.starting = true;
+        self.menu = None;
         self.why = None;
         cx.emit(ComposerEvent::Send(Method::PatchStart(call)));
         cx.notify();
@@ -331,37 +369,66 @@ fn clickable(
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
-/// One segment of a choice: raised when picked.
-fn segment(
+fn glyph(path: &'static str, color: gpui::Hsla) -> gpui::Svg {
+    svg()
+        .path(path)
+        .size(px(pb_theme::SMALL.size))
+        .flex_none()
+        .text_color(color)
+}
+
+/// A chip along the bottom of the brief box.
+fn chip(id: &'static str, open: bool, theme: &Theme) -> Stateful<Div> {
+    clickable(id, id.into(), pb_theme::LABEL, theme)
+        .min_w_0()
+        .border_1()
+        .border_color(if open {
+            theme.accent
+        } else {
+            theme.line_strong
+        })
+}
+
+/// Marks what a closed chip shows as picked. Out of the flow, so it widens
+/// nothing.
+fn mark(selector: String) -> Div {
+    div().debug_selector(|| selector).absolute().size_0()
+}
+
+/// One entry of an open list: its name, and what there is to say of it.
+fn option(
     id: impl Into<ElementId>,
     selector: String,
     picked: bool,
     theme: &Theme,
 ) -> Stateful<Div> {
-    clickable(id, selector, pb_theme::LABEL, theme)
-        .border_1()
-        .border_color(theme.line_strong)
-        .text_color(if picked { theme.text_1 } else { theme.text_2 })
-        .when(picked, |segment| segment.bg(theme.bg_raised))
+    clickable(id, selector, pb_theme::BODY, theme)
+        .flex_none()
+        .h_auto()
+        .py(px(SPACE_1))
+        .items_start()
+        .when(picked, |option| option.bg(theme.bg_selected))
+        .child(
+            div()
+                .flex_none()
+                .w(px(SPACE_4))
+                .text_color(theme.accent)
+                .child(if picked { "✓" } else { "" }),
+        )
 }
 
-/// The word in the left column of a row.
-fn row(theme: &Theme, label: &'static str, content: impl IntoElement) -> Div {
+fn described(name: String, about: impl Into<SharedString>, color: gpui::Hsla) -> Div {
     div()
         .flex()
-        .items_start()
-        .gap(px(SPACE_3))
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .child(name)
         .child(
-            typeset(div(), pb_theme::EYEBROW)
-                .flex_none()
-                .w(px(SPACE_8 * 3.0))
-                .h(px(pb_theme::SIZE_CONTROL))
-                .flex()
-                .items_center()
-                .text_color(theme.text_3)
-                .child(label.to_uppercase()),
+            typeset(div(), pb_theme::SMALL)
+                .text_color(color)
+                .child(about.into()),
         )
-        .child(div().flex_1().min_w_0().child(content))
 }
 
 fn line(theme_color: gpui::Hsla, selector: String, text: impl Into<SharedString>) -> Div {
@@ -372,8 +439,58 @@ fn line(theme_color: gpui::Hsla, selector: String, text: impl Into<SharedString>
 }
 
 impl Composer {
-    /// The repo button, and its list while open.
-    fn repo_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
+    /// `chip`, with `list` floating under it while open.
+    fn with_menu(chip: Stateful<Div>, list: Option<Stateful<Div>>) -> Div {
+        div()
+            .relative()
+            .min_w_0()
+            .child(chip)
+            .children(list.map(|list| {
+                div()
+                    .absolute()
+                    .left_0()
+                    .top(px(pb_theme::SIZE_CONTROL + SPACE_1))
+                    .child(deferred(anchored().snap_to_window().child(list)).with_priority(2))
+            }))
+    }
+
+    /// The box an open list is drawn in.
+    fn menu_box(id: &'static str, theme: &Theme) -> Stateful<Div> {
+        div()
+            .id(id)
+            .occlude()
+            .w(px(pb_theme::SIZE_ASK_RAIL))
+            .max_h(px(pb_theme::SIZE_GRAPH))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .py(px(SPACE_1))
+            .rounded(px(pb_theme::RADIUS_2))
+            .border_1()
+            .border_color(theme.line_strong)
+            .bg(theme.bg_panel)
+            .text_color(theme.text_1)
+    }
+
+    /// Under an open list, over the rest of the window: a click there only
+    /// closes the list.
+    fn backdrop(&self, window: &Window, cx: &mut Context<'_, Self>) -> AnyElement {
+        let size = window.viewport_size();
+        deferred(anchored().position(point(px(0.0), px(0.0))).child(
+            div().w(size.width).h(size.height).occlude().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|composer, _, window, cx| {
+                    window.prevent_default();
+                    composer.close_menu(cx);
+                }),
+            ),
+        ))
+        .with_priority(1)
+        .into_any_element()
+    }
+
+    /// The repo chip, and its list while open.
+    fn repo_chip(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
         let picked = match self.repo() {
             Some(repo) => {
                 let selector = format!("composer-repo-picked-{repo}");
@@ -394,56 +511,34 @@ impl Composer {
                 .text_color(theme.text_3)
                 .child("Pick a repo or a folder"),
         };
-        let button = clickable(
-            "composer-repo",
-            "composer-repo".into(),
-            pb_theme::LABEL,
-            theme,
-        )
-        .border_1()
-        .border_color(theme.line_strong)
-        .child(picked)
-        .child(div().text_color(theme.text_3).child("▾"))
-        .on_click(cx.listener(|composer, _, _, cx| {
-            composer.repos_open = !composer.repos_open;
-            cx.notify();
-        }));
-        let list = self.repos_open.then(|| {
+        let open = self.menu == Some(Menu::Repo);
+        let button = chip("composer-repo", open, theme)
+            .child(glyph("icons/branch.svg", theme.text_2))
+            .child(picked)
+            .on_click(cx.listener(|composer, _, _, cx| composer.toggle_menu(Menu::Repo, cx)));
+        let list = open.then(|| {
             let options = self.repos(cx).into_iter().enumerate().map(|(at, repo)| {
                 let selector = format!("composer-repo-option-{at}-{repo}");
-                clickable(
-                    ("composer-repo-option", at),
-                    selector,
-                    pb_theme::BODY,
-                    theme,
-                )
-                .child(repo_name(&repo).to_string())
-                .child(
-                    typeset(div(), pb_theme::MONO_XS)
-                        .truncate()
-                        .text_color(theme.text_3)
-                        .child(repo.clone()),
-                )
-                .on_click(
-                    cx.listener(move |composer, _, _, cx| composer.pick_repo(repo.clone(), cx)),
-                )
-                .into_any_element()
+                let picked = self.repo() == Some(repo.as_str());
+                option(("composer-repo-option", at), selector, picked, theme)
+                    .child(described(
+                        repo_name(&repo).to_string(),
+                        repo.clone(),
+                        theme.text_3,
+                    ))
+                    .on_click(
+                        cx.listener(move |composer, _, _, cx| composer.pick_repo(repo.clone(), cx)),
+                    )
+                    .into_any_element()
             });
             let options: Vec<AnyElement> = options.collect();
-            div()
-                .flex()
-                .flex_col()
-                .p(px(SPACE_1))
-                .rounded(px(pb_theme::RADIUS_2))
-                .border_1()
-                .border_color(theme.line_strong)
-                .bg(theme.bg_panel)
+            Self::menu_box("composer-repos", theme)
                 .children(options)
                 .child(
-                    clickable(
+                    option(
                         "composer-choose-folder",
                         "composer-choose-folder".into(),
-                        pb_theme::BODY,
+                        false,
                         theme,
                     )
                     .text_color(theme.text_2)
@@ -451,30 +546,139 @@ impl Composer {
                     .on_click(cx.listener(|composer, _, _, cx| composer.choose_folder(cx))),
                 )
         });
-        div()
-            .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(SPACE_1))
-            .child(button)
-            .children(list)
+        Self::with_menu(button, list)
     }
 
-    /// The folded name and branch.
-    fn more_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
-        let toggle = clickable(
-            "composer-more",
-            "composer-more".into(),
-            pb_theme::LABEL,
-            theme,
-        )
-        .text_color(theme.text_2)
-        .child(if self.more { "More ▴" } else { "More ▾" })
-        .child(div().text_color(theme.text_3).child("name, branch"))
-        .on_click(cx.listener(|composer, _, _, cx| {
-            composer.more = !composer.more;
-            cx.notify();
-        }));
+    /// The driver chip: Session, or the picked workflow, and the list of both
+    /// while open.
+    fn driver_chip(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
+        let open = self.menu == Some(Menu::Driver);
+        let picked = self.picked_workflow();
+        let (label, marked) = match (&self.driver, picked) {
+            (None, _) => ("Session".to_string(), Some("session".to_string())),
+            (Some(_), Some(one)) => (
+                one.name.clone().unwrap_or_else(|| one.id.clone()),
+                Some(one.id.clone()),
+            ),
+            (Some(lost), None) => (lost.clone(), None),
+        };
+        let button = chip("composer-driver-chip", open, theme)
+            .child(glyph("icons/workflow.svg", theme.text_2))
+            .when(self.lost_driver().is_some(), |chip| {
+                chip.child(Led::new(Tone::Failed).theme(theme.clone()))
+            })
+            .child(label)
+            .children(marked.map(|id| mark(format!("composer-driver-picked-{id}"))))
+            .on_click(cx.listener(|composer, _, _, cx| composer.toggle_menu(Menu::Driver, cx)));
+        let list = open.then(|| {
+            let session = option(
+                "composer-driver-session",
+                "composer-driver-session".into(),
+                self.driver.is_none(),
+                theme,
+            )
+            .child(described(
+                "Session".to_string(),
+                "The agent does the work itself, in one chat.",
+                theme.text_3,
+            ))
+            .on_click(cx.listener(|composer, _, _, cx| composer.pick_driver(None, cx)));
+            let workflows = self.workflows.iter().enumerate().map(|(at, one)| {
+                let id = one.id.clone();
+                let name = one.name.clone().unwrap_or_else(|| one.id.clone());
+                let (about, color) = match &one.error {
+                    Some(error) => (format!("Can't be used: {error}"), theme.failed),
+                    None => (
+                        "The workflow's steps do the work.".to_string(),
+                        theme.text_3,
+                    ),
+                };
+                let selector = format!("composer-error-{}", one.id);
+                let about = described(name, about, color)
+                    .when(one.error.is_some(), |text| text.child(mark(selector)));
+                option(
+                    ("composer-driver", at),
+                    format!("composer-driver-{id}"),
+                    self.driver.as_ref() == Some(&one.id),
+                    theme,
+                )
+                .child(about)
+                .on_click(cx.listener(move |composer, _, _, cx| {
+                    composer.pick_driver(Some(id.clone()), cx);
+                }))
+                .into_any_element()
+            });
+            let workflows: Vec<AnyElement> = workflows.collect();
+            Self::menu_box("composer-drivers", theme)
+                .child(session)
+                .children(workflows)
+        });
+        Self::with_menu(button, list)
+    }
+
+    /// Auto unless the person picks another; picking the pick again takes it
+    /// back, and the daemon's default, Auto, holds.
+    fn autonomy_chip(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
+        let choices = [
+            (
+                Autonomy::Manual,
+                "manual",
+                "Manual",
+                "Asks for every permission no rule allows.",
+            ),
+            (
+                Autonomy::Auto,
+                "auto",
+                "Auto",
+                "The harness decides what is safe.",
+            ),
+            (
+                Autonomy::Bypass,
+                "bypass",
+                "Bypass",
+                "Allows everything no rule denies.",
+            ),
+        ];
+        let shown = self.autonomy.unwrap_or(Autonomy::Auto);
+        let open = self.menu == Some(Menu::Autonomy);
+        let button = chip("composer-autonomy-chip", open, theme)
+            .child(glyph("icons/shield.svg", theme.text_2))
+            .children(
+                choices
+                    .iter()
+                    .filter(|(autonomy, ..)| *autonomy == shown)
+                    .flat_map(|(_, slug, label, _)| {
+                        [
+                            div().child(format!("Autonomy: {label}")),
+                            mark(format!("composer-autonomy-picked-{slug}")),
+                        ]
+                    }),
+            )
+            .on_click(cx.listener(|composer, _, _, cx| composer.toggle_menu(Menu::Autonomy, cx)));
+        let list = open.then(|| {
+            let options = choices.map(|(autonomy, slug, label, about)| {
+                option(
+                    ("composer-autonomy", autonomy as usize),
+                    format!("composer-autonomy-{slug}"),
+                    autonomy == shown,
+                    theme,
+                )
+                .child(described(label.to_string(), about, theme.text_3))
+                .on_click(cx.listener(move |composer, _, _, cx| {
+                    if composer.starting {
+                        return;
+                    }
+                    composer.autonomy = (composer.autonomy != Some(autonomy)).then_some(autonomy);
+                    composer.close_menu(cx);
+                }))
+            });
+            Self::menu_box("composer-autonomies", theme).children(options)
+        });
+        Self::with_menu(button, list)
+    }
+
+    /// The name and branch, under the chips while More is open.
+    fn fields(&self, theme: &Theme) -> Div {
         let field = |label: &'static str, selector: &'static str, input: &Entity<InputState>| {
             div()
                 .flex()
@@ -495,86 +699,83 @@ impl Composer {
         };
         div()
             .flex()
-            .flex_col()
-            .items_start()
-            .gap(px(SPACE_2))
-            .child(toggle)
-            .when(self.more, |more| {
-                more.child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .gap(px(SPACE_4))
-                        .child(field("NAME", "composer-name", &self.name))
-                        .child(field("BRANCH", "composer-branch", &self.branch)),
-                )
-            })
+            .gap(px(SPACE_4))
+            .px(px(SPACE_3))
+            .pb(px(SPACE_3))
+            .child(field("NAME", "composer-name", &self.name))
+            .child(field("BRANCH", "composer-branch", &self.branch))
     }
 
-    /// Session and the repo's workflows, with what is wrong with any of them.
-    fn drivers(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
-        let mark = |picked: bool, id: &str| {
-            let selector = format!("composer-driver-picked-{id}");
-            // Out of the flow, so picking widens no segment.
-            picked.then(|| div().debug_selector(|| selector).absolute().size_0())
+    /// The brief, with everything else about the patch as chips under it.
+    fn brief_box(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
+        let more = chip("composer-more", false, theme)
+            .text_color(theme.text_2)
+            .child(if self.more { "More ▴" } else { "More ▾" })
+            .on_click(cx.listener(|composer, _, _, cx| composer.toggle_more(cx)));
+        let label = if self.starting {
+            "Starting…"
+        } else {
+            "Start"
         };
-        let session = segment(
-            "composer-driver-session",
-            "composer-driver-session".into(),
-            self.driver.is_none(),
-            theme,
-        )
-        .child("Session")
-        .children(mark(self.driver.is_none(), "session"))
-        .on_click(cx.listener(|composer, _, _, cx| composer.pick_driver(None, cx)));
-        let workflows = self.workflows.iter().enumerate().map(|(at, one)| {
-            let picked = self.driver.as_ref() == Some(&one.id);
-            let broken = one.error.is_some();
-            let id = one.id.clone();
-            let label = one.name.clone().unwrap_or_else(|| one.id.clone());
-            segment(
-                ("composer-driver", at),
-                format!("composer-driver-{id}"),
-                picked,
-                theme,
-            )
-            .when(broken, |segment| {
-                segment
+        let start = div()
+            .id("composer-start")
+            .debug_selector(|| "composer-start".to_string())
+            .on_click(cx.listener(|composer, _, _, cx| composer.start(cx)))
+            .child(
+                Key::new(label)
+                    .hint("⌘↵")
+                    .filled(true)
+                    .disabled(!self.can_start(cx))
+                    .theme(theme.clone()),
+            );
+        let chips = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(SPACE_2))
+            .px(px(SPACE_3))
+            .py(px(SPACE_2))
+            .border_t_1()
+            .border_color(theme.line)
+            .child(self.repo_chip(theme, cx))
+            .child(self.driver_chip(theme, cx))
+            .child(self.autonomy_chip(theme, cx))
+            .child(more)
+            .child(div().flex_1())
+            .child(start);
+        div()
+            .flex()
+            .flex_col()
+            .rounded(px(pb_theme::RADIUS_2))
+            .border_1()
+            .border_color(theme.line_strong)
+            .bg(theme.bg_panel)
+            .child(
+                typeset(div(), pb_theme::EYEBROW)
+                    .px(px(SPACE_3))
+                    .pt(px(SPACE_3))
                     .text_color(theme.text_3)
-                    .child(Led::new(Tone::Failed).theme(theme.clone()))
-            })
-            .child(label)
-            .children(mark(picked, &one.id))
-            .on_click(
-                cx.listener(move |composer, _, _, cx| composer.pick_driver(Some(id.clone()), cx)),
+                    .child("BRIEF"),
             )
-            .into_any_element()
-        });
-        let workflows: Vec<AnyElement> = workflows.collect();
-        let about = match (&self.driver, self.lost_driver()) {
-            (None, _) => line(
-                theme.text_2,
-                "composer-about".into(),
-                "The agent does the work itself, in one chat.",
-            ),
-            (Some(_), None) => line(
-                theme.text_2,
-                "composer-about".into(),
-                "The workflow's steps do the work.",
-            ),
-            (Some(_), Some(lost)) => line(
+            .child(
+                div().debug_selector(|| "composer-brief".to_string()).child(
+                    Textarea::new(&self.brief)
+                        .appearance(false)
+                        .readonly(self.starting),
+                ),
+            )
+            .child(chips)
+            .when(self.more, |frame| frame.child(self.fields(theme)))
+    }
+
+    /// What is wrong, or worth knowing, about the draft as it stands.
+    fn notes(&self, theme: &Theme, cx: &App) -> Div {
+        let lost = self.lost_driver().map(|lost| {
+            line(
                 theme.failed,
                 "composer-driver-lost".into(),
                 format!("{lost} can't be used any more. Pick a driver."),
-            ),
-        };
-        let errors = self.workflows.iter().filter_map(|one| {
-            let error = one.error.as_ref()?;
-            Some(line(
-                theme.failed,
-                format!("composer-error-{}", one.id),
-                format!("{} can't start: {error}", one.id),
-            ))
+            )
         });
         let warnings = self
             .picked_workflow()
@@ -588,69 +789,10 @@ impl Composer {
                             .child(warning.clone())
                     }))
             });
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(SPACE_1))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(SPACE_1))
-                    .child(session)
-                    .children(workflows),
-            )
-            .child(about)
-            .children(warnings)
-            .children(errors)
-            .children(
-                self.unlisted
-                    .clone()
-                    .map(|why| line(theme.failed, "composer-unlisted".into(), why)),
-            )
-    }
-
-    /// Manual, Auto and Bypass; a second click takes the pick back.
-    fn autonomy_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
-        let choices = [
-            (Autonomy::Manual, "manual", "Manual"),
-            (Autonomy::Auto, "auto", "Auto"),
-            (Autonomy::Bypass, "bypass", "Bypass"),
-        ];
-        let segments = choices.map(|(autonomy, slug, label)| {
-            let selector = format!("composer-autonomy-{slug}");
-            segment(
-                ("composer-autonomy", autonomy as usize),
-                selector,
-                self.autonomy == Some(autonomy),
-                theme,
-            )
-            .child(label)
-            .on_click(cx.listener(move |composer, _, _, cx| {
-                if composer.starting {
-                    return;
-                }
-                composer.autonomy = (composer.autonomy != Some(autonomy)).then_some(autonomy);
-                cx.notify();
-            }))
-        });
-        let about = match self.autonomy {
-            None => "The daemon's default.",
-            Some(Autonomy::Manual) => "Asks for every permission no rule allows.",
-            Some(Autonomy::Bypass) => "Allows everything no rule denies.",
-            Some(_) => "The harness decides what is safe.",
-        };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap(px(SPACE_3))
-            .child(div().flex().gap(px(SPACE_1)).children(segments))
-            .child(line(theme.text_2, "composer-autonomy-about".into(), about))
-    }
-
-    /// The refusal or that the daemon is away, and the Cancel and Start keys.
-    fn start_row(&self, theme: &Theme, cx: &mut Context<'_, Self>) -> Div {
+        let unlisted = self
+            .unlisted
+            .clone()
+            .map(|why| line(theme.failed, "composer-unlisted".into(), why));
         let why = self.why.clone().map(|why| {
             let selector = format!("composer-why-{why}");
             line(theme.failed, selector, why)
@@ -662,38 +804,20 @@ impl Composer {
                 "The daemon can't be reached. Start works once it is back.",
             )
         });
-        let label = if self.starting {
-            "Starting…"
-        } else {
-            "Start"
-        };
-        let cancel = div()
-            .id("composer-cancel")
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposerEvent::Leave)))
-            .child(Key::new("Cancel").hint("esc").theme(theme.clone()));
-        let start = div()
-            .id("composer-start")
-            .debug_selector(|| "composer-start".to_string())
-            .on_click(cx.listener(|composer, _, _, cx| composer.start(cx)))
-            .child(
-                Key::new(label)
-                    .hint("⌘↵")
-                    .filled(true)
-                    .disabled(!self.can_start(cx))
-                    .theme(theme.clone()),
-            );
         div()
             .flex()
-            .items_center()
-            .gap(px(SPACE_2))
-            .child(div().flex_1().min_w_0().children(why).children(away))
-            .child(cancel)
-            .child(start)
+            .flex_col()
+            .gap(px(SPACE_1))
+            .children(lost)
+            .children(warnings)
+            .children(unlisted)
+            .children(why)
+            .children(away)
     }
 }
 
 impl Render for Composer {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) -> impl IntoElement {
         let theme = self.theme.clone().unwrap_or_else(|| tokens(cx));
         let tabs = div()
             .flex_none()
@@ -728,18 +852,8 @@ impl Render for Composer {
             .child(line(
                 theme.text_3,
                 "composer-hint".into(),
-                "The brief is the first message.",
+                "in its own worktree, on branch pb/<name>",
             ));
-        let how = div()
-            .flex()
-            .flex_col()
-            .gap(px(SPACE_3))
-            .p(px(SPACE_4))
-            .rounded(px(pb_theme::RADIUS_1))
-            .border_1()
-            .border_color(theme.line)
-            .child(row(&theme, "Driver", self.drivers(&theme, cx)))
-            .child(row(&theme, "Autonomy", self.autonomy_row(&theme, cx)));
         let form = div()
             .w_full()
             .max_w(px(pb_theme::SIZE_PATCH_LIST
@@ -749,15 +863,13 @@ impl Render for Composer {
             .flex_col()
             .gap(px(SPACE_3))
             .child(heading)
-            .child(self.repo_row(&theme, cx))
-            .child(self.more_row(&theme, cx))
-            .child(
-                div()
-                    .debug_selector(|| "composer-brief".to_string())
-                    .child(Textarea::new(&self.brief).readonly(self.starting)),
-            )
-            .child(how)
-            .child(self.start_row(&theme, cx));
+            .child(self.brief_box(&theme, cx))
+            .child(self.notes(&theme, cx))
+            .child(line(
+                theme.text_3,
+                "composer-leave".into(),
+                "Esc goes back to the patch you had open; the draft stays until the app quits.",
+            ));
         typeset(div(), pb_theme::BODY)
             .id("composer")
             .debug_selector(|| "composer".to_string())
@@ -769,11 +881,11 @@ impl Render for Composer {
                     composer.start(cx);
                 }
             }))
-            .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(ComposerEvent::Leave)))
+            .on_action(cx.listener(|composer, _: &Escape, _, cx| composer.escape(cx)))
             // The same keys with the focus outside the inputs.
             .on_key_down(cx.listener(|composer, event: &KeyDownEvent, _, cx| {
                 match event.keystroke.key.as_str() {
-                    "escape" => cx.emit(ComposerEvent::Leave),
+                    "escape" => composer.escape(cx),
                     "enter" if event.keystroke.modifiers.platform => composer.start(cx),
                     _ => return,
                 }
@@ -797,6 +909,9 @@ impl Render for Composer {
                     .p(px(SPACE_6))
                     .child(form),
             )
+            .when(self.menu.is_some(), |composer| {
+                composer.child(self.backdrop(window, cx))
+            })
     }
 }
 

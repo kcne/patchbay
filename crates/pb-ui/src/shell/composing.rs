@@ -72,6 +72,9 @@ impl Shell {
         result: Result<Vec<WorkflowEntry>, String>,
         cx: &mut Context<'_, Self>,
     ) {
+        if let Some(sheet) = &self.sheet {
+            sheet.update(cx, |sheet, cx| sheet.listed(repo, result.clone(), cx));
+        }
         if let Some(composer) = &self.composer {
             composer.update(cx, |composer, cx| composer.listed(repo, result, cx));
         }

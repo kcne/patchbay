@@ -154,11 +154,26 @@ fn hear_workflows(rig: &Rig, repo: &str, cx: &mut VisualTestContext) {
     tell(rig, heard, cx);
 }
 
+/// Picks `option` from the list behind `chip`.
+fn pick(cx: &mut VisualTestContext, chip: &str, option: &str) {
+    click(cx, chip);
+    click(cx, option);
+}
+
+fn pick_driver(cx: &mut VisualTestContext, id: &str) {
+    pick(cx, "composer-driver-chip", &format!("composer-driver-{id}"));
+}
+
+fn pick_autonomy(cx: &mut VisualTestContext, autonomy: &str) {
+    let option = format!("composer-autonomy-{autonomy}");
+    pick(cx, "composer-autonomy-chip", &option);
+}
+
 /// Fills in every field, with the brief's keys to begin with.
 fn fill(cx: &mut VisualTestContext) {
     type_in(cx, "  build the composer  ");
-    click(cx, "composer-driver-ship");
-    click(cx, "composer-autonomy-bypass");
+    pick_driver(cx, "ship");
+    pick_autonomy(cx, "bypass");
     click(cx, "composer-more");
     click(cx, "composer-name");
     type_in(cx, "composer");
@@ -285,7 +300,7 @@ fn the_drivers_are_the_repos_workflows(cx: &mut TestAppContext) {
     hear_workflows(&rig, "/work/alpha", cx);
     assert!(!shows(cx, "composer-warnings"));
 
-    click(cx, "composer-driver-ship");
+    pick_driver(cx, "ship");
 
     assert!(shows(cx, "composer-driver-picked-ship"));
     assert!(shows(cx, "composer-warnings"));
@@ -306,6 +321,7 @@ fn a_broken_workflow_cannot_be_picked(cx: &mut TestAppContext) {
     let (rig, cx) = open(cx);
     keys(cx, "cmd-n");
     hear_workflows(&rig, "/work/alpha", cx);
+    click(cx, "composer-driver-chip");
     assert!(shows(cx, "composer-error-broken"));
 
     click(cx, "composer-driver-broken");
@@ -331,9 +347,9 @@ fn a_picked_autonomy_can_be_taken_back(cx: &mut TestAppContext) {
     let (rig, cx) = open(cx);
     keys(cx, "cmd-n");
     type_in(cx, "fix it");
-    click(cx, "composer-autonomy-manual");
+    pick_autonomy(cx, "manual");
 
-    click(cx, "composer-autonomy-manual");
+    pick_autonomy(cx, "manual");
 
     click(cx, "composer-start");
     assert_eq!(starts(&rig)[0].autonomy, None);
@@ -504,7 +520,7 @@ fn a_failed_listing_keeps_the_picked_workflow(cx: &mut TestAppContext) {
     keys(cx, "cmd-n");
     hear_workflows(&rig, "/work/alpha", cx);
     type_in(cx, "fix it");
-    click(cx, "composer-driver-ship");
+    pick_driver(cx, "ship");
 
     tell(&rig, unlisted("/work/alpha"), cx);
 
@@ -524,7 +540,7 @@ fn a_picked_workflow_that_went_away_starts_nothing(cx: &mut TestAppContext) {
 
     for later in [vec![], vec![now_broken]] {
         hear_workflows(&rig, "/work/alpha", cx);
-        click(cx, "composer-driver-ship");
+        pick_driver(cx, "ship");
         assert!(!shows(cx, "composer-driver-lost"));
         let heard = Heard::Workflows {
             repo: "/work/alpha".to_string(),
@@ -539,7 +555,7 @@ fn a_picked_workflow_that_went_away_starts_nothing(cx: &mut TestAppContext) {
         assert!(starts(&rig).is_empty(), "no session in its place");
     }
 
-    click(cx, "composer-driver-session");
+    pick_driver(cx, "session");
     assert!(!shows(cx, "composer-driver-lost"));
     keys(cx, "cmd-enter");
     assert_eq!(starts(&rig)[0].workflow, None, "the person picked again");
@@ -561,9 +577,12 @@ fn nothing_can_be_changed_while_a_start_is_on_its_way(cx: &mut TestAppContext) {
     type_in(cx, "-late");
     click(cx, "composer-brief");
     type_in(cx, " and more");
-    click(cx, "composer-driver-session");
-    click(cx, "composer-autonomy-manual");
-    click(cx, "composer-repo-option-1-/work/beta");
+    click(cx, "composer-driver-chip");
+    assert!(!shows(cx, "composer-driver-session"), "no list opens");
+    click(cx, "composer-autonomy-chip");
+    assert!(!shows(cx, "composer-autonomy-manual"));
+    click(cx, "composer-repo");
+    assert!(!shows(cx, "composer-repo-option-1-/work/beta"));
     keys(cx, "escape");
     keys(cx, "cmd-n");
     type_in(cx, " and more");
@@ -589,9 +608,8 @@ fn the_next_draft_is_in_the_repo_that_was_started(cx: &mut TestAppContext) {
     click(cx, "composer-repo");
     click(cx, "composer-repo-option-1-/work/beta");
     type_in(cx, "fix it");
-    click(cx, "composer-repo");
     keys(cx, "cmd-enter");
-    click(cx, "composer-repo-option-0-/work/alpha");
+    click(cx, "composer-repo");
 
     let new = in_repo(9, "/work/beta", 7).id;
     tell(&rig, Heard::PatchStarted { patch: new }, cx);
@@ -681,4 +699,33 @@ fn the_repo_dropdown_moves_nothing_below_it(cx: &mut TestAppContext) {
     // What floats over the page takes its own clicks.
     click(cx, "composer-repo-option-1-/work/beta");
     assert!(shows(cx, "composer-repo-picked-/work/beta"));
+}
+
+#[gpui::test]
+fn esc_or_a_click_outside_closes_an_open_list_first(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    type_in(cx, "fix it");
+
+    click(cx, "composer-repo");
+    keys(cx, "escape");
+    assert!(!shows(cx, "composer-choose-folder"));
+    assert!(shows(cx, "composer"), "the list took the key");
+
+    click(cx, "composer-repo");
+    click(cx, "composer-start");
+    assert!(!shows(cx, "composer-choose-folder"));
+    assert!(starts(&rig).is_empty(), "the click only closed the list");
+
+    click(cx, "composer-driver-chip");
+    click(cx, "composer-driver-chip");
+    assert!(!shows(cx, "composer-driver-session"), "the chip closes it");
+
+    type_in(cx, " now");
+    keys(cx, "cmd-enter");
+    assert_eq!(
+        starts(&rig)[0].brief,
+        "fix it now",
+        "the brief kept the keys"
+    );
 }

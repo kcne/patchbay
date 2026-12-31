@@ -338,6 +338,12 @@ impl Shell {
                         if let (Heard::Back, Some(composer)) = (&item, &shell.composer) {
                             composer.update(cx, |composer, cx| composer.reload(cx));
                         }
+                        if let (Heard::Back, Some(sheet)) = (&item, &shell.sheet)
+                            && let Some(repo) = sheet.read(cx).repo()
+                        {
+                            let repo = repo.to_string();
+                            shell.command(Method::WorkflowList { repo });
+                        }
                         let back = matches!(item, Heard::Back);
                         let (moved, placed) = shell.store.update(cx, |store, cx| {
                             let (pick, tree) = (store.pick, store.tree.clone());
@@ -1239,7 +1245,12 @@ impl Shell {
         let choices = vec![("Follow up".to_string(), Choice::FollowUp)];
         let title = format!("Follow up {}", patch.name);
         let sheet = cx.new(|cx| {
-            Sheet::new(title, Some(patch.id), choices, cx).input("What next?", window, cx)
+            Sheet::new(title, Some(patch.id), choices, cx)
+                .input("What next?", window, cx)
+                .drivers(patch.repo.clone())
+        });
+        self.command(Method::WorkflowList {
+            repo: patch.repo.clone(),
         });
         if let Some(text) = self.unsent.get(&patch.id).cloned() {
             sheet.update(cx, |sheet, cx| sheet.type_in(text, window, cx));
@@ -1385,6 +1396,10 @@ impl Shell {
             return;
         }
         let ask = patch.and_then(|patch| self.next_ask(patch, cx));
+        let workflow = self
+            .sheet
+            .as_ref()
+            .and_then(|sheet| sheet.read(cx).workflow());
         let answered = match &choice {
             Choice::Rerun { .. } => ask.is_none(),
             Choice::GoTo(step) => ask.as_ref().is_none_or(|ask| !ask.steps.contains(step)),
@@ -1408,17 +1423,11 @@ impl Shell {
                 self.unsent.remove(&patch);
                 match ask {
                     Some(ask) => {
-                        self.act_on(
-                            &ask,
-                            AnswerAction::FollowUp { workflow: None },
-                            text,
-                            window,
-                            cx,
-                        );
+                        self.act_on(&ask, AnswerAction::FollowUp { workflow }, text, window, cx);
                     }
                     None => self.command(Method::PatchFollowUp(PatchFollowUp {
                         patch,
-                        workflow: None,
+                        workflow,
                         text,
                     })),
                 }
