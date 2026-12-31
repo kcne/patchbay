@@ -62,6 +62,10 @@ impl Shell {
     pub(crate) fn leave_composer(&mut self, cx: &mut Context<'_, Self>) {
         if self.composing {
             self.composing = false;
+            // A list doesn't outlive what it was opened on.
+            if let Some(composer) = &self.composer {
+                composer.update(cx, |composer, cx| composer.close_menu(cx));
+            }
             cx.notify();
         }
     }

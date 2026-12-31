@@ -222,7 +222,7 @@ impl Composer {
         cx.notify();
     }
 
-    fn close_menu(&mut self, cx: &mut Context<'_, Self>) {
+    pub(crate) fn close_menu(&mut self, cx: &mut Context<'_, Self>) {
         self.menu = None;
         cx.notify();
     }

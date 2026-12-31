@@ -40,6 +40,8 @@ struct Drivers {
     repo: String,
     /// As last listed; empty until the daemon answers.
     workflows: Vec<WorkflowEntry>,
+    /// The daemon has listed them.
+    heard: bool,
     /// Why they couldn't be listed.
     unlisted: Option<String>,
     /// The picked workflow's id; none is a session.
@@ -110,6 +112,7 @@ impl Sheet {
         self.drivers = Some(Drivers {
             repo: repo.into(),
             workflows: Vec::new(),
+            heard: false,
             unlisted: None,
             picked: None,
         });
@@ -134,6 +137,7 @@ impl Sheet {
         match result {
             Ok(workflows) => {
                 drivers.workflows = workflows;
+                drivers.heard = true;
                 drivers.unlisted = None;
             }
             Err(why) => drivers.unlisted = Some(why),
@@ -146,6 +150,18 @@ impl Sheet {
         let drivers = self.drivers.as_ref()?;
         let one = drivers.usable(drivers.picked.as_ref()?)?;
         Some(one.source.clone())
+    }
+
+    /// The picked workflow's id; none is a session.
+    pub(crate) fn picked(&self) -> Option<&str> {
+        self.drivers.as_ref()?.picked.as_deref()
+    }
+
+    /// Picks again what a refused follow-up had picked.
+    pub(crate) fn restore(&mut self, id: String) {
+        if let Some(drivers) = &mut self.drivers {
+            drivers.picked = Some(id);
+        }
     }
 
     fn pick(&mut self, id: Option<String>, cx: &mut Context<'_, Self>) {
@@ -203,17 +219,22 @@ impl Sheet {
         let Some((_, choice)) = self.choices.get(at) else {
             return;
         };
-        // A picked workflow that broke meanwhile must not become a session.
-        let lost = self.drivers.as_ref().and_then(|drivers| {
+        // A picked workflow that can't be sent must not become a session.
+        let unsendable = self.drivers.as_ref().and_then(|drivers| {
             let picked = drivers.picked.as_ref()?;
-            drivers.usable(picked).is_none().then(|| picked.clone())
-        });
-        if let Some(lost) = lost {
-            let choice = choice.clone();
-            if choice != Choice::Dismiss {
-                self.say(format!("{lost} can't be used any more. Pick a driver."), cx);
-                return;
+            if drivers.usable(picked).is_some() {
+                None
+            } else if drivers.heard {
+                Some(format!("{picked} can't be used any more. Pick a driver."))
+            } else {
+                Some(format!(
+                    "{picked} isn't listed yet. Try again, or pick Session."
+                ))
             }
+        });
+        if let Some(why) = unsendable {
+            self.say(why, cx);
+            return;
         }
         let text = self
             .input

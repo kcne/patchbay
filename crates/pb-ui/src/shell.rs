@@ -100,6 +100,13 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
+/// A follow-up that was refused: what it said, and the workflow it was for.
+#[derive(Debug, Clone)]
+struct Unsent {
+    text: String,
+    driver: Option<String>,
+}
+
 pub struct Shell {
     pub(crate) store: Entity<Store>,
     /// The widgets and where they sit.
@@ -112,7 +119,10 @@ pub struct Shell {
     /// window, and one that asks again waits for what is open to close.
     refused: VecDeque<(Method, String, bool)>,
     /// Follow-ups the daemon refused, by patch: the dialog opens with them.
-    unsent: HashMap<PatchId, String>,
+    unsent: HashMap<PatchId, Unsent>,
+    /// The follow-ups with a workflow that went out through an ask: a refusal
+    /// names only the ask.
+    asked: HashMap<AskId, (PatchId, Unsent)>,
     /// The patch whose branch was just copied, until the note goes.
     copied: Option<(PatchId, Task<()>)>,
     /// How many refused answers the shell has looked at.
@@ -344,6 +354,15 @@ impl Shell {
                             let repo = repo.to_string();
                             shell.command(Method::WorkflowList { repo });
                         }
+                        if let Heard::Answered { ask, result } = &item
+                            && let Some((patch, unsent)) = shell.asked.remove(ask)
+                            && let Err(refusal) = result
+                        {
+                            let why = refusal.why.trim_end_matches('.');
+                            shell.dock.notice =
+                                Some(format!("{why}. Follow up… still has your text."));
+                            shell.unsent.insert(patch, unsent);
+                        }
                         let back = matches!(item, Heard::Back);
                         let (moved, placed) = shell.store.update(cx, |store, cx| {
                             let (pick, tree) = (store.pick, store.tree.clone());
@@ -399,6 +418,7 @@ impl Shell {
             sheet_back: None,
             refused: VecDeque::new(),
             unsent: HashMap::new(),
+            asked: HashMap::new(),
             copied: None,
             refusals_seen: 0,
             menu_bar: false,
@@ -1252,8 +1272,13 @@ impl Shell {
         self.command(Method::WorkflowList {
             repo: patch.repo.clone(),
         });
-        if let Some(text) = self.unsent.get(&patch.id).cloned() {
-            sheet.update(cx, |sheet, cx| sheet.type_in(text, window, cx));
+        if let Some(unsent) = self.unsent.get(&patch.id).cloned() {
+            sheet.update(cx, |sheet, cx| {
+                sheet.type_in(unsent.text, window, cx);
+                if let Some(driver) = unsent.driver {
+                    sheet.restore(driver);
+                }
+            });
         }
         self.open_sheet(sheet, window, cx);
     }
@@ -1363,6 +1388,9 @@ impl Shell {
         )
         .detach();
         // One thing over the view at a time.
+        if let Some(composer) = &self.composer {
+            composer.update(cx, |composer, cx| composer.close_menu(cx));
+        }
         self.close_queue(window, cx);
         self.close_search(window, cx);
         if self.sheet.is_none() {
@@ -1396,10 +1424,9 @@ impl Shell {
             return;
         }
         let ask = patch.and_then(|patch| self.next_ask(patch, cx));
-        let workflow = self
-            .sheet
-            .as_ref()
-            .and_then(|sheet| sheet.read(cx).workflow());
+        let sheet = self.sheet.as_ref().map(|sheet| sheet.read(cx));
+        let workflow = sheet.and_then(Sheet::workflow);
+        let driver = sheet.and_then(Sheet::picked).map(str::to_string);
         let answered = match &choice {
             Choice::Rerun { .. } => ask.is_none(),
             Choice::GoTo(step) => ask.as_ref().is_none_or(|ask| !ask.steps.contains(step)),
@@ -1423,6 +1450,13 @@ impl Shell {
                 self.unsent.remove(&patch);
                 match ask {
                     Some(ask) => {
+                        if driver.is_some() {
+                            let unsent = Unsent {
+                                text: text.clone(),
+                                driver,
+                            };
+                            self.asked.insert(ask.id, (patch, unsent));
+                        }
                         self.act_on(&ask, AnswerAction::FollowUp { workflow }, text, window, cx);
                     }
                     None => self.command(Method::PatchFollowUp(PatchFollowUp {
@@ -1497,7 +1531,13 @@ impl Shell {
                 self.open_sheet(sheet, window, cx);
             }
             Method::PatchFollowUp(call) => {
-                self.unsent.insert(call.patch, call.text.clone());
+                // A listed workflow's id is its file's stem.
+                let driver = call.workflow.as_ref().and_then(|source| {
+                    let id = std::path::Path::new(&source.path).file_stem()?;
+                    Some(id.to_string_lossy().into_owned())
+                });
+                let text = call.text.clone();
+                self.unsent.insert(call.patch, Unsent { text, driver });
                 let why = why.trim_end_matches('.');
                 self.dock.notice = Some(format!("{why}. Follow up… still has your text."));
             }

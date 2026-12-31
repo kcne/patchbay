@@ -729,3 +729,31 @@ fn esc_or_a_click_outside_closes_an_open_list_first(cx: &mut TestAppContext) {
         "the brief kept the keys"
     );
 }
+
+#[gpui::test]
+fn qa_a_left_composer_comes_back_with_its_lists_closed(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    click(cx, "composer-repo");
+    assert!(shows(cx, "composer-choose-folder"), "the list is open");
+
+    cx.update(|_, cx| rig.shell.update(cx, |shell, cx| shell.go_home(cx)));
+    settle(cx);
+    assert!(!shows(cx, "composer"), "the composer was left");
+    keys(cx, "cmd-n");
+
+    assert!(!shows(cx, "composer-choose-folder"));
+}
+
+#[gpui::test]
+fn a_dialog_that_opens_closes_the_composers_list(cx: &mut TestAppContext) {
+    let (_rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    click(cx, "composer-repo");
+
+    cx.dispatch_action(menus::About);
+    settle(cx);
+
+    assert!(shows(cx, "sheet"), "the dialog is open");
+    assert!(!shows(cx, "composer-choose-folder"));
+}
