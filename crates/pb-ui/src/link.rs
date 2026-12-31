@@ -578,6 +578,47 @@ mod tests {
         assert!(why.contains("patchbay daemon restart"), "{why:?}");
     }
 
+    /// The daemon is swapped for an older one while the app runs.
+    #[test]
+    fn a_refused_reconnect_is_told_once() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        let (refused_tx, refused) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (first, _) = listener.accept().expect("accept 1");
+            serve(first, &seen_tx, true);
+            for stream in listener.incoming() {
+                serve_by(stream.expect("accept"), &seen_tx, |_| {
+                    Some(
+                        json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.1.0"}}),
+                    )
+                });
+                let _ = refused_tx.send(());
+            }
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            run(&tell, calls(watch, answers, mpsc::channel().1), move || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        // By the third refusal the link has dealt with the first two.
+        for _ in 0..3 {
+            refused.recv_timeout(LONG).expect("the link tries again");
+        }
+
+        let told = heard
+            .try_iter()
+            .filter(|item| matches!(item, Heard::Lost(why) if why.contains("daemon restart")))
+            .count();
+        assert_eq!(told, 1, "the refusal is told, and only when it changes");
+    }
+
     #[test]
     fn after_a_reconnect_the_link_subscribes_once() {
         let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");

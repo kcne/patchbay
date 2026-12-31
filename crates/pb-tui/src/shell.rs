@@ -523,4 +523,26 @@ mod tests {
         assert_eq!(effect, Effect::Bell);
         assert!(result.is_err());
     }
+
+    #[test]
+    fn only_a_version_refusal_is_shown_while_reconnecting() {
+        let (daemon, client) = (
+            serde_json::from_value(serde_json::json!("0.1.0")).expect("a version"),
+            pb_proto::PROTOCOL_VERSION,
+        );
+        let older = ConnectError::OtherProtocol { daemon, client };
+        let newer: CallError = CallError::Rpc(pb_proto::RpcError {
+            code: pb_proto::code::VERSION_MISMATCH,
+            message: "the newer daemon's own words".to_string(),
+            data: Some(ErrorData::VersionMismatch { daemon, client }),
+        });
+        let gone = ConnectError::Hello(CallError::Broken("connection reset".to_string()));
+
+        assert_eq!(version_refusal(&older), Some(older.to_string()));
+        assert!(
+            version_refusal(&newer.into()).is_some_and(|why| why.contains("own words")),
+            "a newer daemon's refusal is shown too"
+        );
+        assert_eq!(version_refusal(&gone), None);
+    }
 }
