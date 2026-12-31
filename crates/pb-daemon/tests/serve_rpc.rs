@@ -17439,9 +17439,17 @@ fn a_run_waiting_for_an_answer_lets_the_mac_sleep() {
     let caffeinate = Caffeinate::in_(&fixture);
     let _daemon = caffeinate.serve(&fixture);
 
-    let (mut client, _patch, hook, ask) = waiting_for_permission(&fixture, &release);
+    fake_gated(&fixture, &release);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    caffeinate.wait_until_awake();
+
+    let hook = request_permission(worker(&fixture, 1));
+    let ask = client.ask_of(&patch);
     caffeinate.wait_until_it_may_sleep();
-    assert!(!caffeinate.calls().is_empty(), "it was awake while working");
     or_panic(
         answer_permission(&mut client, ask.id, "allow", None),
         "ask.answer",
@@ -17449,6 +17457,78 @@ fn a_run_waiting_for_an_answer_lets_the_mac_sleep() {
 
     caffeinate.wait_until_awake();
     hook_reply(hook);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+#[test]
+fn a_paused_patch_lets_the_mac_sleep() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let caffeinate = Caffeinate::in_(&fixture);
+    let _daemon = caffeinate.serve(&fixture);
+    fake_gated(&fixture, &release);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    caffeinate.wait_until_awake();
+
+    or_panic(client.pause(&patch), "patch.pause");
+
+    caffeinate.wait_until_it_may_sleep();
+}
+
+#[test]
+fn a_shell_tab_of_a_paused_patch_lets_the_mac_sleep() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let caffeinate = Caffeinate::in_(&fixture);
+    let _daemon = caffeinate.serve(&fixture);
+    fake_gated(&fixture, &release);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "gate")),
+        "patch.start",
+    );
+    caffeinate.wait_until_awake();
+    or_panic(client.pause(&patch), "patch.pause");
+    caffeinate.wait_until_it_may_sleep();
+
+    // The tab brings the patch's actor back, with its run still unfinished.
+    let terminal = client.shell_tab(&patch);
+    or_panic(client.input(terminal, "echo mar''ker\n"), "terminal.input");
+    screen_with(&fixture, terminal, "marker");
+
+    assert_eq!(client.listed(&patch).status, PatchStatus::Paused);
+    assert_eq!(caffeinate.calls().len(), 1, "held only before the pause");
+}
+
+#[test]
+fn a_hold_ended_from_outside_is_replaced_while_a_run_works() {
+    let fixture = Fixture::new();
+    let release = fixture.root.join("release");
+    let caffeinate = Caffeinate::in_(&fixture);
+    let _daemon = caffeinate.serve(&fixture);
+    let mut client = fixture.connect();
+    client.start_shell(&fixture, &until_exists(&release), "one");
+    caffeinate.wait_until_awake();
+    let first = nix::unistd::Pid::from_raw(caffeinate.calls()[0].0);
+
+    or_panic(
+        nix::sys::signal::kill(first, nix::sys::signal::Signal::SIGKILL),
+        "SIGKILL",
+    );
+    // Work never stops; the registry only hears of more of it.
+    client.start_shell(&fixture, &until_exists(&release), "two");
+
+    eventually("another hold starts", || {
+        (caffeinate.calls().len() == 2).then_some(())
+    });
+    assert!(
+        nix::sys::signal::kill(first, None).is_err(),
+        "the ended one is reaped"
+    );
     or_panic(fs::write(&release, ""), "release");
 }
 
