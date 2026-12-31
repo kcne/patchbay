@@ -199,6 +199,8 @@ pub(crate) struct View {
     pub(crate) plain: bool,
     /// Set when the daemon is another build: the line to show.
     pub(crate) version_warning: Option<String>,
+    /// Set while the daemon refuses to reconnect over its version: why.
+    pub(crate) refused: Option<String>,
     /// Every ask this run has heard of, so none rings twice.
     seen: HashSet<AskId>,
     /// The first asks snapshot only fills `seen`.
@@ -255,6 +257,7 @@ impl View {
             connected: true,
             plain: false,
             version_warning: None,
+            refused: None,
             seen: HashSet::new(),
             seeded: false,
             prompt: None,
@@ -1515,6 +1518,7 @@ impl View {
     /// The daemon answered `initialize` (again), as `daemon_version`.
     pub(crate) fn found(&mut self, daemon_version: &str, mine: &str) {
         self.connected = true;
+        self.refused = None;
         self.version_warning = (daemon_version != mine).then(|| {
             format!("the daemon is {daemon_version}, this is {mine}; run `patchbay daemon restart`")
         });

@@ -6,8 +6,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use pb_client::{CallError, Client};
-use pb_proto::{Event, Topic};
+use pb_client::{CallError, Client, ConnectError};
+use pb_proto::{ErrorData, Event, RpcError, Topic};
 use ratatui::DefaultTerminal;
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
@@ -110,15 +110,30 @@ fn event_loop(
                 next_try = Instant::now();
             }
         } else if Instant::now() >= next_try {
-            if client.reconnect().is_ok() {
-                view.found(&client.hello().daemon_version, pb_proto::build());
-            } else {
-                next_try = Instant::now() + wait;
-                wait = longer(wait);
+            match client.reconnect() {
+                Ok(()) => view.found(&client.hello().daemon_version, pb_proto::build()),
+                Err(error) => {
+                    view.refused = version_refusal(&error);
+                    next_try = Instant::now() + wait;
+                    wait = longer(wait);
+                }
             }
         } else {
             std::thread::sleep(TICK);
         }
+    }
+}
+
+/// Why the daemon and this client can't talk, when their versions are the
+/// reason: only a person can fix that, so it is shown.
+fn version_refusal(error: &ConnectError) -> Option<String> {
+    match error {
+        ConnectError::OtherProtocol { .. }
+        | ConnectError::Hello(CallError::Rpc(RpcError {
+            data: Some(ErrorData::VersionMismatch { .. }),
+            ..
+        })) => Some(error.to_string()),
+        _ => None,
     }
 }
 
