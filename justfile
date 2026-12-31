@@ -251,9 +251,6 @@ wt-new issue slug="":
         git worktree add --quiet --no-track -b "$branch" "$dir" origin/main
     fi
     mkdir -p "$dir/.work"
-    # Seed the build cache with an APFS clone of target/: no extra disk, and
-    # dependencies don't rebuild. Each worktree keeps its own target/ after that.
-    if [[ -d target ]]; then cp -cR target "$dir/target" 2>/dev/null || true; fi
     cd "$dir" && pwd
 
 # Run build → qa → inspect → resolve for planned issue <issue>, each a fresh headless agent
