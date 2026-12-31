@@ -641,3 +641,21 @@ fn an_older_daemons_own_refusal_says_to_restart_it() {
     assert!(message.contains("0.4.0"), "{message:?}");
     assert!(message.contains("patchbay daemon restart"), "{message:?}");
 }
+
+/// Restarting a newer daemon would not help: this client is the old one.
+#[test]
+fn a_newer_daemons_refusal_keeps_its_own_message() {
+    let version = PROTOCOL_VERSION.to_string();
+    let major = or_panic(version.split('.').next().ok_or("empty"), "major");
+    let newer = format!("{major}.9999.0");
+    let error = refusal(json!({"error": {
+        "code": -32004, "message": "the newer daemon's own words",
+        "data": {"name": "version_mismatch", "daemon": newer, "client": PROTOCOL_VERSION}}}));
+
+    let message = error.to_string();
+    assert!(
+        message.contains("the newer daemon's own words"),
+        "{message:?}"
+    );
+    assert!(!message.contains("daemon restart"), "{message:?}");
+}

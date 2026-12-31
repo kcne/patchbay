@@ -3421,6 +3421,35 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_reconnect_shows_whole_until_the_daemon_is_found() {
+        let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
+        view.lost();
+        view.refused(
+            "the daemon speaks protocol 0.13.0, this client 0.14.0; \
+             restart it with `patchbay daemon restart`"
+                .to_string(),
+        );
+
+        for width in [40, 80, 140] {
+            let screen = screen_of(&view, width, 24);
+            let words = screen.split_whitespace().collect::<Vec<_>>().join(" ");
+            assert!(
+                words.contains(
+                    "reconnecting… the daemon speaks protocol 0.13.0, this client 0.14.0; \
+                     restart it with `patchbay daemon restart`"
+                ),
+                "at {width} columns: {screen}"
+            );
+            assert!(screen.contains("alpha"), "the last screen stays: {screen}");
+        }
+
+        view.found("1.0.0", "1.0.0");
+        view.lost();
+        let screen = screen(&view);
+        assert!(!screen.contains("protocol"), "{screen}");
+    }
+
+    #[test]
     fn qa_ellipsis_never_overruns_its_width_with_wide_characters() {
         for text in [
             "日本語のパッチの名前",
