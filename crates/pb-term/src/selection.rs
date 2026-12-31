@@ -10,8 +10,8 @@ use libghostty_vt::screen::Screen;
 use crate::screen::{self, At, Vt};
 
 /// What ends a word, besides blanks (Alacritty's semantic escape characters).
-const WORD_BOUNDARIES: [char; 16] = [
-    '\0', ' ', '\t', ',', '│', '`', '|', ':', '"', '\'', '(', ')', '[', ']', '{', '}',
+const WORD_BOUNDARIES: [char; 18] = [
+    '\0', ' ', '\t', ',', '│', '`', '|', ':', '"', '\'', '(', ')', '[', ']', '{', '}', '<', '>',
 ];
 
 /// How a selection grows: by cell, by word, by line.
@@ -142,9 +142,12 @@ pub(crate) fn text(vt: &Vt, kind: SelectionKind) -> Option<String> {
         .ok()?;
     let bytes = formatter.format_alloc(None).ok()?;
     let mut text = String::from_utf8_lossy(&bytes).into_owned();
-    // A selected line ends in its line break, as when lines are pasted one after another.
     if kind == SelectionKind::Line {
+        // A selected line ends in its line break, as when lines are pasted one after another.
         text.push('\n');
+    } else {
+        // Blank lines under the text add none: pasted into a shell, it would run the command.
+        text.truncate(text.trim_end_matches('\n').len());
     }
     (!text.is_empty()).then_some(text)
 }
