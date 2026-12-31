@@ -17333,7 +17333,7 @@ impl Caffeinate {
         or_panic(
             program::write(
                 &program,
-                &format!(
+                format!(
                     "#!/bin/sh\necho \"$$ $*\" >> {}\nwhile kill -0 \"$3\" 2>/dev/null; do sleep 0.05; done\n",
                     calls.display()
                 ),
