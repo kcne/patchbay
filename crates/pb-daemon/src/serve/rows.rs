@@ -68,6 +68,15 @@ impl Shape {
         self.terminals.iter().find(|tab| tab.terminal == terminal)
     }
 
+    /// The runs that wait for a terminal or have one running.
+    pub(super) fn unfinished_runs(&self) -> impl Iterator<Item = &RunKey> {
+        self.steps
+            .iter()
+            .flat_map(|step| &step.runs)
+            .filter(|run| matches!(run.state, RunState::Pending | RunState::Live))
+            .map(|run| &run.key)
+    }
+
     /// Whether a patch terminal is open.
     pub(super) fn has_open_terminals(&self) -> bool {
         self.terminals.iter().any(|tab| tab.closed.is_none())

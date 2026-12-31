@@ -2,6 +2,7 @@
 //! every open patch; `patchbay` starts and answers them over its socket (D52).
 
 mod answer_command;
+mod awake;
 mod carry;
 mod handoff;
 mod headless;

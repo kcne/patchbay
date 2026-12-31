@@ -1,6 +1,6 @@
 ---
 name: verify
-description: The independent verifier of the owner workflow. Before the owner builds, writes an issue's acceptance tests red and locks them; after, reviews the diff and attacks it with tests, reporting and fixing nothing.
+description: The independent verifier of the bouncer workflow. Before the builder starts, writes an issue's acceptance tests red and locks them; after, reviews the diff and attacks it with tests, reporting and fixing nothing.
 disable-model-invocation: true
 ---
 
@@ -18,7 +18,7 @@ Your arguments start with the mode: **tests first** or **review**.
 
 ## tests first
 
-The owner builds against your tests and cannot change them.
+The builder builds against your tests and cannot change them.
 
 1. Write the issue's acceptance tests under their exact names, each checking what its name says, through behaviour a caller can see rather than a shape you guess for the code. Add only the stubs they need to compile: signatures whose bodies are `todo!()`. Test style: `.claude/skills/build/SKILL.md` § Test style.
 2. Run them. Each must fail for the reason it names, not a compile error.
@@ -30,7 +30,7 @@ Your handoff names each locked test, its file, and what you assumed where the is
 
 ## review
 
-1. `git fetch origin`, then `git diff origin/main` and `git log origin/main..HEAD`. When `.work/verify.md` exists, this is a later round: read it, check its findings were fixed, and review only `git diff <its Reviewed: sha>..HEAD`.
+1. `git fetch origin`, then `git diff origin/main` and `git log origin/main..HEAD`. When `.work/verify.md` exists, this is a later round: read it, check its findings were fixed, and review only `git diff <its Reviewed: sha>..HEAD`. When only `.work/verify-1.md` exists, an earlier reviewer looked and you take over: check that its findings were fixed, carry them into `.work/verify.md`, each marked fixed or open, and still review the whole diff.
 2. Run `just gate`.
 3. **Review** by the checklist in `.claude/skills/inspect/SKILL.md` § Checklist and § Findings. Walk one realistic scenario through the code and say what a person would see. No `.work/locks.json`, or a locked test that doesn't test what its name says, is a finding.
 4. **Attack** as in `.claude/skills/qa/SKILL.md` § Steps 1 to 3: write down the invariants, then try to break them with tests, uncommitted, in a crate's `tests/` folder (the pull request step refuses other uncommitted files on `done`). A test that fails is a finding: keep it and mark it `#[ignore = "qa: <one line>"]`.
@@ -42,7 +42,7 @@ Your handoff names each locked test, its file, and what you assumed where the is
 
 Write your handoff to `$PATCHBAY_HANDOFF` with the findings, then `patchbay report --outcome <one>`:
 
-- `fix`: there is something for the owner to fix, however small.
+- `fix`: there is something for the builder to fix, however small.
 - `done`: nothing is left to fix.
 - `blocked`: you can't judge the change, with why.
 

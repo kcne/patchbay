@@ -37,6 +37,7 @@ use super::terminals::RunOf;
 use super::tokens::Caller;
 use super::tokens::Tokens;
 use super::{diff, remote, rows, terminals};
+use crate::awake::Awake;
 use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
@@ -466,6 +467,7 @@ pub(super) async fn keep(
     main_terminals: HashMap<TerminalId, RunOf>,
     mut inbox: mpsc::UnboundedReceiver<Inbox>,
     tools: Actors,
+    mut awake: Awake,
 ) {
     let mut registry = Registry {
         patches: BTreeMap::new(),
@@ -516,6 +518,7 @@ pub(super) async fn keep(
         }
     }
     registry.publish();
+    awake.keep(registry.working());
     let watcher = tokio::spawn(remote::watch(registry.tools.inbox.clone()));
     // A merge on the remote shows only after a fetch, so a finished patch is checked again
     // now and then; the actors run the check, the registry only says when.
@@ -653,10 +656,29 @@ pub(super) async fn keep(
             }
         }
         registry.publish();
+        awake.keep(registry.working());
     }
 }
 
 impl Registry {
+    /// Whether any run is working: an actor carries its unpaused patch, it
+    /// waits for or has a terminal, and no open ask is about it.
+    fn working(&self) -> bool {
+        self.live.keys().any(|patch| {
+            let paused = self
+                .patches
+                .get(&patch.to_string())
+                .is_some_and(|row| row.status == PatchStatus::Paused);
+            let asks = self.asks.get(patch).map_or(&[][..], Vec::as_slice);
+            !paused
+                && self.shapes.get(patch).is_some_and(|shape| {
+                    shape
+                        .unfinished_runs()
+                        .any(|run| asks.iter().all(|ask| ask.run.as_ref() != Some(run)))
+                })
+        })
+    }
+
     /// Starts one actor for `patch`, with `first` already asked of it. The
     /// registry is the only place that spawns one: two would fight over the log.
     fn spawn_actor(&mut self, patch: PatchId, first: Option<Command>, log: Option<PatchLog>) {

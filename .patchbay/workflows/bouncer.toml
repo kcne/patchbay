@@ -1,0 +1,300 @@
+# The bouncer workflow (see #476): one agent plans and builds the whole change, a
+# check in code gates it, and a script at the door picks the reviewer by risk:
+# glance (Sonnet), or patdown (Opus).
+# Start: patchbay start bouncer "<issue> <words>".
+name = "Bouncer"
+start = "prep"
+max_runs = 1
+
+# The plan: the issue's planned worktree's .work/plan.md (/plan or /autoship
+# wrote it), else the issue itself. The issue number comes from the patch's
+# branch, pb/<n>-…, so start with a brief that begins with it.
+[[step]]
+id = "prep"
+kind = "shell"
+label = "Find the plan"
+command = '''
+n=$(git branch --show-current | sed -n 's|^pb/\([0-9][0-9]*\).*|\1|p')
+if [ -z "$n" ]; then
+  echo "this patch's branch has no issue number: start it with a brief that begins with one, e.g. patchbay start ship \"308 dogfood run\"" >&2
+  exit 1
+fi
+# Start from origin/main, as just ship-stages does; a local main ahead of it stays.
+git fetch -q origin main 2>/dev/null && git merge -q --ff-only FETCH_HEAD 2>/dev/null
+root=$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")
+mkdir -p .work
+for plan in "$root"/.worktrees/"$n"-*/.work/plan.md; do
+  if [ -f "$plan" ]; then
+    cp "$plan" .work/plan.md
+    # /autoship's choices, which resolve posts on the PR.
+    if [ -f "${plan%plan.md}autoship.md" ]; then cp "${plan%plan.md}autoship.md" .work/; fi
+    echo "plan: $plan"
+    exit 0
+  fi
+done
+gh issue view "$n" --json number,title,body --jq '"# #\(.number) \(.title)\n\n\(.body)"' > .work/plan.md || exit 1
+echo "no plan for #$n under $root/.worktrees; the issue is the plan"
+'''
+
+[[step]]
+id = "verify_first"
+kind = "agent"
+label = "Verify first"
+harness = "claude-code"
+model = "sonnet"
+effort = "medium"
+skill = "project:verify"
+prompt = "tests first. This workdir is the issue's worktree. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+max_runs = 1
+
+[[step]]
+id = "builder"
+kind = "agent"
+label = "Builder"
+harness = "claude-code"
+model = "sonnet"
+effort = "medium"
+skill = "project:builder"
+prompt = "This workdir is the issue's worktree. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+max_runs = 5
+
+# The builder commits its work, so that whatever is uncommitted after verify is
+# the verifier's.
+[[step]]
+id = "gate"
+kind = "shell"
+label = "Gate"
+command = '''
+export PATH="$HOME/.cargo/bin:$PATH"
+dirty=$(git status --porcelain)
+if [ -n "$dirty" ]; then
+  printf 'commit your work before the gate:\n%s\n' "$dirty"
+  exit 1
+fi
+out=$(just gate 2>&1)
+rc=$?
+printf '%s\n' "$out" | tail -80
+exit $rc
+'''
+max_runs = 5
+
+# Who reviews this round: exit 0 is the glance, anything else the patdown, so a
+# door that fails leans to the patdown. It looks again after every round.
+[[step]]
+id = "door"
+kind = "shell"
+label = "Door"
+command = '''
+n=$(git branch --show-current | sed -n 's|^pb/\([0-9][0-9]*\).*|\1|p')
+issue=
+if [ -n "$n" ]; then
+  issue=$(gh issue view "$n" --json body,labels --jq '.body, (.labels[] | "label: " + .name)') || issue=
+fi
+files=$(git diff --no-renames --name-only origin/main...HEAD) || files=
+
+# Every rating the issue gives, in the contract's `Risk: …` or the issue form's
+# `### Risk` section: high, plain (low or normal), or unclear.
+risk=$(printf '%s\n' "$issue" | tr -d '*_`\r' | awk '
+  function rate(text) {
+    sub(/^[ \t]+/, "", text)
+    if (text ~ /^high/) print "high"
+    else if (text ~ /^(low|normal)[ \t]*($|·|[.,;(])/) print "plain"
+    else print "unclear"
+  }
+  { line = tolower($0) }
+  line ~ /^#+ / { form = ($2 == "Risk"); next }
+  form && NF { rate(line); form = 0 }
+  { while (match(line, /(^|·|,|;)[ \t]*(- )?risk[ \t]*:/)) {
+      line = substr(line, RSTART + RLENGTH)
+      rate(line)
+    } }')
+# Stored events, the protocol, the daemon, git, and what checks the work. Git
+# puts a path with unusual characters in quotes.
+risky=$(printf '%s\n' "$files" | grep -E '^"?(crates/(pb-core|pb-store|pb-proto|pb-daemon|pb-git)/|schema/|tools/xtask/|\.claude/hooks/|\.claude/settings\.json$|\.claude/skills/(verify|inspect|qa)/|\.patchbay/workflows/|\.github/workflows/|\.config/|justfile$)' | head -n 3)
+
+why=
+if [ -z "$issue" ]; then why="the issue can't be read"
+elif [ -z "$files" ]; then why="the diff can't be read"
+elif printf '%s\n' "$risk" | grep -qx high; then why="the issue is high risk"
+elif [ -z "$risk" ] || printf '%s\n' "$risk" | grep -qx unclear; then why="the issue has no risk rating I can read"
+elif printf '%s\n' "$issue" | grep -qx 'label: stored-format'; then why="the issue changes a stored format"
+elif [ -n "$risky" ]; then why="the change touches $risky"
+fi
+
+last=$(tail -n 1 .work/reviewers 2>/dev/null)
+if [ -z "$why" ]; then
+  [ "$last" = "glance (Sonnet)" ] || echo "glance (Sonnet)" >> .work/reviewers
+  echo "glance: nothing risky"
+  exit 0
+fi
+if [ "$last" != "patdown (Opus)" ]; then
+  # A patdown reads the whole diff, not only what changed since a glance; the
+  # glance's findings wait for it in verify-1.md.
+  if [ -f .work/verify.md ]; then
+    cat .work/verify.md >> .work/verify-1.md && rm .work/verify.md
+  fi
+  echo "patdown (Opus)" >> .work/reviewers
+fi
+echo "patdown: $why"
+exit 1
+'''
+max_runs = 5
+
+[[step]]
+id = "glance"
+kind = "route"
+label = "Glance"
+harness = "claude-code"
+model = "sonnet"
+effort = "medium"
+skill = "project:verify"
+prompt = "review. This workdir is the issue's worktree. Report `done` when you found nothing to fix, `fix` to send your findings to the builder, `blocked` when you can't go on. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+max_runs = 3
+
+[[step]]
+id = "patdown"
+kind = "route"
+label = "Patdown"
+harness = "claude-code"
+model = "opus"
+effort = "medium"
+skill = "project:verify"
+prompt = "review. This workdir is the issue's worktree, and this change is a risky one. Report `done` when you found nothing to fix, `fix` to send your findings to the builder, `blocked` when you can't go on. Your Patchbay handoff needs `## What I did` and `## For the next step` sections."
+max_runs = 3
+
+# The pull request, from the builder's .work/pr.md (title, then body) and the
+# review packet. The reviewer's passing tests go in; anything else it left
+# uncommitted stops here, since it fixes nothing. CI is the only full run of
+# the suite, so a red check goes back to the builder.
+[[step]]
+id = "pr"
+kind = "shell"
+label = "Pull request"
+command = '''
+export PATH="$HOME/.cargo/bin:$PATH"
+n=$(git branch --show-current | sed -n 's|^pb/\([0-9][0-9]*\).*|\1|p')
+if [ -z "$n" ] || [ ! -s .work/pr.md ]; then
+  echo "no issue number in the branch, or no .work/pr.md"
+  exit 1
+fi
+dirty=$(git status --porcelain --untracked-files=all)
+if [ -n "$dirty" ]; then
+  if printf '%s\n' "$dirty" | grep -Evq '^.. (crates|tools)/[^/]+/tests/'; then
+    printf 'uncommitted changes outside tests/:\n%s\n' "$dirty"
+    exit 1
+  fi
+  git add -A && git commit -q -m "test: edge cases from verify" -m "Refs #$n" || exit 1
+fi
+cargo xtask packet "$n" > .work/packet.md || exit 1
+{
+  printf 'Closes #%s\n\n' "$n"
+  tail -n +2 .work/pr.md
+  echo
+  cat .work/packet.md
+  if [ -s .work/reviewers ]; then
+    printf '\nReviewed by: %s\n' "$(paste -s -d, .work/reviewers | sed 's/,/, /g')"
+  fi
+  printf '\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'
+} > .work/pr-body.md
+git push -u origin HEAD || exit 1
+if [ "$(gh pr view --json state --jq .state 2>/dev/null)" = OPEN ]; then
+  gh pr edit --body-file .work/pr-body.md || exit 1
+else
+  open=$(gh pr list --state open --json number --jq length) || exit 1
+  if [ "${open:-0}" -ge 10 ]; then
+    echo "ten or more pull requests are open; the branch is pushed, the PR waits for a merge"
+    exit 1
+  fi
+  gh pr create --title "$(head -n 1 .work/pr.md)" --body-file .work/pr-body.md || exit 1
+  # /autoship's choices, as resolve posts them.
+  if [ -f .work/autoship.md ]; then gh pr comment -F .work/autoship.md; fi
+fi
+# Checks take a moment to appear on a new push.
+tries=0
+while gh pr checks 2>&1 | grep -q 'no checks reported' && [ $tries -lt 30 ]; do
+  sleep 10
+  tries=$((tries + 1))
+done
+out=$(gh pr checks --watch 2>&1)
+rc=$?
+printf '%s\n' "$out" | tail -30
+gh pr view --json url,title --jq '.title + "\n" + .url'
+exit $rc
+'''
+max_runs = 3
+
+[[step]]
+id = "blocked"
+kind = "shell"
+label = "Blocked"
+command = "echo 'the reviewer is blocked; see .work/verify.md'; exit 1"
+
+[[edge]]
+from = "prep"
+to = "verify_first"
+
+[[edge]]
+from = "verify_first"
+to = "builder"
+
+[[edge]]
+from = "builder"
+to = "gate"
+
+[[edge]]
+from = "gate"
+to = "door"
+
+# Back to the builder, on its own session: it keeps what it already read.
+[[edge]]
+from = "gate"
+to = "builder"
+on = "fail"
+session = "continue"
+
+[[edge]]
+from = "door"
+to = "glance"
+
+[[edge]]
+from = "door"
+to = "patdown"
+on = "fail"
+
+[[edge]]
+from = "glance"
+to = "pr"
+on = "done"
+
+[[edge]]
+from = "glance"
+to = "builder"
+on = "fix"
+session = "continue"
+
+[[edge]]
+from = "glance"
+to = "blocked"
+on = "blocked"
+
+[[edge]]
+from = "patdown"
+to = "pr"
+on = "done"
+
+[[edge]]
+from = "patdown"
+to = "builder"
+on = "fix"
+session = "continue"
+
+[[edge]]
+from = "patdown"
+to = "blocked"
+on = "blocked"
+
+[[edge]]
+from = "pr"
+to = "builder"
+on = "fail"
+session = "continue"
