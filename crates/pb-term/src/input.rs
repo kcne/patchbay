@@ -5,6 +5,8 @@ use libghostty_vt::error::Result;
 use libghostty_vt::terminal::Terminal as Vt;
 use libghostty_vt::{key, mouse};
 
+use crate::terminal::GridSize;
+
 /// A key, named by what it is, not by what it types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -195,17 +197,22 @@ impl Encoders {
             row: 0,
             modifiers: Mods::default(),
         };
-        self.mouse(release, 1, 1, terminal)
+        let one_cell = GridSize {
+            columns: 1,
+            rows: 1,
+            cell_width: 1,
+            cell_height: 1,
+        };
+        self.mouse(release, one_cell, terminal)
             .is_ok_and(|bytes| !bytes.is_empty())
     }
 
     /// The bytes a mouse event sends under the terminal's modes; empty when it sends
-    /// nothing. `columns` and `rows` are the grid the event's cell is in.
+    /// nothing. `size` is the grid the event's cell is in.
     pub(crate) fn mouse(
         &mut self,
         report: MouseReport,
-        columns: u16,
-        rows: u16,
+        size: GridSize,
         terminal: &Vt<'_>,
     ) -> Result<Vec<u8>> {
         let button = match report.button {
@@ -228,22 +235,25 @@ impl Encoders {
         held.set(key::Mods::SHIFT, report.modifiers.shift);
         held.set(key::Mods::ALT, report.modifiers.alt);
         held.set(key::Mods::CTRL, report.modifiers.ctrl);
-        // The encoder works in pixels: one per cell makes the pixel the cell.
-        let column = f32::from(report.column) + 0.5;
-        let row = f32::from(report.row) + 0.5;
+        // The encoder works in pixels, and a program can ask for them: the middle of the
+        // cell. It refuses a cell of no size, which is one not measured yet.
+        let cell_width = size.cell_width.max(1);
+        let cell_height = size.cell_height.max(1);
+        let x = (f32::from(report.column) + 0.5) * f32::from(cell_width);
+        let y = (f32::from(report.row) + 0.5) * f32::from(cell_height);
         self.event
             .set_action(action)
             .set_button(button)
             .set_mods(held)
-            .set_position(mouse::Position { x: column, y: row });
+            .set_position(mouse::Position { x, y });
         let mut bytes = Vec::new();
         self.mouse
             .set_options_from_terminal(terminal)
             .set_size(mouse::EncoderSize {
-                screen_width: u32::from(columns),
-                screen_height: u32::from(rows),
-                cell_width: 1,
-                cell_height: 1,
+                screen_width: u32::from(size.columns) * u32::from(cell_width),
+                screen_height: u32::from(size.rows) * u32::from(cell_height),
+                cell_width: cell_width.into(),
+                cell_height: cell_height.into(),
                 ..Default::default()
             })?
             .set_any_button_pressed(report.button != MouseButton::Motionless)
