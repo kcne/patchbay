@@ -264,6 +264,7 @@ impl RenderOnce for Toolbar {
             .when_some(link, |bar, text| {
                 bar.child(
                     typeset(div(), pb_theme::SMALL)
+                        .debug_selector(|| "toolbar-link".to_string())
                         .min_w_0()
                         .truncate()
                         .text_color(link_color)
@@ -489,6 +490,39 @@ mod tests {
         let asks = bounds(cx, "toolbar-asks").expect("asks");
 
         assert!(branch.right() <= asks.left(), "{branch:?} {asks:?}");
+        assert!(asks.right() <= bar.right(), "{asks:?} {bar:?}");
+    }
+
+    /// The refusal ends with the command to run, so its end must show.
+    #[gpui::test]
+    fn a_refused_reconnect_shows_whole_beside_a_long_title(cx: &mut TestAppContext) {
+        let mut long = patch(1, "running");
+        long.name = "long ".repeat(100);
+        let (shell, tell, cx) = open(cx, vec![long]);
+        cx.dispatch_action(crate::menus::ToggleRail);
+        cx.simulate_resize(crate::window::MIN_SIZE);
+        pick(&shell, cx, 1);
+        let why = "the daemon speaks protocol 0.13.0, this client 0.14.0; \
+                   restart it with `patchbay daemon restart`";
+
+        say(&tell, Heard::Lost(why.into()), cx);
+
+        let link = bounds(cx, "toolbar-link").expect("the link's state");
+        let bar = bounds(cx, "toolbar").expect("the toolbar");
+        let branch = bounds(cx, "toolbar-branch").expect("the branch");
+        let asks = bounds(cx, "toolbar-asks").expect("asks");
+        let text = format!("reconnecting… {why}");
+        // The test platform draws every character 0.6 em wide. A line may end
+        // up to a word early.
+        let advance = pb_theme::SMALL.size * 0.6;
+        let longest = text.split(' ').map(str::len).max().unwrap_or(0);
+        let needed = px(advance * (text.chars().count() + longest) as f32 / 2.0);
+
+        assert_eq!(link.size.height, px(2.0 * pb_theme::SMALL.line_height));
+        assert!(link.size.width >= needed, "{link:?} needs {needed:?}");
+        assert!(link.top() >= bar.top() && link.bottom() <= bar.bottom());
+        assert!(branch.right() <= link.left(), "{branch:?} {link:?}");
+        assert!(link.right() <= asks.left(), "{link:?} {asks:?}");
         assert!(asks.right() <= bar.right(), "{asks:?} {bar:?}");
     }
 }
