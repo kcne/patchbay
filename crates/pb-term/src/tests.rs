@@ -2025,3 +2025,40 @@ fn selection_copies_the_same_text() {
     terminal.select_start(at(4, 1), SelectionKind::Line);
     assert_eq!(terminal.selection_text(), Some(format!("{wrapped}\n")));
 }
+
+/// Keys Ghostty would send as `CSI 27 ; …` or a control byte of its own.
+#[test]
+fn a_legacy_key_ghostty_encodes_differently_stays_xterm() {
+    let rows = [
+        (key(KeyCode::Backspace).ctrl(), "\x7f"),
+        (key(KeyCode::Escape).shift(), "\x1b"),
+        (key(KeyCode::Tab).ctrl(), "\t"),
+        (key(KeyCode::F(3)).shift(), "\x1b[1;2R"),
+    ];
+
+    for (key, expected) in rows {
+        assert_eq!(sent("", &key), text(expected), "{key:?}");
+    }
+}
+
+#[test]
+fn what_came_before_an_open_synchronized_update_is_drawn() {
+    let (mut terminal, _) = screen(&dark());
+
+    show(&mut terminal, "before\x1b[?2026h\x1b[2J\x1b[Hafter");
+    let held = terminal.frame().rows[0].text();
+    show(&mut terminal, "\x1b[?2026l");
+    let released = terminal.frame().rows[0].text();
+
+    assert_eq!((held.as_str(), released.as_str()), ("before", "after"));
+}
+
+#[test]
+fn history_is_kept_up_to_its_limit() {
+    let (mut terminal, _) = screen(&dark());
+
+    show(&mut terminal, &numbered(30_000));
+
+    let history = terminal.frame().scrollbar.map_or(0, |s| s.history);
+    assert!((10_000..=12_000).contains(&history), "{history}");
+}
