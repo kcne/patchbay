@@ -2,7 +2,7 @@
 //! a person must check before merging and how to try it, then the details for
 //! reviewers, folded.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -264,7 +264,8 @@ fn older_tests(worktree: &Path) -> Option<String> {
 fn edited_tests(worktree: &Path) -> Result<BTreeSet<String>> {
     let base = green::merge_base(worktree)?;
     let mut before = Vec::new();
-    let mut after = BTreeSet::new();
+    // Counted, as two files can hold the same test and only one be edited.
+    let mut after = BTreeMap::<String, usize>::new();
     for (_, _, path) in changes(worktree)? {
         if !path.ends_with(".rs") {
             continue;
@@ -275,12 +276,20 @@ fn edited_tests(worktree: &Path) -> Result<BTreeSet<String>> {
         }
         if let Ok(text) = green::git(worktree, &[], &["show", &format!("HEAD:{path}")]) {
             let tests = lock::tests(Path::new(&path), &text)?;
-            after.extend(tests.into_iter().map(|(_, code)| code));
+            for (_, code) in tests {
+                *after.entry(code).or_default() += 1;
+            }
         }
     }
     Ok(before
         .into_iter()
-        .filter(|(_, code)| !after.contains(code))
+        .filter(|(_, code)| match after.get_mut(code) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                false
+            }
+            _ => true,
+        })
         .map(|(name, _)| name)
         .collect())
 }

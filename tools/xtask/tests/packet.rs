@@ -482,7 +482,10 @@ fn an_edit_is_not_hidden_by_an_identical_test_elsewhere() {
     fixture.commit();
     git(&fixture.root(), &["switch", "-q", "-C", "pb/481-thing"]);
     fixture.write("tools/xtask/tests/a.rs", "#[test]\nfn same() {}\n");
-    fixture.write("tools/xtask/tests/b.rs", &format!("// A comment.\n{original}"));
+    fixture.write(
+        "tools/xtask/tests/b.rs",
+        &format!("// A comment.\n{original}"),
+    );
     fixture.commit();
 
     let packet = fixture.packet();
