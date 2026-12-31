@@ -1,6 +1,6 @@
 ---
 name: verify
-description: The independent verifier of the owner workflow. Before the owner builds, writes an issue's acceptance tests red and locks them; after, reviews the diff and attacks it with tests, reporting and fixing nothing.
+description: The independent verifier of the bouncer workflow. Before the builder starts, writes an issue's acceptance tests red and locks them; after, reviews the diff and attacks it with tests, reporting and fixing nothing.
 disable-model-invocation: true
 ---
 
@@ -18,7 +18,7 @@ Your arguments start with the mode: **tests first** or **review**.
 
 ## tests first
 
-The owner builds against your tests and cannot change them.
+The builder builds against your tests and cannot change them.
 
 1. Write the issue's acceptance tests under their exact names, each checking what its name says, through behaviour a caller can see rather than a shape you guess for the code. Add only the stubs they need to compile: signatures whose bodies are `todo!()`. Test style: `.claude/skills/build/SKILL.md` § Test style.
 2. Run them. Each must fail for the reason it names, not a compile error.
@@ -42,7 +42,7 @@ Your handoff names each locked test, its file, and what you assumed where the is
 
 Write your handoff to `$PATCHBAY_HANDOFF` with the findings, then `patchbay report --outcome <one>`:
 
-- `fix`: there is something for the owner to fix, however small.
+- `fix`: there is something for the builder to fix, however small.
 - `done`: nothing is left to fix.
 - `blocked`: you can't judge the change, with why.
 
