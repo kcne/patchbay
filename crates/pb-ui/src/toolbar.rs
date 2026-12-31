@@ -269,7 +269,7 @@ mod tests {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
+    use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext, px};
     use pb_proto::PatchSummary;
 
     use super::link_text;
@@ -348,6 +348,32 @@ mod tests {
             .as_deref(),
             Some("reconnecting… hung up")
         );
+    }
+
+    #[gpui::test]
+    fn the_toolbar_leaves_no_room_for_hidden_window_buttons(cx: &mut TestAppContext) {
+        let (_shell, _tell, cx) = open(cx, patches());
+        let left = |cx: Cx<'_>| bounds(cx, "new-patch-key").expect("New patch").left();
+        let toggle = |cx: Cx<'_>| {
+            cx.update(|window, _| {
+                window.toggle_fullscreen();
+                window.refresh();
+            });
+        };
+        let windowed = left(cx);
+        assert!(
+            windowed >= px(pb_theme::SIZE_TRAFFIC_LIGHTS),
+            "{windowed:?}"
+        );
+
+        toggle(cx);
+
+        let fullscreen = left(cx);
+        assert!(fullscreen <= px(pb_theme::SPACE_3), "{fullscreen:?}");
+
+        toggle(cx);
+
+        assert_eq!(left(cx), windowed, "the buttons are back");
     }
 
     #[gpui::test]

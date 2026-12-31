@@ -648,3 +648,37 @@ fn esc_in_an_ask_card_goes_back_in_the_card_first(cx: &mut TestAppContext) {
     keys(cx, "escape");
     assert!(!shows(cx, "composer"), "the card had nothing to go back to");
 }
+
+#[gpui::test]
+fn a_new_composer_shows_session_and_auto_selected(cx: &mut TestAppContext) {
+    let (_rig, cx) = open(cx);
+
+    keys(cx, "cmd-n");
+
+    assert!(shows(cx, "composer-driver-picked-session"));
+    assert!(shows(cx, "composer-autonomy-picked-auto"));
+    assert!(!shows(cx, "composer-autonomy-picked-manual"));
+    assert!(!shows(cx, "composer-autonomy-picked-bypass"));
+}
+
+#[gpui::test]
+fn the_repo_dropdown_moves_nothing_below_it(cx: &mut TestAppContext) {
+    let (_rig, cx) = open(cx);
+    keys(cx, "cmd-n");
+    let held = [
+        "composer-repo",
+        "composer-brief",
+        "composer-more",
+        "composer-start",
+    ];
+    let before = held.map(|id| cx.debug_bounds(id));
+    assert!(before.iter().all(Option::is_some), "{before:?}");
+
+    click(cx, "composer-repo");
+
+    assert!(shows(cx, "composer-choose-folder"), "the list is open");
+    assert_eq!(held.map(|id| cx.debug_bounds(id)), before);
+    // What floats over the page takes its own clicks.
+    click(cx, "composer-repo-option-1-/work/beta");
+    assert!(shows(cx, "composer-repo-picked-/work/beta"));
+}

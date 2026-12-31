@@ -1452,6 +1452,66 @@ mod tests {
     }
 
     #[gpui::test]
+    fn follow_up_sends_the_picked_workflow(cx: &mut TestAppContext) {
+        let source = pb_proto::WorkflowSource {
+            text: "name = \"ship\"".to_string(),
+            path: "/work/patchbay/.patchbay/workflows/ship.toml".to_string(),
+        };
+        let mut ship = pb_proto::WorkflowEntry::new("ship", source.clone());
+        ship.name = Some("Ship it".to_string());
+        // A finished patch is followed up on its own, or through its `next` ask.
+        for through_ask in [false, true] {
+            let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+            let answers = answers_of(&shell, cx);
+            let (commands, sent) = mpsc::channel();
+            do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+            pick(&shell, cx, 1);
+            if through_ask {
+                let next = crate::store::tests::ask(1, 1, "next");
+                say(&tell, Heard::Asks(vec![next]), cx);
+            }
+
+            cx.dispatch_action(crate::menus::FollowUpPatch);
+            cx.run_until_parked();
+            let repo = patch(1, "finished").repo;
+            let listed = sent
+                .try_iter()
+                .any(|call| matches!(&call, Method::WorkflowList { repo: of } if *of == repo));
+            assert!(listed, "the repo's workflows are asked for");
+            let workflows = Heard::Workflows {
+                repo,
+                result: Ok(vec![ship.clone()]),
+            };
+            say(&tell, workflows, cx);
+            drawn(cx, "sheet-driver-session");
+            cx.simulate_input("add a test");
+            let at = drawn(cx, "sheet-driver-ship").center();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+            cx.run_until_parked();
+
+            if through_ask {
+                let answer = answers.try_recv().expect("the follow-up went out");
+                assert_eq!(
+                    answer.action,
+                    Some(pb_proto::AnswerAction::FollowUp {
+                        workflow: Some(source.clone())
+                    })
+                );
+                assert_eq!(answer.text.as_deref(), Some("add a test"));
+            } else {
+                let calls: Vec<Method> = sent.try_iter().collect();
+                let [Method::PatchFollowUp(call)] = calls.as_slice() else {
+                    panic!("one patch.follow_up: {calls:?}");
+                };
+                assert_eq!(call.workflow, Some(source.clone()));
+                assert_eq!(call.text, "add a test");
+            }
+        }
+    }
+
+    #[gpui::test]
     fn escape_leaves_the_dialog_without_a_call(cx: &mut TestAppContext) {
         let (_shell, sent, cx) = with_commands(cx);
 

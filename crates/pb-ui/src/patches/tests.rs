@@ -1,14 +1,21 @@
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::mpsc;
 use std::time::Duration;
 
-use gpui::{Bounds, Entity, Modifiers, Pixels, TestAppContext, VisualTestContext};
+use gpui::{
+    Bounds, Context, Entity, IntoElement, Modifiers, Pixels, Render, TestAppContext,
+    VisualTestContext, Window,
+};
 use pb_proto::{PatchSummary, PatchView};
 
 use crate::menus::menu_state;
+use crate::patches::PatchRow;
 use crate::shell::Shell;
 use crate::store::Heard;
 use crate::store::tests::{ask_with, patch};
+use crate::tree::{Now, RowState};
 
 type Cx<'a> = &'a mut VisualTestContext;
 
@@ -532,4 +539,61 @@ fn a_found_patch_without_a_branch_says_its_folder() {
 
     patch.workdir.clear();
     assert_eq!(super::whereabouts(&patch), "alpha");
+}
+
+/// One patch row on its own, counting how often it is drawn.
+struct Lone {
+    state: RowState,
+    drawn: Rc<Cell<usize>>,
+}
+
+impl Render for Lone {
+    fn render(&mut self, _: &mut Window, _: &mut Context<'_, Self>) -> impl IntoElement {
+        self.drawn.set(self.drawn.get() + 1);
+        PatchRow::new(&patch(1, "running"), self.state, Now::Nothing, 0)
+    }
+}
+
+/// Whether a row in `state` goes on being redrawn as frames and time pass.
+fn animates(cx: &mut TestAppContext, state: RowState) -> bool {
+    let drawn = Rc::new(Cell::new(0));
+    let counted = drawn.clone();
+    let (_row, cx) = cx.add_window_view(|_, _| Lone {
+        state,
+        drawn: counted,
+    });
+    cx.run_until_parked();
+    let first = drawn.get();
+    for _ in 0..3 {
+        cx.executor().advance_clock(Duration::from_millis(100));
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+    }
+    drawn.get() > first
+}
+
+#[gpui::test]
+fn a_running_patch_row_is_animated_and_others_are_not(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        gpui_component::init(cx);
+        crate::skin::set(cx, pb_theme::Appearance::Dark);
+    });
+    let states = [
+        RowState::Running,
+        RowState::NeedsYou,
+        RowState::Waiting,
+        RowState::Paused,
+        RowState::Failed,
+        RowState::Finished,
+        RowState::Closed,
+    ];
+
+    let animated: Vec<RowState> = states
+        .into_iter()
+        .filter(|state| animates(cx, *state))
+        .collect();
+
+    assert_eq!(animated, [RowState::Running]);
 }
