@@ -84,16 +84,19 @@ pub(crate) fn render(view: &View, frame: &mut Frame<'_>) {
     view.hits.borrow_mut().clear();
     let footer_lines = footer_lines(view, frame.area().width);
     let rows = u16::try_from(footer_lines.len()).unwrap_or(1);
+    let mut top = Paragraph::new(header_line(view, frame.area().width));
+    if view.refused.is_some() {
+        // It ends with the command to run, so it is never cut off.
+        top = top.wrap(Wrap { trim: true });
+    }
+    let top_rows = u16::try_from(top.line_count(frame.area().width)).unwrap_or(1);
     let [header, body, footer] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(top_rows),
         Constraint::Min(0),
         Constraint::Length(rows),
     ])
     .areas(frame.area());
-    frame.render_widget(
-        Paragraph::new(header_line(view, frame.area().width)),
-        header,
-    );
+    frame.render_widget(top, header);
     frame.render_widget(Paragraph::new(footer_lines), footer);
     render_body(view, frame, body);
     if let Some(Prompt::Palette { query, at }) = &view.prompt {
@@ -278,13 +281,13 @@ fn header_line(view: &View, width: u16) -> Line<'static> {
         "patchbay",
         Style::new().add_modifier(Modifier::BOLD),
     )];
-    // The warning's fix command matters more than the counts, and both
-    // don't fit one 80-column line.
+    // The fix command of a warning or a refusal matters more than the
+    // counts, and both don't fit one 80-column line.
     let warning = view.version_warning.as_ref().filter(|_| view.connected);
     if width < NARROW {
         spans.push(Span::raw(format!("  {}", columns_text(view))));
     }
-    if warning.is_none() {
+    if warning.is_none() && view.refused.is_none() {
         let counts = counts_text(&view.visible_patches());
         if !counts.is_empty() {
             spans.push(Span::styled(format!("  {counts}"), styles.dim()));
@@ -292,6 +295,9 @@ fn header_line(view: &View, width: u16) -> Line<'static> {
     }
     if !view.connected {
         spans.push(Span::styled("  reconnecting…", styles.attention()));
+        if let Some(why) = &view.refused {
+            spans.push(Span::styled(format!(" {why}"), styles.attention()));
+        }
     } else if let Some(warning) = warning {
         spans.push(Span::styled(format!("  {warning}"), styles.attention()));
     }
@@ -3424,7 +3430,7 @@ mod tests {
     fn a_refused_reconnect_shows_whole_until_the_daemon_is_found() {
         let mut view = view_with(json!([patch(1, "alpha", "running")]), json!([]));
         view.lost();
-        view.refused(
+        view.refused = Some(
             "the daemon speaks protocol 0.13.0, this client 0.14.0; \
              restart it with `patchbay daemon restart`"
                 .to_string(),

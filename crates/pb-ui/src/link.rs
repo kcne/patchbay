@@ -104,8 +104,16 @@ fn run(
         }
         // Broken: try again with backoff until the daemon answers.
         let mut wait = SHORTEST;
+        let mut told = None;
         while let Err(error) = client.reconnect() {
-            tracing::debug!(%error, "the daemon is not back yet");
+            // Told once per reason: each `Lost` also drops the shells asked for.
+            let why = error.to_string();
+            if told.as_ref() != Some(&why) {
+                if tell.send(Heard::Lost(why.clone())).is_err() {
+                    return;
+                }
+                told = Some(why);
+            }
             std::thread::sleep(wait);
             wait = longer(wait);
         }
