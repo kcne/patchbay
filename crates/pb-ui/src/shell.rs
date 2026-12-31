@@ -105,6 +105,9 @@ pub fn bind_keys(cx: &mut App) {
 struct Unsent {
     text: String,
     driver: Option<String>,
+    /// The `next` ask it went through: once that gets an answer through, by
+    /// this dialog or the ask's card, there is nothing left to send again.
+    ask: Option<AskId>,
 }
 
 pub struct Shell {
@@ -353,6 +356,13 @@ impl Shell {
                         {
                             let repo = repo.to_string();
                             shell.command(Method::WorkflowList { repo });
+                        }
+                        if let Heard::Answered {
+                            ask,
+                            result: Ok(()),
+                        } = &item
+                        {
+                            shell.unsent.retain(|_, unsent| unsent.ask != Some(*ask));
                         }
                         if let Heard::Answered { ask, result } = &item
                             && let Some((patch, unsent)) = shell.asked.remove(ask)
@@ -1454,6 +1464,7 @@ impl Shell {
                             let unsent = Unsent {
                                 text: text.clone(),
                                 driver,
+                                ask: Some(ask.id),
                             };
                             self.asked.insert(ask.id, (patch, unsent));
                         }
@@ -1537,7 +1548,14 @@ impl Shell {
                     Some(id.to_string_lossy().into_owned())
                 });
                 let text = call.text.clone();
-                self.unsent.insert(call.patch, Unsent { text, driver });
+                self.unsent.insert(
+                    call.patch,
+                    Unsent {
+                        text,
+                        driver,
+                        ask: None,
+                    },
+                );
                 let why = why.trim_end_matches('.');
                 self.dock.notice = Some(format!("{why}. Follow up… still has your text."));
             }

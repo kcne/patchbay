@@ -226,6 +226,11 @@ impl Sheet {
                 None
             } else if drivers.heard {
                 Some(format!("{picked} can't be used any more. Pick a driver."))
+            } else if drivers.unlisted.is_some() {
+                // Nothing lists again while the dialog is open.
+                Some(format!(
+                    "{picked} couldn't be listed. Pick Session, or reopen Follow up…."
+                ))
             } else {
                 Some(format!(
                     "{picked} isn't listed yet. Try again, or pick Session."

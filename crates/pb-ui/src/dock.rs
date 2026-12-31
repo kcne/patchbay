@@ -3048,6 +3048,97 @@ mod tests {
         assert_eq!((again.action, again.text), (first.action, first.text));
     }
 
+    #[gpui::test]
+    fn qa_a_follow_up_resent_from_the_card_is_not_offered_again(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let answers = answers_of(&shell, cx);
+        pick(&shell, cx, 1);
+        let next = crate::store::tests::ask(1, 1, "next");
+        say(&tell, Heard::Asks(vec![next.clone()]), cx);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        say(&tell, listing(vec![workflow_entry("ship", None)]), cx);
+        click_at(cx, "sheet-driver-ship");
+        cx.simulate_input("add a test");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        answers.try_recv().expect("the follow-up went out");
+        say(&tell, refused_answer(&next, "a live run", false), cx);
+
+        // The text is in the card's draft: send it from there.
+        focus_rail(&shell, cx, "rail");
+        cx.simulate_keystrokes("f enter");
+        cx.run_until_parked();
+        let resent = answers.try_recv().expect("the card sent it");
+        assert_eq!(resent.text.as_deref(), Some("add a test"));
+        say(
+            &tell,
+            Heard::Answered {
+                ask: next.id,
+                result: Ok(()),
+            },
+            cx,
+        );
+        say(&tell, Heard::Asks(Vec::new()), cx);
+
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        drawn(cx, "sheet");
+        say(&tell, listing(vec![workflow_entry("ship", None)]), cx);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        assert_eq!(acts(&sent).next(), None, "the old follow-up went again");
+        assert_eq!(
+            answers.try_iter().count(),
+            0,
+            "the old follow-up went again"
+        );
+    }
+
+    #[gpui::test]
+    fn a_restored_pick_that_could_not_be_listed_says_so(cx: &mut TestAppContext) {
+        let (shell, tell, cx) = open_told(cx, None, vec![patch(1, "finished")]);
+        let (commands, sent) = mpsc::channel();
+        do_in(&shell, cx, |shell, _, _| shell.commands = Some(commands));
+        pick(&shell, cx, 1);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        say(&tell, listing(vec![workflow_entry("ship", None)]), cx);
+        click_at(cx, "sheet-driver-ship");
+        cx.simulate_input("add a test");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        let call = acts(&sent).next().expect("the follow-up went out");
+        let refused = |call| Heard::CommandRefused {
+            call: Box::new(call),
+            why: crate::store::Refusal {
+                why: "patch-1 is running".into(),
+                unfinished: false,
+            },
+        };
+        say(&tell, refused(call), cx);
+        cx.dispatch_action(crate::menus::FollowUpPatch);
+        cx.run_until_parked();
+        let repo = patch(1, "finished").repo;
+        say(&tell, refused(Method::WorkflowList { repo }), cx);
+
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+
+        assert_eq!(acts(&sent).count(), 0);
+        let said = cx.update(|_, cx| {
+            let sheet = shell.read(cx).sheet.clone().expect("the dialog");
+            sheet.read(cx).body.clone()
+        });
+        assert_eq!(
+            said.as_deref(),
+            Some("ship couldn't be listed. Pick Session, or reopen Follow up….")
+        );
+    }
+
     /// Follows up patch 1 through its `next` ask, with `note` in the ask's draft.
     fn follow_up_through_the_ask(
         shell: &Entity<Shell>,
