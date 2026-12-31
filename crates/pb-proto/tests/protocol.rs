@@ -205,6 +205,19 @@ fn initialize_rejects_another_major_version() {
 }
 
 #[test]
+fn a_daemon_serves_a_client_of_its_major_and_no_later_minor() {
+    let serves = |daemon: &str, client: &str| version(daemon).serves(&version(client));
+
+    assert!(serves("0.5.0", "0.5.0"));
+    assert!(serves("0.5.0", "0.5.1"), "a patch behind");
+    assert!(serves("1.3.0", "1.2.0"), "a later minor");
+    assert!(!serves("0.4.0", "0.5.0"));
+    assert!(!serves("1.2.0", "1.3.0"));
+    assert!(!serves("1.0.0", "2.0.0"));
+    assert!(!serves("2.0.0", "1.0.0"), "another major");
+}
+
+#[test]
 fn every_method_round_trips() {
     let methods = vec![
         (
