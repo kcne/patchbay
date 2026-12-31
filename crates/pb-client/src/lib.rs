@@ -484,7 +484,7 @@ mod tests {
     }
 
     fn hello() -> Value {
-        json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"})
+        json!({"daemon_version": "9.9.9", "protocol_version": PROTOCOL_VERSION})
     }
 
     /// Opens a client at `socket` on a thread, so a hang fails the test.
