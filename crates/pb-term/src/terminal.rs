@@ -8,6 +8,7 @@ use libghostty_vt::key::KittyKeyFlags;
 use libghostty_vt::mode::Mode;
 use libghostty_vt::point::{Coordinate, Point as VtPoint};
 use libghostty_vt::render::{CellIterator, Dirty, Overscan, RenderState, RowIterator};
+use libghostty_vt::report::ColorScheme;
 use libghostty_vt::screen::{CellWide, Screen};
 use libghostty_vt::terminal::{CursorStyle, ScrollViewport};
 
@@ -175,11 +176,13 @@ impl Engine {
         vt.register_effects(Effects {
             replies: Vec::new(),
             size: size.report(),
+            scheme: palette.scheme(),
         })?
         .with_on_pty_write()?
         .with_on_size()?
         .with_on_device_attributes()?
-        .with_on_xtversion()?;
+        .with_on_xtversion()?
+        .with_on_color_scheme()?;
         let mut render = RenderState::new()?;
         // The line above the view, for scrolling by a part of a line.
         render.set_overscan(Overscan { above: 1, below: 0 })?;
@@ -337,10 +340,22 @@ impl Terminal {
         self.cursor_hidden = hidden;
     }
 
-    /// Colours the screen with another theme's palette.
+    /// Colours the screen with another theme's palette, and tells the program if it asked
+    /// to hear of it.
     pub fn set_palette(&mut self, palette: &pb_theme::Terminal) {
         self.palette = Palette::new(palette);
         let _ = self.palette.apply(&mut self.engine.vt);
+        let scheme = self.palette.scheme();
+        if let Ok(effects) = self.engine.vt.effect_handler_mut::<Effects>() {
+            effects.scheme = scheme;
+        }
+        if self.mode(Mode::COLOR_SCHEME_REPORT) {
+            let report: &[u8] = match scheme {
+                ColorScheme::Dark => b"\x1b[?997;1n",
+                ColorScheme::Light => b"\x1b[?997;2n",
+            };
+            let _ = self.output.0.send(report.to_vec());
+        }
         self.all_dirty = true;
     }
 
@@ -658,11 +673,10 @@ impl Terminal {
     /// caller selects or scrolls instead.
     pub fn mouse(&mut self, report: MouseReport) -> bool {
         if self.wants_mouse() {
-            let GridSize { columns, rows, .. } = self.size;
             match self
                 .engine
                 .encoders
-                .mouse(report, columns, rows, &self.engine.vt)
+                .mouse(report, self.size, &self.engine.vt)
             {
                 Ok(bytes) if !bytes.is_empty() => self.send_input(bytes),
                 _ => {}

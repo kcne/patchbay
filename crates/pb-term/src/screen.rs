@@ -4,13 +4,14 @@
 
 use libghostty_vt::color::{self, Palette as VtPalette};
 use libghostty_vt::effect::{
-    ConformanceLevel, DeviceAttributes, DeviceType, OnDeviceAttributes, OnPtyWrite, OnSize,
-    OnXtversion, PrimaryDeviceAttributes, SecondaryDeviceAttributes, TertiaryDeviceAttributes,
+    ConformanceLevel, DeviceAttributes, DeviceType, OnColorScheme, OnDeviceAttributes, OnPtyWrite,
+    OnSize, OnXtversion, PrimaryDeviceAttributes, SecondaryDeviceAttributes,
+    TertiaryDeviceAttributes,
 };
 use libghostty_vt::error::Result;
 use libghostty_vt::point::{Coordinate, Point};
 use libghostty_vt::render::{CellIteration, Colors};
-use libghostty_vt::report::SizeReportSize;
+use libghostty_vt::report::{ColorScheme, SizeReportSize};
 use libghostty_vt::screen::CellWide;
 use libghostty_vt::style::{Style, StyleColor, Underline as VtUnderline};
 
@@ -57,6 +58,16 @@ impl Palette {
         self.foreground
     }
 
+    /// Dark when the text is lighter than what it is on.
+    pub(crate) fn scheme(&self) -> ColorScheme {
+        let light = |Rgb(r, g, b): Rgb| u16::from(r) + u16::from(g) + u16::from(b);
+        if light(self.background) < light(self.foreground) {
+            ColorScheme::Dark
+        } else {
+            ColorScheme::Light
+        }
+    }
+
     /// Makes these the terminal's default colours; what the program overrode stays.
     pub(crate) fn apply(&self, vt: &mut Vt) -> Result<()> {
         let mut colours = [color::Rgb::default(); 256];
@@ -101,6 +112,8 @@ pub(crate) struct Effects {
     pub(crate) replies: Vec<Vec<u8>>,
     /// Columns, rows, cell width and cell height.
     pub(crate) size: (u16, u16, u16, u16),
+    /// Whether the theme is dark.
+    pub(crate) scheme: ColorScheme,
 }
 
 impl OnPtyWrite for Effects {
@@ -118,6 +131,12 @@ impl OnSize for Effects {
             cell_width: cell_width.into(),
             cell_height: cell_height.into(),
         })
+    }
+}
+
+impl OnColorScheme for Effects {
+    fn on_color_scheme(&mut self, _vt: &libghostty_vt::Terminal<'_>) -> Option<ColorScheme> {
+        Some(self.scheme)
     }
 }
 
