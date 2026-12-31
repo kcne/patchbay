@@ -447,10 +447,8 @@ fn call(
             if main && input.repo.is_none() {
                 return Err("bad arguments: missing field `repo`".to_string());
             }
-            // A patch's Conductor runs in its patch's worktree: what it means
-            // is the repo.
-            if let (None, Some(own)) = (&input.repo, own) {
-                input.repo = Some(repo_of(client, own)?);
+            if let Some(own) = own {
+                input.repo = Some(conductors_repo(client, own, input.repo)?);
             }
             start(client, input)
         }
@@ -638,16 +636,34 @@ pub(crate) fn inside_a_run() -> bool {
         .any(|name| set(name).is_some())
 }
 
-/// The repo of the patch `patch` names.
-fn repo_of(client: &mut Client, patch: &str) -> Result<String, String> {
-    let id = patch_named(client, patch)?;
+/// The repo a Conductor of the patch `own` starts a patch on. It runs in its
+/// patch's worktree, so with no `given`, or one in that worktree, it means the
+/// patch's repo: the workflow is then the repo's, not the branch's version.
+fn conductors_repo(
+    client: &mut Client,
+    own: &str,
+    given: Option<String>,
+) -> Result<String, String> {
+    let id = patch_named(client, own)?;
     let list: PatchList = client.call(Method::PatchList).map_err(|e| e.to_string())?;
-    list.patches
-        .into_iter()
-        .find(|row| row.id == id)
-        .map(|row| row.repo)
-        .filter(|repo| !repo.is_empty())
-        .ok_or_else(|| "your patch names no repo: pass `repo`".to_string())
+    let row = list.patches.into_iter().find(|row| row.id == id);
+    match (given, row) {
+        (Some(given), Some(row)) if !is_checkout(Path::new(&given), Path::new(&row.workdir)) => {
+            Ok(given)
+        }
+        (_, Some(row)) if !row.repo.is_empty() => Ok(row.repo),
+        (Some(given), _) => Ok(given),
+        (None, _) => Err("your patch names no repo: pass `repo`".to_string()),
+    }
+}
+
+/// Whether the checkout `given` is in is `workdir`. A repo inside `workdir`, a
+/// submodule say, is a checkout of its own.
+fn is_checkout(given: &Path, workdir: &Path) -> bool {
+    let (Ok(given), Ok(workdir)) = (given.canonicalize(), workdir.canonicalize()) else {
+        return false;
+    };
+    given.ancestors().find(|at| at.join(".git").exists()) == Some(&workdir)
 }
 
 fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
