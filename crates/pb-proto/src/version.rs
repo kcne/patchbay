@@ -63,6 +63,12 @@ impl ProtocolVersion {
         }
         self.minor > 0 || self.patch == other.patch
     }
+
+    /// Whether a daemon on this version has all a `client` asks of it: the
+    /// same major, and no lower minor.
+    pub fn serves(&self, client: &Self) -> bool {
+        todo!("serves {client}")
+    }
 }
 
 impl fmt::Display for ProtocolVersion {

@@ -532,7 +532,9 @@ mod tests {
             };
             let method = request["method"].as_str().unwrap_or_default().to_string();
             let result = match method.as_str() {
-                "initialize" => json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"}),
+                "initialize" => {
+                    json!({"daemon_version": "9.9.9", "protocol_version": pb_proto::PROTOCOL_VERSION})
+                }
                 "patch.list" => json!({"patches": []}),
                 _ => json!({}),
             };
@@ -542,6 +544,38 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn an_older_daemon_is_told_as_a_lost_link() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                serve_by(stream.expect("accept"), &seen_tx, |_| {
+                    Some(
+                        json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.1.0"}}),
+                    )
+                });
+            }
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            run(&tell, calls(watch, answers, mpsc::channel().1), move || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        let first = heard.recv_timeout(LONG).expect("the link tells the store");
+
+        let Heard::Lost(why) = first else {
+            panic!("the older daemon is used");
+        };
+        assert!(why.contains("patchbay daemon restart"), "{why:?}");
     }
 
     #[test]
@@ -741,7 +775,9 @@ mod tests {
             };
             let method = request["method"].as_str().unwrap_or_default().to_string();
             let result = match method.as_str() {
-                "initialize" => json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"}),
+                "initialize" => {
+                    json!({"daemon_version": "9.9.9", "protocol_version": pb_proto::PROTOCOL_VERSION})
+                }
                 "patch.list" => json!({"patches": []}),
                 _ => json!({}),
             };
@@ -831,7 +867,7 @@ mod tests {
     fn usual(request: &Value) -> Value {
         match request["method"].as_str().unwrap_or_default() {
             "initialize" => {
-                json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.2.0"}})
+                json!({"result": {"daemon_version": "9.9.9", "protocol_version": pb_proto::PROTOCOL_VERSION}})
             }
             "patch.list" => json!({"result": {"patches": []}}),
             _ => json!({"result": {}}),
