@@ -36,3 +36,9 @@ multiple-versions = "warn"
 wildcards = "deny"
 # Internal crates are path dependencies without a version.
 allow-wildcard-paths = true
+
+[sources]
+# Git dependencies are named here, each pinned to a commit in Cargo.toml.
+unknown-git = "deny"
+# The libghostty-vt bindings (D3); no release of them has the pinned library yet.
+allow-git = ["https://github.com/Uzaaft/libghostty-rs"]

@@ -2,7 +2,7 @@
 xtask = "run --quiet --package xtask --"
 
 # Where `just vt` puts the prebuilt libghostty-vt, for the bindings to link.
-# Neither is read until a crate depends on them.
+# `libghostty-vt-sys` reads both; run `just vt` first.
 [env]
 GHOSTTY_LIB_DIR = { value = "target/vt/lib", relative = true }
 GHOSTTY_INCLUDE_DIR = { value = "target/vt/include", relative = true }
