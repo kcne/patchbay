@@ -241,10 +241,23 @@ fn a_change_to_the_protocol_the_daemon_git_or_the_checks_gets_the_patdown() -> R
         "tools/xtask/src/lock.rs",
         ".patchbay/workflows/bouncer.toml",
         "justfile",
+        ".github/workflows/ci.yml",
+        ".config/nextest.toml",
+        ".claude/skills/verify/SKILL.md",
+        ".claude/skills/inspect/SKILL.md",
+        ".claude/skills/qa/SKILL.md",
     ] {
         let files = format!("crates/pb-ui/src/lib.rs\n{file}");
         assert_eq!(door(ISSUE, &files)?, "patdown", "{file}");
     }
+    Ok(())
+}
+
+#[test]
+fn a_risky_path_that_git_quotes_gets_the_patdown() -> Result<()> {
+    let quoted = r#""crates/pb-core/src/\303\251.rs""#;
+
+    assert_eq!(door(ISSUE, quoted)?, "patdown");
     Ok(())
 }
 
@@ -262,12 +275,41 @@ fn a_high_risk_issue_gets_the_patdown() -> Result<()> {
         "Size: S · Files: `a/` · Blocked by: nothing · Risk: high",
         "## Contract\n\n- Size: S\n- **Risk:** high (skips checks)",
         "### Risk\n\nhigh\n\n### Out of scope\n\nNothing.",
+        "Size: S · Risk: `high`",
+        "Size: S, Risk: high",
+        "Size: S · Risk : high",
+        "Size: S · Risk: normal\n\n### Risk\n\nhigh",
     ] {
         assert_eq!(door(body, "crates/pb-ui/src/lib.rs")?, "patdown", "{body}");
     }
     // Words about risk are no rating.
     let prose = "The door looks for `Risk: high`.\n\nSize: S · Risk: normal";
     assert_eq!(door(prose, "crates/pb-ui/src/lib.rs")?, "glance");
+    Ok(())
+}
+
+#[test]
+fn only_a_plain_low_or_normal_rating_gets_the_glance() -> Result<()> {
+    let app = "crates/pb-ui/src/lib.rs";
+    for body in [
+        "Risk: low",
+        "Size: S · Risk: `normal` · Files: `a/`",
+        "- **Risk:** Normal (only the app)",
+        "### Risk\n\nlow\n\n### Out of scope\n\nNothing.",
+    ] {
+        assert_eq!(door(body, app)?, "glance", "{body}");
+    }
+    for body in [
+        "A thing, with no contract.",
+        "Size: S · Risk:",
+        "Size: S · Risk: medium",
+        "Size: S · Risk: normal/high",
+        "Size: S · Risk: not low",
+        "### Risk\n\n_No response_",
+        "### Risk\n\n### Out of scope\n\nNothing.",
+    ] {
+        assert_eq!(door(body, app)?, "patdown", "{body}");
+    }
     Ok(())
 }
 
@@ -310,6 +352,31 @@ fn a_patdown_after_a_glance_reviews_the_whole_diff() -> Result<()> {
         report.exists(),
         "a second patdown lost the first one's report"
     );
+    Ok(())
+}
+
+#[test]
+fn every_earlier_reviewers_report_is_kept() -> Result<()> {
+    let dir = work_dir()?;
+    let report = dir.path().join(".work/verify.md");
+    let app = stubs(ISSUE, "crates/pb-ui/src/lib.rs");
+    let git = stubs(ISSUE, "crates/pb-git/src/lib.rs");
+
+    pick(dir.path(), &app)?;
+    fs::write(&report, "Reviewed: abc\n")?;
+    pick(dir.path(), &git)?;
+    fs::write(&report, "Reviewed: def\n")?;
+    pick(dir.path(), &app)?;
+    fs::write(&report, "Reviewed: 123\n")?;
+    pick(dir.path(), &git)?;
+
+    assert!(!report.exists());
+    let kept = fs::read_to_string(dir.path().join(".work/verify-1.md"))?;
+    assert_eq!(kept, "Reviewed: abc\nReviewed: 123\n");
+
+    // The patdown only learns of them from its skill.
+    let skill = fs::read_to_string(root().join(".claude/skills/verify/SKILL.md"))?;
+    assert!(skill.contains("`.work/verify-1.md`"));
     Ok(())
 }
 
