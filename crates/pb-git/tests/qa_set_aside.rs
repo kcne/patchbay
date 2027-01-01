@@ -1201,17 +1201,18 @@ fn qa_a_take_with_new_gitattributes_killed_at_any_git_call_is_finished() {
     panic!("never ran to its end");
 }
 
+/// As a file that a take is writing looks: the same text, another time.
+fn touch(file: &Path) -> Setup<()> {
+    let file = fs::File::options().write(true).open(file)?;
+    file.set_modified(std::time::UNIX_EPOCH)?;
+    Ok(())
+}
+
 #[test]
-#[ignore = "qa: a repeat locks and writes the index, so a take at that moment fails"]
 fn qa_repeating_a_set_aside_does_not_write_the_index() {
     let s = Setting::new().unwrap();
     s.set_aside("pb/one", &[]).unwrap();
-    // As the files a take is writing look: the same text, other times.
-    let file = fs::File::options()
-        .write(true)
-        .open(s.at.join("same.txt"))
-        .unwrap();
-    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    touch(&s.at.join("same.txt")).unwrap();
     let index = s.admin("index").unwrap();
     let before = fs::read(&index).unwrap();
 
@@ -1221,7 +1222,6 @@ fn qa_repeating_a_set_aside_does_not_write_the_index() {
 }
 
 #[test]
-#[ignore = "qa: the hook file runs without git's own commands on its PATH"]
 fn qa_a_hook_finds_gits_own_scripts_on_a_take_as_in_a_new_worktree() {
     let s = Setting::new().unwrap();
     s.set_aside("pb/one", &[]).unwrap();
@@ -1236,4 +1236,32 @@ fn qa_a_hook_finds_gits_own_scripts_on_a_take_as_in_a_new_worktree() {
     s.take("pb/two").unwrap();
 
     assert!(s.at.join("made.log").exists());
+}
+
+#[test]
+fn a_refused_take_does_not_write_the_index() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    git(&s.repo, &["branch", "pb/two"]).unwrap();
+    touch(&s.at.join("same.txt")).unwrap();
+    let index = s.admin("index").unwrap();
+    let before = fs::read(&index).unwrap();
+
+    let err = s.take("pb/two").unwrap_err();
+
+    assert!(matches!(err, GitError::BranchExists { .. }), "{err:?}");
+    assert!(fs::read(&index).unwrap() == before, "the index was written");
+}
+
+#[test]
+fn a_branch_checked_out_by_hand_in_a_set_aside_worktree_goes_with_it() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    git(&s.at, &["checkout", "-q", "-b", "pb/two"]).unwrap();
+
+    let in_use = s.set_aside("pb/two", &[]).unwrap();
+
+    assert_eq!(in_use, None);
+    assert!(!s.has_branch("pb/two"));
+    s.take("pb/three").unwrap();
 }
