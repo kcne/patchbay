@@ -15,6 +15,7 @@ pub(crate) mod layer;
 pub(crate) mod layout;
 pub mod link;
 pub(crate) mod menus;
+mod motion;
 pub mod page;
 pub(crate) mod patches;
 pub mod rail;

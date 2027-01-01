@@ -747,3 +747,17 @@ fn a_hidden_patch_page_offers_no_tab_items(cx: &mut TestAppContext) {
 
     assert_eq!(offered(&rig, cx), (false, false));
 }
+
+#[gpui::test]
+fn opening_ghostty_does_not_block_the_ui(cx: &mut TestAppContext) {
+    let (rig, cx) = open(cx, busy());
+
+    let opened_at_once = rig.shell.update_in(cx, |shell, window, cx| {
+        shell.ghostty_here(window, cx);
+        rig.ghostty.lock().expect("the list").len()
+    });
+
+    assert_eq!(opened_at_once, 0, "the key press waited on Ghostty");
+    cx.run_until_parked();
+    assert_eq!(rig.ghostty.lock().expect("the list").len(), 1);
+}

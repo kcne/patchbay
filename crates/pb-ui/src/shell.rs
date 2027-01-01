@@ -470,6 +470,17 @@ impl Shell {
         shell
     }
 
+    /// Stills the window's animations while `reads` says Reduce Motion is on.
+    #[cfg_attr(not(test), expect(dead_code, reason = "`Shell::new` calls it next"))]
+    pub(crate) fn follow_motion(
+        &mut self,
+        _window: &mut Window,
+        _cx: &mut Context<'_, Self>,
+        _reads: impl Fn() -> bool + 'static,
+    ) {
+        todo!()
+    }
+
     /// Takes what a rail card asks of the shell.
     pub(crate) fn hear_rail(&mut self, rail: &Entity<AskRail>, cx: &mut Context<'_, Self>) {
         // Opening the review page needs a window, which there is none of here:

@@ -10,8 +10,9 @@ use gpui::{
 };
 use pb_proto::{PatchSummary, PatchView};
 
+use crate::layout::Scope;
 use crate::menus::menu_state;
-use crate::patches::PatchRow;
+use crate::patches::{DRAWN, PatchRow};
 use crate::shell::Shell;
 use crate::store::Heard;
 use crate::store::tests::{ask_with, patch};
@@ -596,4 +597,92 @@ fn a_running_patch_row_is_animated_and_others_are_not(cx: &mut TestAppContext) {
         .collect();
 
     assert_eq!(animated, [RowState::Running]);
+}
+
+/// `n` running patches of one repo, patch-1 first.
+fn running(n: u8) -> Vec<PatchSummary> {
+    (1..=n).map(|n| patch(n, "running")).collect()
+}
+
+/// How many patches one 50 ms tick of the spinner draws a row of; the clock is moved
+/// a little further, past the rounding of the frame interval.
+fn drawn_by_a_tick(cx: Cx<'_>) -> usize {
+    cx.run_until_parked();
+    DRAWN.with_borrow_mut(|drawn| drawn.clear());
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.update(|window, cx| {
+        window.simulate_next_frame(cx);
+    });
+    cx.run_until_parked();
+    DRAWN.with_borrow(|drawn| drawn.len())
+}
+
+#[gpui::test]
+fn a_spinner_tick_draws_only_the_rows_on_screen(cx: &mut TestAppContext) {
+    let (_shell, _tell, cx) = open(cx, None, running(100));
+
+    let drawn = drawn_by_a_tick(cx);
+
+    assert!((1..50).contains(&drawn), "{drawn} rows drawn");
+}
+
+#[gpui::test]
+fn the_patch_list_scrolls_to_the_picked_patch(cx: &mut TestAppContext) {
+    // The newest is on top, so patch-1 is the last of 60.
+    let patches = (1..=60)
+        .map(|n| row(n, "running", "alpha", n - 1))
+        .collect();
+    let (shell, _tell, cx) = open(cx, None, patches);
+    let id = cx.update(|_, cx| shell.read(cx).store.read(cx).patches[0].id);
+
+    shell.update(cx, |shell, cx| shell.pick(id, cx));
+
+    let picked = bounds(cx, "patch-row-patch-1").expect("the picked row is drawn");
+    let window = cx.update(|window, _| window.viewport_size());
+    assert!(picked.bottom() <= window.height, "{picked:?} {window:?}");
+    assert!(picked.top() > top(cx, "home-row"), "{picked:?}");
+}
+
+#[gpui::test]
+fn reduce_motion_stills_the_running_icon(cx: &mut TestAppContext) {
+    let (shell, _tell, cx) = open(cx, None, running(1));
+    assert!(drawn_by_a_tick(cx) > 0, "the icon turns");
+    let reduce = Rc::new(Cell::new(true));
+    let setting = reduce.clone();
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.follow_motion(window, cx, move || setting.get());
+    });
+
+    // The frame already asked for is drawn, and no more after it.
+    drawn_by_a_tick(cx);
+    assert_eq!(drawn_by_a_tick(cx), 0);
+
+    reduce.set(false);
+    cx.deactivate_window();
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    drawn_by_a_tick(cx);
+    assert!(drawn_by_a_tick(cx) > 0, "the icon turns again");
+}
+
+#[gpui::test]
+fn the_patch_list_view_model_matches_its_snapshot(cx: &mut TestAppContext) {
+    let patches = vec![
+        row(1, "running", "zeta", 1),
+        row(2, "needs-you", "alpha", 2),
+        row(3, "finished", "alpha", 3),
+    ];
+    let view = building(&patches[0]);
+    let (shell, tell, cx) = open(cx, None, patches);
+    say(&tell, Heard::Patch(Box::new(view)), cx);
+    let asks = vec![ask_with(1, 2, "permission", serde_json::json!({}))];
+    say(&tell, Heard::Asks(asks), cx);
+
+    let rows = cx.update(|_, cx| {
+        let store = shell.read(cx).store.read(cx);
+        super::rows(store, &Scope::All { repo: None })
+    });
+
+    insta::assert_debug_snapshot!(rows);
 }

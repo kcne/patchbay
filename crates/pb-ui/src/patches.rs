@@ -16,10 +16,44 @@ use crate::layout::Scope;
 use crate::menus::SearchPatches;
 use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
+use crate::store::Store;
 use crate::tree::{Filter, Now, PatchNode, RepoNode, RowState, now, repo_name, title, tree};
 
 #[cfg(test)]
 mod tests;
+
+/// One row of the patch list: a repo, or a patch under it.
+#[derive(Debug, Clone)]
+#[expect(dead_code, reason = "the list draws from it next")]
+pub(crate) enum ListRow {
+    Repo {
+        path: String,
+        pinned: bool,
+        collapsed: bool,
+        counts: Vec<(RowState, usize)>,
+        patches: usize,
+    },
+    Patch {
+        patch: Box<PatchSummary>,
+        state: RowState,
+        now: Now,
+        pinned: bool,
+        picked: bool,
+    },
+}
+
+/// The rows a patch list of `scope` shows, top to bottom.
+#[cfg_attr(not(test), expect(dead_code, reason = "the list draws from it next"))]
+pub(crate) fn rows(_store: &Store, _scope: &Scope) -> Vec<ListRow> {
+    todo!()
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The patches whose rows were drawn on this test's thread.
+    pub(crate) static DRAWN: std::cell::RefCell<std::collections::HashSet<PatchId>> =
+        std::cell::RefCell::default();
+}
 
 type Click = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -270,6 +304,8 @@ impl PatchRow {
 
 impl RenderOnce for PatchRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        #[cfg(test)]
+        DRAWN.with_borrow_mut(|drawn| drawn.insert(self.patch.id));
         let theme = self.theme.unwrap_or_else(|| tokens(cx));
         // A patch that wants the person lights its own row.
         let background = match self.state {
