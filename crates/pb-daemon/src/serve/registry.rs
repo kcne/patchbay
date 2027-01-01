@@ -38,7 +38,7 @@ use super::tokens::Caller;
 use super::tokens::Tokens;
 use super::{diff, remote, rows, terminals};
 use crate::awake::Awake;
-use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
+use crate::carry::{CarriedPatch, LiveInterrupt, Queue, run_not_live};
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
 use crate::start_checks::{OpenPatch, Taken};
@@ -139,6 +139,8 @@ pub(super) enum Inbox {
     Proceed(PatchId, Proceeding, Reply),
     /// A client names a patch.
     Rename(PatchRename, By, Reply),
+    /// A child of patch `0` made a note for its Conductor.
+    ParentNote(PatchId, String),
     /// A headless run's terminal started: its hooks go to `1`.
     IssueToken(RunToken, Caller, std::sync::mpsc::Sender<HookCall>),
     /// A terminal ended: its token stays known, its hooks are allowed.
@@ -380,6 +382,7 @@ enum Deferred {
     Rename(PatchId, Rename),
     Answer(Answer, AnswerReply),
     Terminal(TabCommand),
+    ParentNote(String),
 }
 
 /// What the land check's fetches found: the repos with no remote to fetch
@@ -627,6 +630,7 @@ pub(super) async fn keep(
             }
             Inbox::Interrupt(params, actor, reply) => registry.interrupt(params, actor, reply),
             Inbox::Rename(params, by, reply) => registry.rename(params, by, reply),
+            Inbox::ParentNote(parent, note) => registry.note_parent(parent, note),
             Inbox::Pause(patch, by, reply) => registry.pause(patch, by, reply),
             Inbox::Resume(patch, by, reply) => registry.resume(patch, by, reply),
             Inbox::Close(params, actor, reply) => registry.close(params, actor, reply),
@@ -650,7 +654,10 @@ pub(super) async fn keep(
             Inbox::Shutdown(done) => {
                 watcher.abort();
                 registry.stop().await;
-                refuse_unread(&mut inbox);
+                // Every actor has ended, so the notes' files are nobody else's.
+                for (parent, note) in refuse_unread(&mut inbox) {
+                    registry.keep_note(parent, note);
+                }
                 let _ = done.send(());
                 return;
             }
@@ -861,6 +868,36 @@ impl Registry {
                 message: format!("no such patch {patch}"),
                 data: None,
             })
+    }
+
+    /// Gets a child's note to `parent`'s Conductor: through its actor, which
+    /// owns the notes' file while it lives.
+    fn note_parent(&mut self, parent: PatchId, note: String) {
+        match self.live.get(&parent) {
+            Some(live) if live.pausing => self.defer(parent, Deferred::ParentNote(note)),
+            Some(live) => {
+                // The actor is already gone; its end is on its way here.
+                if let Err(mpsc::error::SendError(Command::Note(note))) =
+                    live.commands.send(Command::Note(note))
+                {
+                    self.defer(parent, Deferred::ParentNote(note));
+                }
+            }
+            None => self.keep_note(parent, note),
+        }
+    }
+
+    /// Writes a note for `parent`, which has no actor, unless it is closed or
+    /// forgotten: those get none.
+    fn keep_note(&self, parent: PatchId, note: String) {
+        let open = self
+            .patches
+            .get(&parent.to_string())
+            .is_some_and(|row| row.status != PatchStatus::Closed);
+        if open {
+            let folder = self.tools.data.join("patches").join(parent.to_string());
+            Queue::in_folder(&folder.join("conductor")).add([note]);
+        }
     }
 
     fn pause(&mut self, patch: PatchId, by: By, reply: Reply) {
@@ -1725,6 +1762,7 @@ impl Registry {
                 }
                 Deferred::Answer(answer, reply) => self.forward(patch, answer, reply),
                 Deferred::Terminal(command) => self.send_terminal(patch, command),
+                Deferred::ParentNote(note) => self.note_parent(patch, note),
             }
         }
     }
@@ -1827,16 +1865,20 @@ fn reap(tasks: &mut JoinSet<()>) {
     while tasks.try_join_next().is_some() {}
 }
 
-/// Answers what a check left in the inbox before the stop ended it.
-fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) {
+/// Answers what a check left in the inbox before the stop ended it, and gives
+/// back the notes for parents that were still there.
+fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) -> Vec<(PatchId, String)> {
+    let mut notes = Vec::new();
     while let Ok(message) = inbox.try_recv() {
         match message {
             Inbox::MainConductor(command) => command.refuse(shutting_down()),
             Inbox::CloseChecked(_, _, reply) => refuse(reply, shutting_down()),
             Inbox::Checked(_, reply) => drop(reply.send(Err(shutting_down()))),
+            Inbox::ParentNote(parent, note) => notes.push((parent, note)),
             _ => {}
         }
     }
+    notes
 }
 
 fn refuse(reply: Reply, error: RpcError) {

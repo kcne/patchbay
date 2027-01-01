@@ -1,7 +1,8 @@
 //! Milestone notes (D53): the lines a workflow phase's events make for the
 //! Conductor. Made as an event is recorded, never as the log is folded, so a
 //! restart tells nothing again. Kept in a file until the Conductor takes them,
-//! so a daemon that ends loses none.
+//! so a daemon that ends loses none. A patch with a parent also makes notes for
+//! its parent's Conductor: it asks, or it finished.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -15,6 +16,15 @@ use super::{CarriedPatch, why_text};
 /// What every note's first line starts with, which tells it apart from anything
 /// else the Conductor is told.
 const NOTE: &str = "[patchbay] ";
+
+/// What a child patch's note starts with, which its parent's Conductor keeps
+/// and is held by, whatever the phase and its `[conductor]` say.
+const CHILD: &str = "[patchbay] patch ";
+
+/// Whether `note` is a child patch's.
+pub(crate) fn of_a_child(note: &str) -> bool {
+    note.starts_with(CHILD)
+}
 
 /// How much of a handoff a note quotes.
 const QUOTED: usize = 2048;
@@ -40,6 +50,16 @@ impl Queue {
         Self {
             file: folder.join("notes.json"),
         }
+    }
+
+    /// That of the patch whose log is at `log`.
+    pub(crate) fn beside(log: &Path) -> Self {
+        Self::in_folder(&log.with_file_name("conductor"))
+    }
+
+    /// Adds `notes`, to be handed to a wake hook.
+    pub(crate) fn add(&self, notes: impl IntoIterator<Item = String>) {
+        self.update(|kept| kept.pending.extend(notes));
     }
 
     pub(crate) fn read(&self) -> Kept {
@@ -167,6 +187,49 @@ impl CarriedPatch {
             keep(Milestone::PhaseEnded, text);
         }
         notes
+    }
+
+    /// The note `event`, just applied, makes for the parent's Conductor.
+    pub(super) fn parent_note_of(
+        &self,
+        event: &PatchEvent,
+        before: &Before,
+        warn: &mut dyn FnMut(&str),
+    ) -> Option<String> {
+        let told = match event {
+            PatchEvent::AskOpened {
+                kind,
+                run,
+                why,
+                text,
+                ..
+            } => {
+                let note = self.ask_note(*kind, run.as_ref(), why.as_ref(), text);
+                note.strip_prefix(NOTE).unwrap_or(&note).to_string()
+            }
+            _ if self.phase_done && !before.phase_done => {
+                let mut told = "finished".to_string();
+                if let Some(handoff) = self.last_handoff(warn) {
+                    told.push('\n');
+                    told.push_str(&quoted(&handoff));
+                }
+                told
+            }
+            _ => return None,
+        };
+        let summary = self.state.summary()?;
+        let name = summary.title.unwrap_or_else(|| summary.name.to_string());
+        Some(format!("{CHILD}{} ({name}) {told}", self.patch?))
+    }
+
+    /// The text of the patch's newest valid handoff.
+    fn last_handoff(&self, warn: &mut dyn FnMut(&str)) -> Option<String> {
+        let (_, path) = self
+            .handoffs
+            .iter()
+            .filter_map(|(key, path)| Some((self.seqs.get(key)?, path.as_deref()?)))
+            .max_by_key(|(seq, _)| *seq)?;
+        self.handoff_text(path, warn)
     }
 
     /// `text`, if the phase's `[conductor]` lists `milestone`.

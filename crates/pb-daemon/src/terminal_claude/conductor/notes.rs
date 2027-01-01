@@ -15,7 +15,7 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 
 use super::{Conductor, Open};
-use crate::carry::{Kept, Ledger, Queue};
+use crate::carry::{Kept, Ledger, Queue, of_a_child};
 use crate::hooks::HookCall;
 
 /// How many characters one wake hands over: Claude Code shows only a preview of
@@ -53,11 +53,27 @@ impl Notes {
         }
     }
 
-    /// Forgets those no hook was handed.
+    /// Forgets its own patch's that no hook was handed: a child's still goes.
     fn drop_pending(&mut self) {
-        if !self.queue.read().pending.is_empty() {
-            self.queue.update(|kept| kept.pending.clear());
+        if !self
+            .queue
+            .read()
+            .pending
+            .iter()
+            .all(|note| of_a_child(note))
+        {
+            self.queue
+                .update(|kept| kept.pending.retain(|note| of_a_child(note)));
         }
+    }
+
+    /// Whether a child's is among those handed over.
+    fn handed_a_child(&self) -> bool {
+        self.queue
+            .read()
+            .released
+            .iter()
+            .any(|note| of_a_child(note))
     }
 
     /// Whether some may be handed over now.
@@ -153,6 +169,9 @@ impl Conductor<'_> {
         // Before the reply, so its turn can't act first; and it holds even if
         // no `UserPromptSubmit` tells of that turn.
         open.woken.set(true);
+        if self.notes.handed_a_child() {
+            open.woken.set_by_child();
+        }
         let result = RunHookResult::new(Some(Value::String(text)));
         if hook.reply.send(Ok(result)).is_ok() {
             open.wakes.push(first);

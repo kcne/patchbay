@@ -659,7 +659,7 @@ impl<'a> Conductor<'a> {
         }
         let (sender, events) = channel();
         // A workflow's `[conductor]` prompt or skill may say what to do on a
-        // milestone, so its connections are never held by a note (D53).
+        // milestone, so its own notes never hold its connections (D53).
         let woken = NoteWoken::default();
         // `--resume` brings its cron jobs back, so a turn may start with nobody
         // there, and what the person typed before is over.
@@ -669,7 +669,7 @@ impl<'a> Conductor<'a> {
             .as_ref()
             .is_some_and(|prompt| !prompt.trim().is_empty());
         let held = if prompted || opening.skill.is_some() {
-            NoteWoken::default()
+            woken.held_by_children_only()
         } else {
             woken.clone()
         };

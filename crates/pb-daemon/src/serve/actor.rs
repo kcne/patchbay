@@ -29,6 +29,7 @@ use super::rows;
 use super::shell_tabs::{ShellTabs, TabCommand};
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
+use crate::carry::Queue as NoteQueue;
 use crate::carry::{
     Carried, CarriedPatch, EventSink, Ledger, LiveAnswer, LiveCommands, LiveInterrupt, Refused,
     World, run_not_live,
@@ -100,6 +101,8 @@ pub(super) enum Command {
     Rename(Rename),
     /// Open or close one of the patch's own terminals.
     Terminal(TabCommand),
+    /// Keep a child patch's note for the Conductor.
+    Note(String),
     /// The Conductor's hook or exit arrived, which the actor doesn't wait on
     /// the channel for.
     Wake,
@@ -278,6 +281,8 @@ impl LiveCommands for Live<'_, '_> {
                 // A title touches no run, so a live one never makes it wait:
                 // the Conductor gives it during its first turn.
                 Command::Rename(rename) => done = rename_live(self.patch, &mut ledger, rename),
+                // Nor a note: a long step mustn't keep a parent from hearing.
+                Command::Note(note) => NoteQueue::beside(ledger.log.path()).add([note]),
                 other => kept.push(other),
             }
             if done.is_err() {
@@ -397,7 +402,7 @@ fn fail(command: Command, error: &str) {
             let _ = interrupt.reply.send(Err(failed(error)));
         }
         Command::Terminal(command) => command.refuse(failed(error)),
-        Command::Wake | Command::CheckLanded | Command::Stop => {}
+        Command::Note(_) | Command::Wake | Command::CheckLanded | Command::Stop => {}
     }
 }
 
@@ -716,6 +721,11 @@ fn answer_late(
                 not_live(interrupt);
                 None
             }
+            // Kept for the next Conductor: no reason for another actor.
+            Command::Note(note) => {
+                NoteQueue::beside(log.path()).add([note]);
+                None
+            }
             // Nobody is left to wake.
             Command::Wake | Command::CheckLanded => None,
             other => Some(other),
@@ -839,6 +849,10 @@ fn answer(
             // never taken with the commands answered here.
             Command::Terminal(command) => {
                 command.refuse(failed("the patch's actor couldn't take it"));
+                continue;
+            }
+            Command::Note(note) => {
+                NoteQueue::beside(log.path()).add([note]);
                 continue;
             }
             // The carry loop saw it.
@@ -1291,6 +1305,10 @@ impl EventSink for Reporting {
 
     fn warning(&mut self, text: &str) {
         warn!("patch {}: {text}", self.patch);
+    }
+
+    fn parent_note(&mut self, parent: PatchId, note: String) {
+        let _ = self.inbox.send(Inbox::ParentNote(parent, note));
     }
 }
 
