@@ -385,6 +385,7 @@ fn a_failing_checkout_hook_leaves_the_worktree_set_aside() {
 fn setting_aside_cut_short_is_finished() {
     let s = Setting::new().unwrap();
     // Stopped after the marks were cleared and before the files were reset.
+    git(&s.at, &["checkout", "-q", "--detach"]).unwrap();
     fs::write(s.admin_file("patchbay-setting-aside").unwrap(), "").unwrap();
     write(&s.at, "same.txt", "was hidden\n").unwrap();
 
