@@ -307,6 +307,34 @@ mod tests {
     }
 
     #[test]
+    fn a_wake_that_begins_with_a_note_of_the_patchs_own_still_tells_of_a_childs() {
+        let (_folder, queue, mut notes) = kept();
+        let own = "[patchbay] phase 1 ended".to_string();
+        add(&queue, [own, "[patchbay] patch 1 finished".to_string()]);
+
+        notes.hand();
+
+        assert!(notes.handed_a_child());
+    }
+
+    #[test]
+    fn a_childs_note_handed_over_holds_in_the_file_until_the_person_types() {
+        let (_folder, queue, mut notes) = kept();
+        add(&queue, ["[patchbay] phase 1 ended".to_string()]);
+        notes.hand();
+        assert!(!Notes::new(queue.clone()).held_by_child());
+        let mut notes = Notes::new(queue.clone());
+        add(&queue, ["[patchbay] patch 1 finished".to_string()]);
+
+        notes.hand();
+        notes.heard(&hook("stop", json!({})));
+
+        assert!(Notes::new(queue.clone()).held_by_child());
+        notes.keep_hold(false);
+        assert!(!Notes::new(queue).held_by_child());
+    }
+
+    #[test]
     fn a_session_phase_keeps_the_notes_of_a_child_patch() {
         let (_folder, queue, mut notes) = kept();
         add(

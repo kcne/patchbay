@@ -1334,6 +1334,7 @@ mod tests {
         let mut queue = Queue {
             commands: &mut commands,
             asked: vec![Command::Pause(By::Person, reply)],
+            notes: NoteQueue::in_folder(Path::new("/nonexistent")),
         };
 
         assert!(queue.wait(runtime.handle()));
@@ -1348,6 +1349,7 @@ mod tests {
             commands: &mut commands,
             // What `serve_terminals` left: everything but the terminals.
             asked: vec![Command::Pause(By::Person, reply)],
+            notes: NoteQueue::in_folder(Path::new("/nonexistent")),
         };
         // A shell tab asked for after that serving, before the answering.
         let (opened, _tab) = oneshot::channel();
@@ -1361,6 +1363,33 @@ mod tests {
             &queue.take()[..],
             [Command::Terminal(TabCommand::Open(_))]
         ));
+    }
+
+    /// Whatever ends the actor after that, the note is in its file.
+    #[test]
+    fn a_childs_note_is_kept_as_it_comes_off_the_channel() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let data = tempfile::tempdir().expect("data");
+        let notes = NoteQueue::in_folder(data.path());
+        let (client, mut commands) = mpsc::unbounded_channel();
+        let mut queue = Queue {
+            commands: &mut commands,
+            asked: Vec::new(),
+            notes: notes.clone(),
+        };
+
+        client
+            .send(Command::Note("waited for".into()))
+            .expect("send");
+        assert!(queue.wait(runtime.handle()));
+        assert_eq!(notes.read().pending, ["waited for"]);
+        client.send(Command::Note("taken".into())).expect("send");
+
+        assert!(queue.take().is_empty());
+        assert_eq!(notes.read().pending, ["waited for", "taken"]);
     }
     use crate::carry::Quiet;
     use crate::start_checks::branch;

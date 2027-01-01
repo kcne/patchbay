@@ -2916,7 +2916,6 @@ mod tests {
     /// A child finishes while its parent is being paused and the daemon stops:
     /// the note waits for the parent's actor, and a clean stop loses none.
     #[test]
-    #[ignore = "qa: a clean stop drops a child's note deferred behind a pausing parent"]
     fn qa_a_childs_note_deferred_when_the_daemon_stops_is_kept() {
         let data = tempfile::tempdir().expect("data");
         let (inbox, received) = mpsc::unbounded_channel();
@@ -2958,7 +2957,6 @@ mod tests {
     /// The parent's actor can't start, say after a resume of a stuck patch: a
     /// note it was sent meanwhile waits for the Conductor of the next one.
     #[test]
-    #[ignore = "qa: a child's note sent to a parent's actor that fails is dropped"]
     fn qa_a_childs_note_sent_to_an_actor_that_cant_start_is_kept() {
         let data = tempfile::tempdir().expect("data");
         let (inbox, _received) = mpsc::unbounded_channel();

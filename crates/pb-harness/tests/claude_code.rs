@@ -1659,6 +1659,22 @@ fn the_conductor_is_told_patchbay_holds_a_note_woken_turn() {
     assert!(prompt.contains(held), "{prompt}");
 }
 
+#[test]
+fn the_conductor_is_told_to_pass_on_what_a_patch_it_started_says() {
+    let fixture = Fixture::new();
+
+    let spec = claude_code::conductor(&conductor_run(&fixture, false, "x"));
+
+    let prompt = value_after(&spec.args, "--append-system-prompt").unwrap_or_default();
+    for said in [
+        "starts with `[patchbay] patch` is about a patch you started",
+        "tell the person what it asks, or that it finished",
+        "whatever prompt or skill you have",
+    ] {
+        assert!(prompt.contains(said), "{said}: {prompt}");
+    }
+}
+
 // The Conductor's operator tools (#442).
 
 #[test]

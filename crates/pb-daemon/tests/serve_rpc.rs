@@ -18240,7 +18240,6 @@ fn held_from_interrupting(conductor: &mut Client, patch: &str) -> bool {
 /// after theirs: as `a_notes_turn_that_comes_after_the_persons_cannot_act`, on
 /// a Conductor whose workflow gave it a prompt.
 #[test]
-#[ignore = "qa: a child's note whose turn follows the person's leaves a prompted Conductor unheld"]
 fn qa_a_childs_note_whose_turn_comes_after_the_persons_holds_a_prompted_conductor() {
     for table in ["", "prompt = \"closely\"\n"] {
         let release = tempfile::tempdir().expect("a folder");
@@ -18273,7 +18272,6 @@ fn qa_a_childs_note_whose_turn_comes_after_the_persons_holds_a_prompted_conducto
 
 /// The hold lasts until the person types: reopening the Conductor is not that.
 #[test]
-#[ignore = "qa: a reopening drops a child's hold on a prompted Conductor"]
 fn qa_a_childs_note_still_holds_a_prompted_conductor_that_was_reopened() {
     for table in ["", "prompt = \"closely\"\n"] {
         let (fixture, _daemon, mut client, parent, child) = parent_of(table, "true");
@@ -18457,4 +18455,58 @@ fn qa_a_parents_conductor_is_told_of_a_childs_permission_ask() {
     );
     hook_reply(hook);
     or_panic(fs::write(&release, ""), "release");
+}
+
+/// As above, by a daemon that restarts.
+#[test]
+fn a_childs_note_still_holds_a_prompted_conductor_after_a_restart() {
+    let (fixture, daemon, client, parent, child) = parent_of("prompt = \"closely\"\n", "true");
+    fixture.notes_with(&about(&child));
+    settle();
+    let token = fixture.root.join("calls").join(format!("token-{parent}"));
+    drop(client);
+    drop(daemon);
+    or_panic(fs::remove_file(token), "forget the token");
+
+    let _daemon = fixture.serve();
+
+    let mut conductor = fixture.as_conductor(&parent);
+    assert!(held_from_interrupting(&mut conductor, &parent));
+}
+
+/// Once the person typed, a prompted Conductor is as free as ever, also after
+/// a reopening.
+#[test]
+fn a_prompted_conductor_the_person_typed_to_is_reopened_free() {
+    let (fixture, _daemon, mut client, parent, child) = parent_of("prompt = \"closely\"\n", "true");
+    fixture.notes_with(&about(&child));
+    settle();
+    type_into_conductor(&fixture, &mut client, &parent, "go on");
+    let mut conductor = fixture.as_conductor(&parent);
+    eventually("the person's turn lifts the hold", || {
+        (!held_from_interrupting(&mut conductor, &parent)).then_some(())
+    });
+    settle();
+    let token = fixture.root.join("calls").join(format!("token-{parent}"));
+    or_panic(client.pause(&parent), "patch.pause");
+    or_panic(fs::remove_file(token), "forget the token");
+
+    or_panic(client.resume(&parent), "patch.resume");
+
+    let mut conductor = fixture.as_conductor(&parent);
+    assert!(!held_from_interrupting(&mut conductor, &parent));
+}
+
+/// The run is what the `handoff` tool needs to read the rest, and tells an old
+/// handoff from a new one.
+#[test]
+fn a_childs_finished_note_names_the_run_whose_handoff_it_quotes() {
+    let (fixture, _daemon, _client, _parent, _child) = parent_of("", "echo marker-$((40+2))");
+
+    let notes = fixture.notes_with("marker-42");
+
+    assert!(
+        notes.contains(" finished; last handoff, from p1/test#1:\n"),
+        "{notes}"
+    );
 }
