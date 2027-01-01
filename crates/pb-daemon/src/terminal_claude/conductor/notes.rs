@@ -286,4 +286,20 @@ mod tests {
 
         assert_eq!(read.hand(), "[patchbay] one\n[patchbay] two");
     }
+
+    #[test]
+    fn a_session_phase_keeps_the_notes_of_a_child_patch() {
+        let (_folder, queue, mut notes) = kept();
+        add(
+            &queue,
+            [
+                "[patchbay] phase 1 ended".to_string(),
+                "[patchbay] patch 1 finished".to_string(),
+            ],
+        );
+
+        notes.drop_pending();
+
+        assert_eq!(notes.hand(), "[patchbay] patch 1 finished");
+    }
 }
