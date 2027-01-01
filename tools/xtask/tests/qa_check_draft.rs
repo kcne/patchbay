@@ -35,7 +35,6 @@ fn swap(text: &str, from: &str, to: &str) -> Result<String> {
 /// `skill = "project:resolve"` runs `gh pr create` itself, so a step that has
 /// it opens the pull request: here before the gate and any review.
 #[test]
-#[ignore = "qa: a project:resolve step opens the pull request itself and is not counted as shipping"]
 fn qa_a_draft_whose_resolve_opens_the_pull_request_before_the_gate_is_refused() -> Result<()> {
     let bouncer = repo_workflow("bouncer.toml")?;
     let draft = swap(
@@ -55,7 +54,6 @@ fn qa_a_draft_whose_resolve_opens_the_pull_request_before_the_gate_is_refused() 
 /// A warning does not stop a workflow from running, so it is no reason to
 /// call one invalid.
 #[test]
-#[ignore = "qa: warnings and infos are printed as reasons a draft is not valid"]
 fn qa_an_invalid_draft_is_told_its_errors_only() -> Result<()> {
     // An unreachable step is an error; bouncer's open ends are not.
     let draft = format!(

@@ -12,7 +12,11 @@ use std::fs;
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
-use pb_core::{Outcome, RouteStep, ShellStep, Step, StepId, Workflow, WorkflowId};
+use pb_core::{Outcome, RouteStep, Severity, ShellStep, Step, StepId, Workflow, WorkflowId};
+
+/// Repo skills whose agent opens the pull request itself, or leads to one that
+/// does: no gate or reviewer of the draft would come first.
+const OPENING_SKILLS: [&str; 3] = ["project:resolve", "project:ship", "project:autoship"];
 
 /// What a repo workflow allows a step when neither sets `max_runs`.
 const DEFAULT_MAX_RUNS: u32 = 3;
@@ -28,6 +32,8 @@ pub fn check(root: &Path, path: &Path) -> Result<Vec<String>> {
     if let Err(diagnostics) = draft.clone().validate() {
         return Ok(diagnostics
             .into_iter()
+            // A refused draft's warnings are no reason it is refused.
+            .filter(|found| found.severity == Severity::Error)
             .map(|found| format!("not a valid workflow: {}", found.message))
             .collect());
     }
@@ -117,6 +123,19 @@ impl Floor {
             let id = step.id();
             if step.max_runs().is_some_and(|runs| runs.get() > cap) {
                 problems.push(format!("step `{id}`: max_runs is over {cap}"));
+            }
+            let skill = match step {
+                Step::Agent(step) => step.skill.as_ref(),
+                Step::Route(step) => step.skill.as_ref(),
+                _ => None,
+            };
+            if let Some(skill) = skill.map(|skill| String::from(skill.clone()))
+                && OPENING_SKILLS.contains(&skill.as_str())
+            {
+                problems.push(format!(
+                    "step `{id}`: `{skill}` opens the pull request itself; \
+                     a copied shell step opens it"
+                ));
             }
             let permissions = match step {
                 Step::Agent(step) => step.permissions.as_ref(),
