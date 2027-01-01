@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use pb_core::{
-    Autonomy, Branch, Brief, By, Decider, Driver, HarnessId, Patch, PatchCommand, PatchName,
-    PatchState, WorkdirSpec,
+    Autonomy, Branch, Brief, By, Decider, Driver, HarnessId, Patch, PatchCommand, PatchId,
+    PatchName, PatchState, WorkdirSpec,
 };
-use pb_git::default_worktree_path;
+use pb_git::{common_dir, default_worktree_path};
 use pb_proto::{PatchStart, PatchSummary, RpcError, WorkflowList, code};
 use tracing::warn;
 
@@ -25,11 +25,20 @@ use crate::stop::Ending;
 use crate::workflow_file::{self, WorkflowFileError, parse, warnings};
 use crate::world::{RandomIds, SystemClock};
 
+/// The patch whose Conductor asked for a start.
+pub(super) struct Parent {
+    pub(super) patch: PatchId,
+    /// The repo its row names.
+    pub(super) repo: PathBuf,
+}
+
 /// A `patch.start` that was checked and waits for its name.
 pub(super) struct Checked {
     params: PatchStart,
     /// Who asked for the patch.
     by: By,
+    /// The patch whose Conductor asked, when one did.
+    parent: Option<PatchId>,
     wanted: PatchName,
     driver: Driver,
     /// The repo's top level.
@@ -47,7 +56,11 @@ impl Checked {
 /// never waits on a login shell: the workflow, the name's spelling, the repo,
 /// the skills and `claude`. A refusal writes nothing.
 /// `stopping` is the daemon's: its end kills the login shell being read.
-pub(super) fn check(params: PatchStart, by: By, stopping: &Ending) -> Result<Checked, RpcError> {
+pub(super) fn check(
+    params: PatchStart,
+    (by, parent): (By, Option<Parent>),
+    stopping: &Ending,
+) -> Result<Checked, RpcError> {
     let driver = match &params.workflow {
         Some(source) => {
             let workflow = parse(&source.text, &source.path).map_err(|error| match error {
@@ -71,6 +84,10 @@ pub(super) fn check(params: PatchStart, by: By, stopping: &Ending) -> Result<Che
         return Err(invalid("reuse_branch needs a branch".to_string()));
     }
     let repo = absolute(&params.repo)?;
+    let repo = match &parent {
+        Some(parent) if same_repo(repo, &parent.repo) => &parent.repo,
+        _ => repo,
+    };
     // Not tied to the patch's own run: it only reads the login shell.
     let environment = StepEnvironment::new(stopping);
     let repo =
@@ -78,10 +95,20 @@ pub(super) fn check(params: PatchStart, by: By, stopping: &Ending) -> Result<Che
     Ok(Checked {
         params,
         by,
+        parent: parent.map(|parent| parent.patch),
         wanted,
         driver,
         repo,
     })
+}
+
+/// Whether `given` is in a checkout of `repo`, a linked worktree included. A
+/// Conductor works in one, and a patch opened on it would start from the
+/// parent's branch and lose its repo with the parent's workdir. One git can't
+/// read is not the same: the check that follows says what is wrong with it.
+fn same_repo(given: &Path, repo: &Path) -> bool {
+    let git_dir = |at: &Path| common_dir(at).ok()?.canonicalize().ok();
+    git_dir(given).is_some_and(|dir| git_dir(repo) == Some(dir))
 }
 
 /// `workflow.list`: the workflows of the repo `repo` is in, resolved as
@@ -121,6 +148,7 @@ pub(super) fn open(
     let Checked {
         params,
         by,
+        parent,
         wanted,
         driver,
         repo,
@@ -133,7 +161,7 @@ pub(super) fn open(
         Some(wanted) => free_branch(&repo, Branch::new(wanted), taken).map_err(refusal)?,
         None => branch(&name),
     };
-    write(data, (params, by), (driver, &repo), (name, branch))
+    write(data, (params, by, parent), (driver, &repo), (name, branch))
         .map_err(|error| internal(format!("{error:#}")))
 }
 
@@ -156,7 +184,7 @@ fn refusal(error: StartError) -> RpcError {
 
 fn write(
     data: &Path,
-    (params, by): (PatchStart, By),
+    (params, by, parent): (PatchStart, By, Option<PatchId>),
     (driver, repo): (Driver, &Path),
     (name, branch): (PatchName, Branch),
 ) -> anyhow::Result<(PatchSummary, Shape, PatchLog)> {
@@ -178,6 +206,7 @@ fn write(
         brief: Brief::new(params.brief),
         autonomy: params.autonomy.unwrap_or(Autonomy::Auto),
         by,
+        parent,
         now: SystemClock.now(),
     };
     let events = Patch::decide(&PatchState::default(), &open).context("PatchOpened was refused")?;
@@ -230,6 +259,7 @@ mod tests {
         std::fs::write(&file, text).expect("workflow");
         let checked = Checked {
             by: pb_core::By::Person,
+            parent: None,
             params: PatchStart {
                 repo: dir.path().display().to_string(),
                 workflow: Some(WorkflowSource {
@@ -283,6 +313,7 @@ mod tests {
         let driver = session();
         let checked = Checked {
             by: pb_core::By::Person,
+            parent: None,
             params: PatchStart {
                 repo: dir.path().display().to_string(),
                 workflow: None,

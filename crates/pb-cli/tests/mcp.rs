@@ -166,9 +166,15 @@ impl Fixture {
     }
 
     fn host_with(&self, env: &[(&str, &str)]) -> Host {
+        let mut command = self.command(&["mcp"]);
+        command.envs(env.iter().copied());
+        Self::host_of(command)
+    }
+
+    /// The `patchbay mcp` that `command` runs, initialized.
+    fn host_of(mut command: Command) -> Host {
         let mut child = or_panic(
-            self.command(&["mcp"])
-                .envs(env.iter().copied())
+            command
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::null())
@@ -1051,19 +1057,38 @@ fn a_conductor_asked_to_run_a_workflow_is_pointed_at_follow_up() {
     let mut host = fixture.conductor(&patch);
 
     let listed = host.call("tools/list", json!({}));
-    let refused = host.tool_result("start", json!({"brief": "run ship-light"}));
 
-    let follow_up = listed["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .find(|tool| tool["name"] == "follow_up")
-        .cloned()
-        .unwrap_or_default();
-    let described = follow_up["description"].as_str().unwrap_or_default();
-    assert!(described.contains("workflow"), "{described}");
-    let text = error_text(&refused);
-    assert!(text.contains("`follow_up`"), "{text}");
+    let description = |name: &str| {
+        listed["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|tool| tool["name"] == name)
+            .and_then(|tool| tool["description"].as_str())
+            .unwrap_or_default()
+            .to_string()
+    };
+    assert!(description("follow_up").contains("workflow"), "{listed}");
+    let start = description("start");
+    assert!(start.contains("`follow_up`"), "{start}");
+    assert!(start.contains("uncommitted"), "{start}");
+}
+
+/// Run in the patch's worktree, as `claude` runs it: in the repo itself, no
+/// `repo` would come out right without the patch.
+#[test]
+fn a_conductors_start_with_no_repo_uses_its_patchs_repo() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+
+    let child = started(&host.tool_result("start", json!({"brief": "add a --json flag"})));
+
+    assert_eq!(
+        row_of(&mut host, &child)["repo"],
+        row_of(&mut host, &patch)["repo"],
+    );
 }
 
 /// qa (#442): the command a refused follow-up spells out must be one the
@@ -1751,4 +1776,175 @@ fn qa_the_main_conductor_carries_on_a_waiting_shell_step_by_the_refusals_alone()
     // The refused answer left the ask open.
     assert_eq!(open_asks_of(&mut host, &patch), std::slice::from_ref(&ask));
     done(&host.tool_result("answer", json!({"ask": ask, "line": "continue"})));
+}
+
+// What #527 leaves open to attack.
+
+impl Fixture {
+    /// [`Self::conductor`], run in `patch`'s worktree as `claude` runs it.
+    fn conductor_in_its_workdir(&self, patch: &str) -> Host {
+        let workdir = row_of(&mut self.host(), patch)["workdir"]
+            .as_str()
+            .unwrap_or_default()
+            .to_string();
+        assert_ne!(std::path::Path::new(&workdir), self.repo);
+        let token = or_panic(
+            fs::read_to_string(self.root.join(format!("token-{patch}"))),
+            "the Conductor's token",
+        );
+        let socket = self.home.join("patchbayd.sock");
+        let mut command = self.command(&["mcp"]);
+        command
+            .current_dir(workdir)
+            .env("PATCHBAY_CONDUCTOR", patch)
+            .env("PATCHBAY_TOKEN", token)
+            .env("PATCHBAY_SOCKET", socket);
+        Self::host_of(command)
+    }
+}
+
+/// The patch a `start` answered with.
+fn started(result: &Value) -> String {
+    done(result);
+    result["structuredContent"]["patch"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// The workflow is looked up in the patch's repo too: `check.toml` is only in
+/// the main checkout, uncommitted.
+#[test]
+fn qa_from_its_worktree_a_conductor_starts_a_workflow_of_the_patchs_repo() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+
+    let child = started(&host.tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "check", "name": "second"}),
+    ));
+
+    assert_eq!(
+        row_of(&mut host, &child)["repo"],
+        row_of(&mut host, &patch)["repo"],
+    );
+}
+
+#[test]
+fn qa_a_conductors_bad_start_says_why_and_starts_nothing() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let mut host = fixture.conductor(&patch);
+
+    let unknown = host.tool_result("start", json!({"brief": "x", "workflow": "nope"}));
+    let gone = host.tool_result("start", json!({"brief": "x", "repo": "/no/such/repo"}));
+    let no_brief = host.tool_result("start", json!({}));
+
+    let text = error_text(&unknown);
+    assert!(text.contains("nope") && text.contains("check"), "{text}");
+    assert!(error_text(&gone).contains("/no/such/repo"), "{gone}");
+    assert!(error_text(&no_brief).contains("brief"), "{no_brief}");
+    let (list, _) = host.tool("patches", json!({"all": true}));
+    assert_eq!(list["patches"].as_array().map(Vec::len), Some(1), "{list}");
+}
+
+#[test]
+fn qa_a_started_patchs_conductor_is_told_why_it_starts_none() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    let child = started(&fixture.conductor(&patch).tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "check", "name": "second"}),
+    ));
+
+    let refused = fixture
+        .conductor(&child)
+        .tool_result("start", json!({"brief": "another"}));
+
+    let text = error_text(&refused);
+    assert!(text.contains("tell the person"), "{text}");
+}
+
+/// A Conductor may name its own workdir as the repo: the workflow is then
+/// still one of the patch's repo.
+#[test]
+fn qa_a_conductor_naming_its_worktree_starts_a_workflow_of_the_patchs_repo() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+
+    let child = started(&host.tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "check", "name": "second", "repo": "."}),
+    ));
+
+    assert_eq!(
+        row_of(&mut host, &child)["repo"],
+        row_of(&mut host, &patch)["repo"],
+    );
+}
+
+/// A workflow the parent's branch changed is not the repo's: the new patch
+/// runs the repo's, whichever folder of the worktree names it.
+#[test]
+fn a_conductors_start_from_a_folder_of_its_worktree_ignores_the_branchs_workflow() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+    let workdir = workdir_of(&mut host, &patch);
+    let workflows = workdir.join(".patchbay/workflows");
+    or_panic(fs::create_dir_all(&workflows), "the branch's workflows");
+    or_panic(
+        fs::write(workflows.join("check.toml"), "not a workflow"),
+        "the branch's workflow",
+    );
+
+    let child = started(&host.tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "check", "name": "second", "repo": ".patchbay"}),
+    ));
+
+    assert_eq!(
+        row_of(&mut host, &child)["repo"],
+        row_of(&mut host, &patch)["repo"],
+    );
+}
+
+/// Another repo inside the worktree is that repo, not the patch's.
+#[test]
+fn a_conductors_start_on_a_repo_inside_its_worktree_is_of_that_repo() {
+    let fixture = Fixture::new();
+    let patch = fixture.waiting("check");
+    drop(fixture.conductor(&patch));
+    let mut host = fixture.conductor_in_its_workdir(&patch);
+    let inner = workdir_of(&mut host, &patch).join("inner");
+    or_panic(
+        fs::create_dir_all(inner.join(".patchbay/workflows")),
+        "its workflows",
+    );
+    git(&inner, &["init", "-q", "-b", "main"]);
+    git(&inner, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let check = fixture.repo.join(".patchbay/workflows/check.toml");
+    or_panic(
+        fs::copy(check, inner.join(".patchbay/workflows/own.toml")),
+        "its workflow",
+    );
+
+    let child = started(&host.tool_result(
+        "start",
+        json!({"brief": "add a flag", "workflow": "own", "name": "second", "repo": "inner"}),
+    ));
+
+    let inner = or_panic(inner.canonicalize(), "its path");
+    assert_eq!(row_of(&mut host, &child)["repo"].as_str(), inner.to_str(),);
+}
+
+/// Where `patch` works.
+fn workdir_of(host: &mut Host, patch: &str) -> std::path::PathBuf {
+    let row = row_of(host, patch);
+    std::path::PathBuf::from(row["workdir"].as_str().unwrap_or_default())
 }

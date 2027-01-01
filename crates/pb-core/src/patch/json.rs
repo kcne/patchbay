@@ -205,6 +205,10 @@ enum StoredEvent {
         /// patches then.
         #[serde(default = "person")]
         by: StoredBy,
+        /// Written only when a Conductor started the patch, unlike the other
+        /// options: missing, as in every log before #527, means none did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<PatchId>,
         at: Timestamp,
     },
     PhaseStarted {
@@ -863,6 +867,7 @@ impl From<&PatchEvent> for StoredEvent {
                 branch,
                 autonomy,
                 by,
+                parent,
                 at,
             } => Self::PatchOpened {
                 patch: *patch,
@@ -881,6 +886,7 @@ impl From<&PatchEvent> for StoredEvent {
                 branch: branch.clone(),
                 autonomy: *autonomy,
                 by: (*by).into(),
+                parent: *parent,
                 at: *at,
             },
             PatchEvent::PhaseStarted {
@@ -1165,6 +1171,7 @@ impl StoredEvent {
                 branch,
                 autonomy,
                 by,
+                parent,
                 at,
             } => PatchEvent::PatchOpened {
                 name: match name {
@@ -1182,6 +1189,7 @@ impl StoredEvent {
                 branch,
                 autonomy,
                 by: by.into(),
+                parent,
                 at,
             },
             Self::PhaseStarted {
@@ -1699,6 +1707,7 @@ mod tests {
             branch: Branch::new("pb/x"),
             autonomy: Autonomy::Manual,
             by: crate::By::Person,
+            parent: None,
             at: Timestamp::from_second(1_800_000_000).unwrap(),
         };
 
@@ -1723,6 +1732,7 @@ mod tests {
             branch: Branch::new(branch),
             autonomy: Autonomy::Manual,
             by: crate::By::Person,
+            parent: None,
             at: Timestamp::from_second(1_800_000_000).unwrap(),
         }
     }
@@ -1786,6 +1796,7 @@ mod tests {
             branch: Branch::new("pb/rate-limit"),
             autonomy: Autonomy::Manual,
             by: crate::By::Person,
+            parent: None,
             at,
         };
         let ready = PatchEvent::WorkdirReady {

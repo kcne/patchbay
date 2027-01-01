@@ -13540,7 +13540,7 @@ fn the_conductor_acting_on_another_patch_is_other_patch() {
 }
 
 #[test]
-fn the_conductor_cannot_close_pause_or_start() {
+fn the_conductor_cannot_close_or_pause() {
     let fixture = waiting_fixture();
     let _daemon = fixture.serve();
     let mut client = fixture.connect();
@@ -13555,7 +13555,6 @@ fn the_conductor_cannot_close_pause_or_start() {
     };
 
     let calls = [
-        Method::PatchStart(fixture.start_params(&shell_flow("true"), "another")),
         Method::PatchPause { patch },
         Method::PatchResume { patch },
         Method::PatchReopen { patch },
@@ -17315,6 +17314,533 @@ fn qa_a_patch_closed_while_paused_reads_back_closed_and_reopens_unpaused() {
     let ask = main.ask_of(&patch).id;
     assert_eq!(main.listed(&patch).status, PatchStatus::NeedsYou);
     or_panic(main.answer(ask, continue_on()), "ask.answer");
+}
+
+// A patch's Conductor starts new patches (#527, D53).
+
+/// A patch waiting at its ask whose Conductor heard the person since it was
+/// woken by a note.
+fn asked_by_the_person() -> (Fixture, Daemon, Client, String) {
+    let (fixture, daemon, mut client, patch) = woken_at_an_ask("");
+    let ask = client.ask_of(&patch).id;
+    let mut conductor = fixture.as_conductor(&patch);
+    let refused = conductor.refusal_of(rerun(ask));
+    assert!(refused.message.contains("note"), "{refused:?}");
+    type_into_conductor(&fixture, &mut client, &patch, "start another");
+    (fixture, daemon, client, patch)
+}
+
+/// What `patch`'s Conductor gets for starting a patch on `brief`, once the
+/// daemon has heard the person type.
+fn started_by(fixture: &Fixture, patch: &str, brief: &str) -> String {
+    let mut conductor = fixture.as_conductor(patch);
+    let params = fixture.start_params(&shell_flow("true"), brief);
+    eventually("the person's turn may start a patch", || {
+        conductor.start(params.clone()).ok()
+    })
+}
+
+/// `patch`'s `PatchOpened`.
+fn opened(fixture: &Fixture, patch: &str) -> Value {
+    events_named(fixture, patch, "PatchOpened").remove(0)
+}
+
+#[test]
+fn a_conductor_starts_a_patch_when_the_person_asked() {
+    let (fixture, _daemon, mut client, patch) = asked_by_the_person();
+
+    let child = started_by(&fixture, &patch, "add a flag");
+
+    assert_eq!(opened(&fixture, &child)["by"]["kind"], "conductor");
+    client.ask_of(&child);
+}
+
+#[test]
+fn a_patch_a_conductor_started_records_its_parent() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+
+    let child = started_by(&fixture, &patch, "two");
+
+    assert_eq!(opened(&fixture, &child)["parent"], patch.as_str());
+    assert_eq!(opened(&fixture, &patch)["parent"], Value::Null);
+}
+
+#[test]
+fn a_conductor_woken_by_a_note_cannot_start_a_patch() {
+    let (fixture, _daemon, mut client, patch) = woken_at_an_ask("");
+    let mut conductor = fixture.as_conductor(&patch);
+    let params = fixture.start_params(&shell_flow("true"), "add a flag");
+
+    let error = conductor.refusal_of(Method::PatchStart(params));
+
+    assert!(error.message.contains("note"), "{error:?}");
+    assert_eq!(client.list().len(), 1);
+}
+
+#[test]
+fn a_patch_with_a_parent_cannot_start_patches() {
+    let fixture = waiting_fixture();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let child = started_by(&fixture, &patch, "two");
+    client.ask_of(&child);
+    let params = fixture.start_params(&shell_flow("true"), "three");
+    let mut conductor = fixture.as_conductor(&child);
+
+    let error = conductor.refusal_of(Method::PatchStart(params.clone()));
+
+    assert!(error.message.contains("started by"), "{error:?}");
+    assert_eq!(client.list().len(), 2);
+    drop(daemon);
+}
+
+// What #527 leaves open to attack.
+
+/// A fixture serving a patch and the child its Conductor started, both waiting
+/// at their asks.
+fn parent_and_child(fixture: &Fixture, client: &mut Client) -> (String, String) {
+    let parent = patch_at_its_ask(fixture, client, "one");
+    let child = started_by(fixture, &parent, "two");
+    client.ask_of(&child);
+    (parent, child)
+}
+
+/// Closes `patch` and waits until its workdir is gone.
+fn delete(client: &mut Client, patch: &str) {
+    let workdir = PathBuf::from(client.listed(patch).workdir);
+    or_panic(
+        client.close(patch, Resolution::Done, Cleanup::Delete, true),
+        "patch.close",
+    );
+    eventually("the workdir is gone", || (!workdir.exists()).then_some(()));
+}
+
+/// Asserts that `child`'s Conductor, let act by the person, starts nothing.
+fn starts_nothing(fixture: &Fixture, client: &mut Client, child: &str) {
+    let mut conductor = fixture.as_conductor(child);
+    let listed = client.list().len();
+    let params = fixture.start_params(&shell_flow("true"), "three");
+    let error = conductor.refusal_of(Method::PatchStart(params));
+    assert!(error.message.contains("started by"), "{error:?}");
+    assert_eq!(client.list().len(), listed);
+}
+
+/// One level holds when the parent is read back from the log.
+#[test]
+fn qa_after_a_restart_a_patch_with_a_parent_still_starts_none() {
+    let fixture = Fixture::new();
+    fixture.fake_session("ok");
+    let script = or_panic(
+        fs::read_to_string(fixture.root.join("conductor.sh")),
+        "the Conductor's script",
+    );
+    // By patch, not by launch as `noting_tokens` does: a restart launches both
+    // Conductors at once.
+    fixture.conductor(&format!(
+        "token={calls}/token-$PATCHBAY_CONDUCTOR\n\
+         printf '%s' \"$PATCHBAY_TOKEN\" > \"$token.new\"; mv \"$token.new\" \"$token\"\n\
+         {script}",
+        calls = fixture.root.join("calls").display()
+    ));
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (parent, child) = parent_and_child(&fixture, &mut client);
+    drop((client, daemon));
+    for patch in [&parent, &child] {
+        or_panic(
+            fs::remove_file(fixture.root.join("calls").join(format!("token-{patch}"))),
+            "forget the token",
+        );
+    }
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+
+    // Reopened, both are held until the person types.
+    for patch in [&parent, &child] {
+        let params = fixture.start_params(&shell_flow("true"), "three");
+        let error = fixture
+            .as_conductor(patch)
+            .refusal_of(Method::PatchStart(params));
+        assert!(error.message.contains("restart"), "{error:?}");
+        type_into_conductor(&fixture, &mut client, patch, "start another");
+    }
+
+    // The parent's goes through, so the hold is not what refuses the child's.
+    let again = started_by(&fixture, &parent, "three");
+    assert_eq!(opened(&fixture, &again)["parent"], parent.as_str());
+    let error = eventually("the child's hold lifted", || {
+        let params = fixture.start_params(&shell_flow("true"), "four");
+        let error = fixture
+            .as_conductor(&child)
+            .refusal_of(Method::PatchStart(params));
+        (!error.message.contains("restart")).then_some(error)
+    });
+    assert!(error.message.contains("started by"), "{error:?}");
+    assert_eq!(client.list().len(), 3);
+}
+
+/// The child keeps its parent when that one is closed and forgotten.
+#[test]
+fn qa_a_child_outlives_its_parent_and_still_starts_none() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (parent, child) = parent_and_child(&fixture, &mut client);
+
+    delete(&mut client, &parent);
+    starts_nothing(&fixture, &mut client, &child);
+    eventually("the parent is forgotten", || client.forget(&parent).ok());
+    starts_nothing(&fixture, &mut client, &child);
+
+    let ask = client.ask_of(&child).id;
+    assert!(matches!(client.call(rerun(ask)), Line::Response(_)));
+}
+
+#[test]
+fn qa_a_reopened_child_still_starts_none() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (_, child) = parent_and_child(&fixture, &mut client);
+    let mut before = fixture.as_conductor(&child);
+
+    or_panic(
+        client.close(&child, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    or_panic(client.reopen(&child), "patch.reopen");
+    client.ask_of(&child);
+
+    let params = fixture.start_params(&shell_flow("true"), "three");
+    let error = before.refusal_of(Method::PatchStart(params));
+    assert!(error.message.contains("started by"), "{error:?}");
+    assert_eq!(client.list().len(), 2);
+}
+
+/// The parent is asked of the live list, which a forgotten patch has left.
+#[test]
+fn qa_a_forgotten_childs_conductor_starts_no_patch() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let (_, child) = parent_and_child(&fixture, &mut client);
+    let mut conductor = fixture.as_conductor(&child);
+    delete(&mut client, &child);
+    eventually("the child is forgotten", || client.forget(&child).ok());
+
+    let params = fixture.start_params(&shell_flow("true"), "three");
+    let error = conductor.refusal_of(Method::PatchStart(params));
+
+    assert!(error.message.contains("forgotten"), "{error:?}");
+    assert_eq!(client.list().len(), 1);
+}
+
+/// Closing ends the Conductor's terminal, so what a leftover connection asks
+/// is not the person's.
+#[test]
+fn a_closed_patchs_conductor_starts_no_patch() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let mut conductor = fixture.as_conductor(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+
+    let params = fixture.start_params(&shell_flow("true"), "two");
+    let error = conductor.refusal_of(Method::PatchStart(params));
+
+    assert!(error.message.contains("closed"), "{error:?}");
+    assert_eq!(client.list().len(), 1);
+}
+
+/// "Start these 3": one brief, sent before any has opened.
+#[test]
+fn qa_three_starts_at_once_on_one_brief_are_three_children() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let conductors: Vec<Client> = (0..3).map(|_| fixture.as_conductor(&parent)).collect();
+    let params = fixture.start_params(&shell_flow("true"), "the same");
+
+    let children: Vec<String> = thread::scope(|scope| {
+        let starts: Vec<_> = conductors
+            .into_iter()
+            .map(|mut conductor| {
+                let params = params.clone();
+                scope.spawn(move || or_panic(conductor.start(params), "patch.start"))
+            })
+            .collect();
+        starts
+            .into_iter()
+            .map(|start| start.join().expect("a start"))
+            .collect()
+    });
+
+    for child in &children {
+        assert_eq!(opened(&fixture, child)["parent"], parent.as_str());
+        client.ask_of(child);
+    }
+    let mut names: Vec<String> = client.list().into_iter().map(|row| row.name).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), 4, "{names:?}");
+}
+
+/// A refused start writes nothing, on the parent's log or anywhere.
+#[test]
+fn qa_a_conductors_bad_start_writes_nothing() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let events = fixture.log_types(&parent);
+    let mut conductor = fixture.as_conductor(&parent);
+    let good = fixture.start_params(&shell_flow("true"), "two");
+
+    let bad = [
+        PatchStart {
+            repo: ".".to_string(),
+            ..good.clone()
+        },
+        PatchStart {
+            repo: "/no/such/repo".to_string(),
+            ..good.clone()
+        },
+        PatchStart {
+            name: Some("Not A Name/".to_string()),
+            ..good.clone()
+        },
+        fixture.start_params("start = ", "two"),
+    ];
+    for params in bad {
+        let error = conductor.refusal_of(Method::PatchStart(params.clone()));
+        assert_eq!(error.code, code::INVALID_PARAMS, "{params:?}: {error:?}");
+    }
+
+    assert_eq!(client.list().len(), 1);
+    assert_eq!(fixture.log_types(&parent), events);
+}
+
+/// The person's word is good for their turn, not for the next note's.
+#[test]
+fn qa_the_next_note_holds_a_conductors_start_again() {
+    let (fixture, _daemon, mut client, patch) = asked_by_the_person();
+    started_by(&fixture, &patch, "add a flag");
+    let ask = client.ask_of(&patch).id;
+    let told = fixture.notes().len();
+
+    assert!(matches!(client.call(rerun(ask)), Line::Response(_)));
+    eventually("another note", || {
+        (fixture.notes().len() > told).then_some(())
+    });
+    settle();
+
+    let params = fixture.start_params(&shell_flow("true"), "another flag");
+    let error = fixture
+        .as_conductor(&patch)
+        .refusal_of(Method::PatchStart(params));
+    assert!(error.message.contains("note"), "{error:?}");
+    assert_eq!(client.list().len(), 2);
+}
+
+/// Only a patch's Conductor is a parent: the person's and the main
+/// Conductor's patches have none, so theirs can start patches.
+#[test]
+fn qa_a_patch_the_main_conductor_started_has_no_parent() {
+    let fixture = waiting_fixture();
+    noting_the_main_token(&fixture);
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut main = as_main_conductor(&fixture);
+    let patch = or_panic(
+        main.start(fixture.start_params(&shell_flow("true"), "one")),
+        "patch.start",
+    );
+    main.ask_of(&patch);
+
+    assert_eq!(opened(&fixture, &patch)["parent"], Value::Null);
+    let child = started_by(&fixture, &patch, "two");
+    assert_eq!(opened(&fixture, &child)["parent"], patch.as_str());
+}
+
+/// The commit `dir` is on.
+fn head_of(dir: &Path) -> String {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["rev-parse", "--verify", "HEAD"])
+        .output();
+    let output = or_panic(output, "git did not run");
+    assert!(output.status.success(), "{output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// A Conductor works in its patch's worktree, so that is the path it has at
+/// hand. A patch opened on it must outlive the parent's workdir.
+#[test]
+fn qa_a_patch_started_on_the_parents_worktree_outlives_it() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let row = client.listed(&parent);
+    let own = ["commit", "-q", "--allow-empty", "-m", "the parent's own"];
+    git(Path::new(&row.workdir), &own);
+    let child = or_panic(
+        fixture.as_conductor(&parent).start(PatchStart {
+            repo: row.workdir.clone(),
+            ..fixture.start_params(&shell_flow("true"), "two")
+        }),
+        "patch.start",
+    );
+    client.ask_of(&child);
+    let childs = PathBuf::from(client.listed(&child).workdir);
+    assert_eq!(head_of(&childs), head_of(&fixture.repo));
+
+    delete(&mut client, &parent);
+
+    let repo = client.listed(&child).repo;
+    let line = client.call(Method::WorkflowList { repo: repo.clone() });
+    assert!(matches!(line, Line::Response(_)), "{line:?}");
+    assert_eq!(repo, row.repo);
+}
+
+/// Only the parent's own repo is meant by one of its worktrees.
+#[test]
+fn a_conductors_start_on_another_repo_is_of_that_repo() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let other = fixture.root.join("other");
+    or_panic(fs::create_dir(&other), "another repo");
+    git(&other, &["init", "-q", "-b", "main"]);
+    git(&other, &["commit", "-q", "--allow-empty", "-m", "first"]);
+
+    let child = or_panic(
+        fixture.as_conductor(&parent).start(PatchStart {
+            repo: other.display().to_string(),
+            ..fixture.start_params(&shell_flow("true"), "two")
+        }),
+        "patch.start",
+    );
+
+    let repo = PathBuf::from(client.listed(&child).repo);
+    assert_eq!(repo, or_panic(other.canonicalize(), "its path"));
+}
+
+/// Every way to name a checkout of the parent's repo comes to that repo, and a
+/// submodule, which has a git dir of its own inside the parent's, does not.
+#[test]
+fn qa_only_the_parents_own_checkouts_mean_its_repo() {
+    let fixture = waiting_fixture();
+    let module = fixture.root.join("module");
+    or_panic(fs::create_dir(&module), "the module's repo");
+    git(&module, &["init", "-q", "-b", "main"]);
+    git(&module, &["commit", "-q", "--allow-empty", "-m", "first"]);
+    let url = module.display().to_string();
+    let add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q"];
+    git(&fixture.repo, &[&add[..], &[&url, "sub"]].concat());
+    git(&fixture.repo, &["commit", "-q", "-m", "a submodule"]);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = patch_at_its_ask(&fixture, &mut client, "one");
+    let row = client.listed(&parent);
+    let folder = Path::new(&row.workdir).join("deep/er");
+    or_panic(fs::create_dir_all(&folder), "a folder in the worktree");
+    let link = fixture.root.join("link");
+    or_panic(
+        std::os::unix::fs::symlink(&row.workdir, &link),
+        "a link to the worktree",
+    );
+    let sub = fixture.repo.join("sub");
+    let subs = or_panic(sub.canonicalize(), "its path")
+        .display()
+        .to_string();
+
+    for (name, at, expected) in [
+        ("folder", &folder, &row.repo),
+        ("link", &link, &row.repo),
+        ("main", &fixture.repo, &row.repo),
+        ("sub", &sub, &subs),
+    ] {
+        let child = or_panic(
+            fixture.as_conductor(&parent).start(PatchStart {
+                repo: at.display().to_string(),
+                ..fixture.start_params(&shell_flow("true"), name)
+            }),
+            "patch.start",
+        );
+        assert_eq!(&client.listed(&child).repo, expected, "{name}");
+    }
+}
+
+/// The parent's repo can itself be a linked worktree; once that is gone, the
+/// main checkout is still a repo to start on.
+#[test]
+fn qa_a_parent_on_a_linked_worktree_starts_there_and_past_its_removal() {
+    let fixture = waiting_fixture();
+    let linked = fixture.root.join("linked");
+    let at = linked.display().to_string();
+    git(&fixture.repo, &["worktree", "add", "-q", "-b", "side", &at]);
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let on = |repo: &Path, name: &str| PatchStart {
+        repo: repo.display().to_string(),
+        ..fixture.start_params(&shell_flow("true"), name)
+    };
+    let parent = or_panic(client.start(on(&linked, "one")), "patch.start");
+    client.ask_of(&parent);
+    let row = client.listed(&parent);
+
+    let from_workdir = or_panic(
+        fixture
+            .as_conductor(&parent)
+            .start(on(Path::new(&row.workdir), "two")),
+        "patch.start",
+    );
+    assert_eq!(client.listed(&from_workdir).repo, row.repo);
+
+    git(&fixture.repo, &["worktree", "remove", "--force", &at]);
+    let after = or_panic(
+        fixture
+            .as_conductor(&parent)
+            .start(on(&fixture.repo, "three")),
+        "patch.start",
+    );
+    let main = or_panic(fixture.repo.canonicalize(), "its path");
+    assert_eq!(PathBuf::from(client.listed(&after).repo), main);
+}
+
+/// Closed is refused only while closed.
+#[test]
+fn qa_a_reopened_patchs_conductor_starts_patches_again() {
+    let fixture = waiting_fixture();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let patch = patch_at_its_ask(&fixture, &mut client, "one");
+    let mut before = fixture.as_conductor(&patch);
+    or_panic(
+        client.close(&patch, Resolution::Done, Cleanup::Keep, false),
+        "patch.close",
+    );
+    let params = fixture.start_params(&shell_flow("true"), "two");
+    let error = before.refusal_of(Method::PatchStart(params.clone()));
+    assert!(error.message.contains("closed"), "{error:?}");
+
+    or_panic(client.reopen(&patch), "patch.reopen");
+    client.ask_of(&patch);
+
+    let child = or_panic(before.start(params), "patch.start");
+    assert_eq!(opened(&fixture, &child)["parent"], patch.as_str());
 }
 
 // The Mac doesn't idle-sleep while a run is working (#540).

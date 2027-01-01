@@ -161,8 +161,12 @@ A long-lived agent that can answer asks in a person's place, from the ask, the h
 Code: `by = "orchestrator"`. _Avoid:_ supervisor, manager, root agent.
 
 **Conductor**
-The harness session every patch has for its whole life, across phases: the patch page's first tab, the chat the person talks to (D53). On a session phase it does the work, and each turn sent to it is a run on its session; on a workflow phase it directs and step runs do the editing. It acts like the person only when the person or its first message asks, on its own patch only: it reads through Patchbay's MCP tools and can answer asks, Continue, Rerun, Go to step, Interrupt and start a phase. Unlike the orchestrator it has no autonomy of its own. Configured by a workflow's `[conductor]` table.
+The harness session every patch has for its whole life, across phases: the patch page's first tab, the chat the person talks to (D53). On a session phase it does the work, and each turn sent to it is a run on its session; on a workflow phase it directs and step runs do the editing. It acts like the person only when the person or its first message asks: it reads through Patchbay's MCP tools, can answer asks, Continue, Rerun, Go to step, Interrupt and start a phase on its own patch only, and can start new patches. Unlike the orchestrator it has no autonomy of its own. Configured by a workflow's `[conductor]` table.
 Code: `TerminalKind::Conductor`, `by = "conductor"` (`By::Conductor`), `[conductor]`. _Avoid:_ assistant, copilot, chat agent, main agent, orchestrator (that one answers on its own).
+
+**Parent patch**
+The patch whose Conductor started a patch. A patch has at most one, fixed when it opens, and a patch with a parent can't start patches (D53).
+Code: `parent` in `PatchOpened`, `PatchState::parent`. _Avoid:_ child session, sub-patch, spawner.
 
 **Main Conductor**
 The one harness session per daemon that belongs to no patch (D56): the chat for starting patches, seeing open asks and acting on any patch, only when the person asks. It edits nothing; the work happens in patches, each with its own Conductor. "Conductor" alone means a patch's, except in the app's patch list, where the **Conductor** row pinned above every patch is this one.

@@ -130,6 +130,7 @@ fn open(text: &str) -> PatchCommand {
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         by: pb_core::By::Person,
+        parent: None,
         now: at(0),
     }
 }

@@ -1,9 +1,9 @@
 //! `patchbay mcp`: the operator's tools over MCP on stdio (D47): reads, and the
 //! actions an owner takes (refused for an agent in a patch, except its
-//! Conductor, which acts on its own patch: D53, and the main Conductor, which
-//! acts on any: D56). Each tool is one daemon call; the result is the daemon's JSON beside a short
-//! text Claude can quote, and that JSON again as text for a host that forwards
-//! only `content`.
+//! Conductor, which acts on its own patch and starts new ones: D53, and the main
+//! Conductor, which acts on any: D56). Each tool is one daemon call; the result
+//! is the daemon's JSON beside a short text Claude can quote, and that JSON
+//! again as text for a host that forwards only `content`.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -70,7 +70,8 @@ struct StartInput {
     brief: String,
     /// A workflow's id in the repo's `.patchbay/workflows/`; one Claude Code session otherwise.
     workflow: Option<String>,
-    /// The repo's path; the session's working directory otherwise.
+    /// The repo's path. Without it: your patch's repo when you are a patch's
+    /// Conductor, else the session's working directory.
     repo: Option<String>,
     /// The patch's name; a slug of the brief otherwise.
     name: Option<String>,
@@ -279,6 +280,11 @@ impl ServerHandler for Tools {
     }
 }
 
+/// What a patch's Conductor is told `start` does.
+const CONDUCTORS_START: &str = "Starts a new patch on a brief, only when the person asks. The \
+brief is all it gets: uncommitted work in your workdir is not carried over. To run a workflow \
+on your own patch use `follow_up`.";
+
 /// The tools, `title` only for a patch's Conductor. Elsewhere a tool that takes
 /// a patch must be told which, and the main Conductor's `start` which repo.
 fn tool_list(conductor: Option<&Conductor>) -> Vec<Tool> {
@@ -352,6 +358,10 @@ fn tool_list(conductor: Option<&Conductor>) -> Vec<Tool> {
         ),
     ];
     if conductor.is_some_and(|conductor| conductor.patch.is_some()) {
+        tools
+            .iter_mut()
+            .filter(|tool| tool.name == "start")
+            .for_each(|tool| tool.description = Some(CONDUCTORS_START.into()));
         tools.push(Tool::new(
             "title",
             "Titles your patch in 3 to 6 words.",
@@ -411,13 +421,6 @@ fn call(
     // A Conductor that names no patch means its own; the main one has none.
     let own = conductor.and_then(|conductor| conductor.patch.as_deref());
     let main = conductor.is_some_and(Conductor::is_main);
-    if name == "start" && own.is_some() {
-        return Err(
-            "`start` opens a new patch, which stays the person's; to run a workflow \
-             on your own patch use `follow_up`"
-                .to_string(),
-        );
-    }
     let arguments = Value::Object(arguments);
     let patch_id = |client: &mut Client, word: Option<String>| {
         let word = word
@@ -440,9 +443,12 @@ fn call(
             handoff(client, id, &input.run)
         }
         "start" => {
-            let input: StartInput = read(arguments)?;
-            if conductor.is_some() && input.repo.is_none() {
+            let mut input: StartInput = read(arguments)?;
+            if main && input.repo.is_none() {
                 return Err("bad arguments: missing field `repo`".to_string());
+            }
+            if let Some(own) = own {
+                input.repo = Some(conductors_repo(client, own, input.repo)?);
             }
             start(client, input)
         }
@@ -628,6 +634,36 @@ pub(crate) fn inside_a_run() -> bool {
     ["PATCHBAY_RUN", "PATCHBAY_TOKEN"]
         .iter()
         .any(|name| set(name).is_some())
+}
+
+/// The repo a Conductor of the patch `own` starts a patch on. It runs in its
+/// patch's worktree, so with no `given`, or one in that worktree, it means the
+/// patch's repo: the workflow is then the repo's, not the branch's version.
+fn conductors_repo(
+    client: &mut Client,
+    own: &str,
+    given: Option<String>,
+) -> Result<String, String> {
+    let id = patch_named(client, own)?;
+    let list: PatchList = client.call(Method::PatchList).map_err(|e| e.to_string())?;
+    let row = list.patches.into_iter().find(|row| row.id == id);
+    match (given, row) {
+        (Some(given), Some(row)) if !is_checkout(Path::new(&given), Path::new(&row.workdir)) => {
+            Ok(given)
+        }
+        (_, Some(row)) if !row.repo.is_empty() => Ok(row.repo),
+        (Some(given), _) => Ok(given),
+        (None, _) => Err("your patch names no repo: pass `repo`".to_string()),
+    }
+}
+
+/// Whether the checkout `given` is in is `workdir`. A repo inside `workdir`, a
+/// submodule say, is a checkout of its own.
+fn is_checkout(given: &Path, workdir: &Path) -> bool {
+    let (Ok(given), Ok(workdir)) = (given.canonicalize(), workdir.canonicalize()) else {
+        return false;
+    };
+    given.ancestors().find(|at| at.join(".git").exists()) == Some(&workdir)
 }
 
 fn start(client: &mut Client, input: StartInput) -> Result<Answer, String> {
