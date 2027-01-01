@@ -5,11 +5,11 @@ use std::process::{Command, ExitCode, Stdio};
 use anyhow::{Context, Result, bail};
 use xtask::ship::{self, Outcome, Stage, StageReport, StageResult, StageRunner};
 use xtask::{
-    deps, gate, green, ledger, licence, lock, packet, ready, schema, test_programs, tests_first,
-    touched, vt, workspace,
+    check_draft, deps, gate, green, ledger, licence, lock, packet, ready, schema, test_programs,
+    tests_first, touched, vt, workspace,
 };
 
-const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger | packet <issue> | vt>";
+const USAGE: &str = "usage: cargo xtask <check-deps | licences | test-programs | schema | tests-first <base> | touched [--since-green] | tree | green <tree> | gate | lock <test name>... | ready <issue> | ship <issue> [--from build|qa|inspect|resolve] | ledger | packet <issue> | check-draft <path> | vt>";
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -25,6 +25,9 @@ fn main() -> Result<ExitCode> {
     }
     if args.first().map(String::as_str) == Some("packet") {
         return run_packet(&root, &args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("check-draft") {
+        return run_check_draft(&root, &args[1..]);
     }
     if args.first().map(String::as_str) == Some("vt") {
         vt::run(&root)?;
@@ -198,6 +201,19 @@ fn just(root: &Path, recipe: &str) -> Result<bool> {
         .status()
         .with_context(|| format!("running just {recipe}"))?;
     Ok(status.success())
+}
+
+/// `check-draft <path>`: prints how a drafted workflow is below the floor.
+fn run_check_draft(root: &Path, args: &[String]) -> Result<ExitCode> {
+    let [path] = args else { bail!(USAGE) };
+    let problems = check_draft::check(root, Path::new(path))?;
+    for problem in &problems {
+        eprintln!("{path}: {problem}");
+    }
+    if problems.is_empty() {
+        println!("{path}: keeps the floor");
+    }
+    Ok(exit(problems.is_empty()))
 }
 
 /// `ready <issue>`: prints the issue's contract, or what it lacks.

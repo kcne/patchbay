@@ -56,6 +56,10 @@ Code: `SkillSource::Library`. _Avoid:_ skill store, marketplace.
 The shell command a shell step or a service runs.
 _Avoid:_ run, cmd, exec.
 
+**Drafted workflow**
+A workflow written for one issue, when no repo workflow fits its shape: `.work/pick/issue-<n>.toml`, which `/pick` writes and `patchbay start` takes by path. It keeps the **floor**, checked by `cargo xtask check-draft`: every path to the pull request passes `just gate` and then a **reviewer** (a route step copied from a repo workflow), and it brings no shell command of its own.
+Code: `check_draft`. _Avoid:_ custom workflow, generated workflow; review step for the reviewer.
+
 **Review**
 A setting on any step: its run isn't done until a person, or a judge, approves it on the **review page** (the handoffs, a diff per run, the checks' results). **Approve** finishes the run with its own outcome. **Changes** continues the same run with the comments as its next message, up to `rounds` when set (then it ends with `changes`), until approved when not; **Changes fresh** starts the step over in a new run with the comments as its note. `scope` is the run's diff or the whole phase's.
 Code: `review = { by, rounds, scope }`, `Review`, `ReviewAnswer::{Approve, Changes { fresh }}`, `ReviewRequested`. _Avoid:_ review step, gate.
