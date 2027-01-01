@@ -1209,3 +1209,22 @@ fn an_opened_events_parent_round_trips_and_a_missing_one_reads_as_none() {
     assert_eq!(read(with.clone()).to_json(), with);
     assert_eq!(read(without).to_json(), none);
 }
+
+#[test]
+fn a_limit_with_no_reset_time_reads_back() {
+    let limit = PatchEvent::AskOpened {
+        ask: ask_id(5),
+        kind: AskKind::Next,
+        run: Some(graph_key("impl", 2)),
+        why: None,
+        text: "next?".to_string(),
+        choices: vec![],
+        at: at(10),
+    };
+    let mut json = limit.to_json();
+    json["why"] = serde_json::json!({"kind": "limit", "resets_at": null});
+
+    let event = PatchEvent::from_json(json.clone()).expect("read");
+
+    assert_eq!(event.to_json(), json);
+}
