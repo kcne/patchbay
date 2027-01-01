@@ -30,6 +30,8 @@ gpui = "=0.3.0"
 # Its platform layer: `gpui_platform::application()` opens real windows (macOS only in pb-ui).
 gpui-platform = { package = "gpui_platform", version = "=0.3.0" }
 ttf-parser = "0.25"
+# macOS's Reduce Motion setting (pb-ui); gpui_platform_macos already builds it.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 # libghostty-rs at a commit for Ghostty's vt-1.1.0; `just vt` fetches the library it links (D3).
 # `kitty-graphics` only brings the setting that turns images off.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "d02969b987f5bb413bff1a08e42c5ad70af4acf8", default-features = false, features = ["kitty-graphics"] }

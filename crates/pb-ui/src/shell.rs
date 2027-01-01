@@ -218,6 +218,7 @@ impl Shell {
         shell.reviews = Some(reviews);
         shell.commands = Some(commands);
         shell.menu_bar = true;
+        shell.follow_motion(window, cx, crate::motion::system);
         // Follow macOS when it switches between dark and light.
         cx.observe_window_appearance(window, |shell, window, cx| shell.paint(window, cx))
             .detach();
@@ -475,14 +476,13 @@ impl Shell {
     }
 
     /// Stills the window's animations while `reads` says Reduce Motion is on.
-    #[cfg_attr(not(test), expect(dead_code, reason = "`Shell::new` calls it next"))]
     pub(crate) fn follow_motion(
         &mut self,
-        _window: &mut Window,
-        _cx: &mut Context<'_, Self>,
-        _reads: impl Fn() -> bool + 'static,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        reads: impl Fn() -> bool + 'static,
     ) {
-        todo!()
+        crate::motion::follow(window, cx, reads);
     }
 
     /// Takes what a rail card asks of the shell.

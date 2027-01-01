@@ -20,7 +20,7 @@ paths:
 ## Rules
 
 - Styling only through `pb-theme` tokens: no literal colours, sizes, radii or fonts in `pb-ui` or `pb-term`. A missing token means a change to `design/tokens.json` and `just gen`, not a literal.
-- Entities hold view state only. Domain state arrives over RPC subscriptions via the view-model store; the UI never reads files or the database.
+- Entities hold view state only. Domain state arrives over RPC subscriptions via the view-model store; the UI never reads the daemon's files or database. The one file it keeps is its own window layout.
 - Props become a builder: `Chip::new(label).tone(Tone::NeedsYou).selected(true)`.
 - Keyboard paths from `ARCHITECTURE.md` § UI and theme work without a mouse.
 - Every ported component gets a gallery entry showing each state in both themes; compare it against the design system preview.

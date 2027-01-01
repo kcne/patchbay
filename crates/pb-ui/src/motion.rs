@@ -4,11 +4,27 @@ use gpui::{Context, Window};
 
 /// Applies what `reads` says now, and again each time `window` is activated:
 /// the person changes the setting in another app.
-#[expect(dead_code, reason = "the shell follows it next")]
 pub(crate) fn follow<T: 'static>(
-    _window: &mut Window,
-    _cx: &mut Context<'_, T>,
-    _reads: impl Fn() -> bool + 'static,
+    window: &mut Window,
+    cx: &mut Context<'_, T>,
+    reads: impl Fn() -> bool + 'static,
 ) {
-    todo!()
+    cx.set_reduce_motion(reads());
+    cx.observe_window_activation(window, move |_, window, cx| {
+        if window.is_window_active() {
+            cx.set_reduce_motion(reads());
+        }
+    })
+    .detach();
+}
+
+/// Whether System Settings → Accessibility → Display asks for less motion.
+#[cfg(target_os = "macos")]
+pub(crate) fn system() -> bool {
+    objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn system() -> bool {
+    false
 }

@@ -291,6 +291,7 @@ impl std::str::FromStr for EntryName {
     }
 }
 
+#[cfg(feature = "offscreen")]
 /// The entries and states `--shots` draws for `names`: every state of a bare
 /// `entry`, one for `entry/state`, and all of them when none is named.
 /// Any wrong name fails the lot, so no run draws half of what was asked.
@@ -318,6 +319,7 @@ pub(crate) fn shot_names(names: &[String]) -> Result<Vec<EntryName>, UnknownEntr
     Ok(shots)
 }
 
+#[cfg(feature = "offscreen")]
 impl EntryName {
     pub(crate) fn slug(&self) -> &'static str {
         self.slug

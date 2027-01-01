@@ -2,7 +2,7 @@
 
 use pb_term as _;
 
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "offscreen"))]
 pub mod bench;
 pub(crate) mod card;
 pub mod components;
@@ -27,7 +27,7 @@ pub(crate) mod session;
 pub(crate) mod settings;
 pub(crate) mod sheet;
 pub mod shell;
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "offscreen"))]
 pub mod shots;
 pub mod skin;
 pub mod store;

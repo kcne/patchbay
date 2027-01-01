@@ -145,12 +145,12 @@ gallery *args: vt
 
 # Draw gallery entries to PNG in both themes, off-screen (no window, no Screen Recording permission): `just shots [entry[/state]...] [--out dir] [--height px]`, all entries, `target/shots/` and 700px tall by default
 shots *args: vt
-    cargo run --package pb-ui --bin gallery -- --shots {{args}}
+    cargo run --package pb-ui --features offscreen --bin gallery -- --shots {{args}}
 
 # Time one tick of a running patch's spinner by the number of patch rows (12 and 100 by default), as `just ui` builds it and as a release
 bench-ui *rows: vt
-    cargo run --quiet --package pb-ui --bin gallery -- --bench {{rows}}
-    cargo run --quiet --release --package pb-ui --bin gallery -- --bench {{rows}}
+    cargo run --quiet --package pb-ui --features offscreen --bin gallery -- --bench {{rows}}
+    cargo run --quiet --release --package pb-ui --features offscreen --bin gallery -- --bench {{rows}}
 
 # The Claude Code the e2e tests and the recorded hook fixtures are of
 claude_version := "2.1.296"
