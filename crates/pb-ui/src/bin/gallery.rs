@@ -1,6 +1,7 @@
 //! The component gallery: one component at a time, its states as tabs, in dark,
 //! light or both themes. `gallery rail/next` opens on that entry and state.
 //! `gallery --shots [entry[/state]...] [--out dir] [--height px]` draws entries to PNG instead.
+//! `gallery --bench [rows...]` times a spinner tick instead.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -11,6 +12,9 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("--shots") {
         return shots(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("--bench") {
+        return bench(&args[1..]);
     }
     // An unknown name stops here, so a screenshot script never captures the wrong thing.
     let named = match std::env::args()
@@ -44,6 +48,37 @@ fn main() {
             }
             cx.activate(true);
         });
+}
+
+/// `--bench [rows...]`: print how long a spinner tick takes to draw, then exit.
+#[cfg(target_os = "macos")]
+fn bench(args: &[String]) {
+    let mut rows: Vec<u32> = match args.iter().map(|rows| rows.parse()).collect() {
+        Ok(rows) => rows,
+        Err(_) => {
+            eprintln!("--bench takes numbers of patch rows");
+            std::process::exit(1);
+        }
+    };
+    if rows.is_empty() {
+        rows = vec![12, 100];
+    }
+    let build = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    };
+    println!("| Patch rows | Spinner tick ({build}) |");
+    println!("|---|---|");
+    for rows in rows {
+        match pb_ui::bench::spinner_tick(rows) {
+            Ok(time) => println!("| {rows} | {:.1} ms |", time.as_secs_f64() * 1000.0),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 /// `--shots`: draw the named entries (all if none) in both themes, then exit.

@@ -2,6 +2,8 @@
 
 use pb_term as _;
 
+#[cfg(target_os = "macos")]
+pub mod bench;
 pub(crate) mod card;
 pub mod components;
 pub(crate) mod composer;

@@ -147,6 +147,11 @@ gallery *args: vt
 shots *args: vt
     cargo run --package pb-ui --bin gallery -- --shots {{args}}
 
+# Time one tick of a running patch's spinner by the number of patch rows (12 and 100 by default), as `just ui` builds it and as a release
+bench-ui *rows: vt
+    cargo run --quiet --package pb-ui --bin gallery -- --bench {{rows}}
+    cargo run --quiet --release --package pb-ui --bin gallery -- --bench {{rows}}
+
 # The Claude Code the e2e tests and the recorded hook fixtures are of
 claude_version := "2.1.296"
 
