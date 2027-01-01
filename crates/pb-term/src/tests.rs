@@ -1595,11 +1595,12 @@ fn shift_wheel_scrolls_back_with_a_horizontal_delta(cx: &mut gpui::TestAppContex
     let position = cell_center(cx, 2, 2);
 
     // macOS turns Shift+wheel on a mouse into a horizontal scroll.
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position,
         delta: gpui::ScrollDelta::Lines(gpui::point(3.0, 0.0)),
         modifiers: gpui::Modifiers::shift(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
 
     assert_eq!(view_offset(&pane, cx), Some(3));
@@ -1747,11 +1748,12 @@ fn history_pane(
 
 fn wheel(cx: &mut gpui::VisualTestContext, delta: gpui::ScrollDelta, phase: gpui::TouchPhase) {
     let position = cell_center(cx, 2, 2);
-    cx.simulate_event(gpui::ScrollWheelEvent {
+    cx.simulate_event(gpui::ScrollEvent {
         position,
         delta,
         modifiers: gpui::Modifiers::default(),
         touch_phase: phase,
+        source: gpui::ScrollSource::Pointer,
     });
 }
 

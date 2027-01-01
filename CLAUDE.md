@@ -86,7 +86,7 @@ Stages hand over only through `.work/` in the worktree (git-ignored), never thro
 
 ## Rust conventions
 
-- Edition 2024; toolchain pinned in `rust-toolchain.toml`. Exact versions for GPUI crates (`gpui-component =0.7.1`); add dependencies through `[workspace.dependencies]`.
+- Edition 2024; toolchain pinned in `rust-toolchain.toml`. Exact versions for GPUI crates (`gpui-component =1.2.0`); add dependencies through `[workspace.dependencies]`.
 - Errors: `thiserror` in libraries, `anyhow` only in binaries and tools. No `unwrap`/`expect` outside tests (clippy denies them); return errors with `?`.
 - Functional core, imperative shell: `pb-core` is pure. The decider is `decide(state, cmd) -> Result<Vec<Event>>`, `evolve(state, event) -> state` and `wants(state) -> Vec<Want>`; it never calls I/O, and effects are wants the daemon makes true, never stored events.
 - Actors over locks: one Tokio task per patch owns its state; talk to it through channels. No `Arc<Mutex<…>>` around domain state.

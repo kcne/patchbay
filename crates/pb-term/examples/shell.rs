@@ -146,11 +146,14 @@ fn main() {
             .detach();
             screen
         });
-        if opened.is_err() {
-            cx.quit();
-            return;
-        }
-        cx.activate(true);
+        cx.spawn(async move |cx| {
+            let opened = opened.await;
+            cx.update(|cx| match opened {
+                Ok(_) => cx.activate(true),
+                Err(_) => cx.quit(),
+            });
+        })
+        .detach();
     });
 }
 

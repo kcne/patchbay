@@ -2083,7 +2083,7 @@ mod tests {
             .debug_bounds("widget-patches")
             .expect("the list is drawn");
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: list.center(),
             delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
             ..Default::default()

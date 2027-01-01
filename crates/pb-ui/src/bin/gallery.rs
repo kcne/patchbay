@@ -41,12 +41,17 @@ fn main() {
                     window.focus(&gallery.focus_handle(cx), cx);
                     gallery
                 });
-            if let Err(error) = opened {
-                eprintln!("the gallery window did not open: {error}");
-                cx.quit();
-                return;
-            }
-            cx.activate(true);
+            cx.spawn(async move |cx| {
+                let opened = opened.await;
+                cx.update(|cx| match opened {
+                    Ok(_) => cx.activate(true),
+                    Err(error) => {
+                        eprintln!("the gallery window did not open: {error}");
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
         });
 }
 

@@ -47,12 +47,17 @@ fn main() {
                 window.focus(&focus, cx);
                 shell
             });
-            if let Err(error) = opened {
-                tracing::error!(%error, "the window did not open");
-                cx.quit();
-                return;
-            }
-            cx.activate(true);
+            cx.spawn(async move |cx| {
+                let opened = opened.await;
+                cx.update(|cx| match opened {
+                    Ok(_) => cx.activate(true),
+                    Err(error) => {
+                        tracing::error!(%error, "the window did not open");
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
         });
 }
 
