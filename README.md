@@ -43,11 +43,14 @@ This puts `patchbayd` and `patchbay` in `~/.cargo/bin`. The daemon starts on fir
 
 ## The app
 
-The app is where you run patches and watch them. It is still in development and has no packaged download, so you run it from your clone, after the install steps above:
+The app is where you run patches and watch them. It is still in development and has no packaged download, so you run it from your clone, after the install steps above. It needs an Apple silicon Mac.
 
 ```sh
-cargo run --locked -p pb-ui --bin patchbay-app   # or: just ui
+cargo xtask vt                                   # downloads the terminal library, libghostty-vt
+cargo run --locked -p pb-ui --bin patchbay-app
 ```
+
+With [just](https://github.com/casey/just), `just ui` does both.
 
 The first build takes several minutes. The app starts the daemon if none is running.
 
