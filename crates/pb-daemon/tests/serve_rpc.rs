@@ -7658,7 +7658,7 @@ fn qa_hooks_run_when_patchbay_sits_in_a_folder_with_a_space() {
     // The fake runs the Stop hook's command as Claude Code does: through a shell.
     fixture.fake(&format!(
         "{}\nprev=; s=; for a in \"$@\"; do [ \"$prev\" = --settings ] && s=$a; prev=$a; done\n\
-         cmd=$(tr ',' '\\n' < \"$s\" | grep 'hook stop' | sed 's/.*\"command\": *\"//; s/\".*//')\n\
+         cmd=$(tr ',' '\\n' < \"$s\" | grep 'hook stop\"' | sed 's/.*\"command\": *\"//; s/\".*//')\n\
          sh -c \"$cmd\" < /dev/null\n{WRITE_HANDOFF}",
         Fixture::init_line()
     ));
