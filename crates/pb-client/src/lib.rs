@@ -16,7 +16,8 @@ use std::time::{Duration, Instant};
 
 use pb_proto::{
     ErrorData, ErrorResponse, Event, EventBody, InitializeParams, InitializeResult, Line, Method,
-    Notification, PROTOCOL_VERSION, Request, RequestId, RpcError, Subscribe, Topic, Unsubscribe,
+    Notification, PROTOCOL_VERSION, ProtocolVersion, Request, RequestId, RpcError, Subscribe,
+    Topic, Unsubscribe,
 };
 use serde::de::DeserializeOwned;
 
@@ -69,6 +70,15 @@ pub enum ConnectError {
     Socket(std::io::Error),
     #[error("{0}")]
     Hello(#[from] CallError),
+    /// The daemon still running is from before an upgrade, or of another major.
+    #[error(
+        "the daemon speaks protocol {daemon}, this client {client}; \
+         restart it with `patchbay daemon restart`"
+    )]
+    OtherProtocol {
+        daemon: ProtocolVersion,
+        client: ProtocolVersion,
+    },
 }
 
 /// Where a client reaches its daemon, again after a break.
@@ -428,11 +438,24 @@ fn reach(
             protocol_version: PROTOCOL_VERSION,
             token: token.map(str::to_string),
         });
-        match connection.call_within(hello, limit) {
-            Ok(Some(hello)) => return Ok((connection, hello)),
+        match connection.call_within::<InitializeResult>(hello, limit) {
+            Ok(Some(hello)) => {
+                serving(hello.protocol_version)?;
+                return Ok((connection, hello));
+            }
             Ok(None) => broke = None,
             Err(CallError::Broken(message)) => broke = Some(CallError::Broken(message)),
-            Err(refused) => return Err(refused.into()),
+            Err(refused) => {
+                // An older daemon refuses by itself, without saying what to do.
+                if let CallError::Rpc(RpcError {
+                    data: Some(ErrorData::VersionMismatch { daemon, .. }),
+                    ..
+                }) = &refused
+                {
+                    serving(*daemon)?;
+                }
+                return Err(refused.into());
+            }
         }
     }
     if let Some(broke) = broke {
@@ -445,6 +468,17 @@ fn reach(
     Err(ConnectError::NoAnswer {
         socket: socket.display().to_string(),
         secs: limit.as_secs(),
+    })
+}
+
+/// Refuses a daemon that lacks something this client asks of it.
+fn serving(daemon: ProtocolVersion) -> Result<(), ConnectError> {
+    if daemon.serves(&PROTOCOL_VERSION) {
+        return Ok(());
+    }
+    Err(ConnectError::OtherProtocol {
+        daemon,
+        client: PROTOCOL_VERSION,
     })
 }
 
@@ -484,7 +518,7 @@ mod tests {
     }
 
     fn hello() -> Value {
-        json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"})
+        json!({"daemon_version": "9.9.9", "protocol_version": PROTOCOL_VERSION})
     }
 
     /// Opens a client at `socket` on a thread, so a hang fails the test.

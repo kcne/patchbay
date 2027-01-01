@@ -28,6 +28,8 @@ enum OnHook {
 enum OnHello {
     Accept,
     Refuse(i64),
+    /// An older daemon's own `version_mismatch`.
+    Older,
 }
 
 /// A temp dir holding the fake daemon's socket (short path: a socket's path is
@@ -71,6 +73,11 @@ fn daemon(on_hello: OnHello, on_hook: OnHook) -> Daemon {
                         {"daemon_version": "0.0.1", "protocol_version": request["params"]["protocol_version"]}})
                     .to_string(),
                     OnHello::Refuse(code) => error_line(&id, code),
+                    OnHello::Older => json!({"jsonrpc": "2.0", "id": id, "error": {
+                        "code": -32004, "message": "refused",
+                        "data": {"name": "version_mismatch", "daemon": "0.1.0",
+                            "client": request["params"]["protocol_version"]}}})
+                    .to_string(),
                 },
                 Some("run.hook") => match &on_hook {
                     OnHook::Reply(result) => {
@@ -298,6 +305,21 @@ fn a_refused_hook_exits_1_never_2() {
             text(&out.stderr)
         );
     }
+}
+
+#[test]
+fn an_older_daemon_is_a_hook_error_that_says_to_restart_it() {
+    let daemon = daemon(OnHello::Older, OnHook::Reply(json!({})));
+
+    let out = hook("stop", "{}", Some(&daemon.socket), Some(TOKEN));
+
+    assert_eq!(out.status.code(), Some(1), "{}", text(&out.stderr));
+    assert!(out.stdout.is_empty());
+    assert!(
+        text(&out.stderr).contains("patchbay daemon restart"),
+        "{}",
+        text(&out.stderr)
+    );
 }
 
 #[test]

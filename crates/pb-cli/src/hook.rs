@@ -109,6 +109,9 @@ fn forward(event: HookEvent) -> End {
     let mut client = match Client::connect_to_as_worker(&socket, "patchbay-hook", &token) {
         Ok(client) => client,
         Err(ConnectError::Hello(CallError::Rpc(error))) => return End::Refused(error.message),
+        Err(error @ ConnectError::OtherProtocol { .. }) => {
+            return End::Refused(error.to_string());
+        }
         Err(error) => return End::Unreachable(error.to_string()),
     };
     // One call, no reconnect and no resend: a Stop or a permission answer must not repeat.

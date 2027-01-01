@@ -7,8 +7,8 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::Duration;
 
-use pb_client::Client;
-use pb_proto::{Event, EventBody, Method, Topic};
+use pb_client::{Client, ConnectError};
+use pb_proto::{Event, EventBody, Method, PROTOCOL_VERSION, Topic};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
@@ -43,7 +43,7 @@ fn serve(
         let request: Value = or_panic(serde_json::from_str(&line), "request json");
         let method = request["method"].as_str().unwrap_or_default().to_string();
         let result = if method == "initialize" {
-            json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"})
+            json!({"daemon_version": "9.9.9", "protocol_version": PROTOCOL_VERSION})
         } else {
             json!({})
         };
@@ -160,7 +160,7 @@ fn calls_skip_notifications_that_arrive_first() {
                 or_panic(writeln!(writer, "{}", frame_event(terminal, 1)), "push");
             }
             let result = if request["method"] == "initialize" {
-                json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"})
+                json!({"daemon_version": "9.9.9", "protocol_version": PROTOCOL_VERSION})
             } else {
                 json!({"patches": []})
             };
@@ -267,7 +267,7 @@ fn an_error_answer_fails_only_its_call() {
             let request: Value = or_panic(serde_json::from_str(&line), "request json");
             let answer = match request["method"].as_str() {
                 Some("initialize") => json!({"jsonrpc": "2.0", "id": request["id"],
-                    "result": {"daemon_version": "9.9.9", "protocol_version": "0.2.0"}}),
+                    "result": {"daemon_version": "9.9.9", "protocol_version": PROTOCOL_VERSION}}),
                 Some("patch.list") => json!({"jsonrpc": "2.0", "id": request["id"],
                     "error": {"code": -32000, "message": "no such thing"}}),
                 _ => json!({"jsonrpc": "2.0", "id": request["id"], "result": {}}),
@@ -428,7 +428,7 @@ fn serve_around(
         let request: Value = or_panic(serde_json::from_str(&line), "request json");
         let called = request["method"].as_str().unwrap_or_default().to_string();
         let result = if called == "initialize" {
-            json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"})
+            json!({"daemon_version": "9.9.9", "protocol_version": PROTOCOL_VERSION})
         } else {
             json!({})
         };
@@ -587,4 +587,75 @@ fn nothing_heard_of_a_topic_during_its_unsubscribe_comes_after() {
     );
     drop(client);
     or_panic(server.join().map_err(|_| "server panicked"), "server");
+}
+
+/// Answers the first request on one connection with `answer`, then holds it open.
+fn answering(listener: UnixListener, mut answer: Value) {
+    thread::spawn(move || {
+        let (stream, _) = or_panic(listener.accept(), "accept");
+        let mut reader = BufReader::new(or_panic(stream.try_clone(), "clone"));
+        let mut line = String::new();
+        or_panic(reader.read_line(&mut line), "read");
+        let request: Value = or_panic(serde_json::from_str(&line), "request json");
+        answer["jsonrpc"] = json!("2.0");
+        answer["id"] = request["id"].clone();
+        let mut writer = stream;
+        or_panic(writeln!(writer, "{answer}"), "answer");
+        let _ = reader.read_line(&mut line);
+    });
+}
+
+/// Why a client is refused by a daemon that answers `initialize` with `answer`.
+fn refusal(answer: Value) -> ConnectError {
+    let tmp = or_panic(TempDir::new_in("/tmp"), "temp dir");
+    let (listener, socket) = listener(&tmp);
+    answering(listener, answer);
+    match Client::connect_to(&socket, "test") {
+        Ok(_) => panic!("the daemon is accepted"),
+        Err(error) => error,
+    }
+}
+
+#[test]
+fn a_daemon_on_an_older_protocol_is_refused() {
+    let error =
+        refusal(json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.4.0"}}));
+
+    let message = error.to_string();
+    assert!(message.contains("0.4.0"), "{message:?}");
+    assert!(
+        message.contains(&PROTOCOL_VERSION.to_string()),
+        "{message:?}"
+    );
+    assert!(message.contains("patchbay daemon restart"), "{message:?}");
+}
+
+/// What a real older daemon does: it refuses the client's version itself.
+#[test]
+fn an_older_daemons_own_refusal_says_to_restart_it() {
+    let error = refusal(json!({"error": {
+        "code": -32004, "message": "daemon speaks protocol 0.4.0",
+        "data": {"name": "version_mismatch", "daemon": "0.4.0", "client": PROTOCOL_VERSION}}}));
+
+    let message = error.to_string();
+    assert!(message.contains("0.4.0"), "{message:?}");
+    assert!(message.contains("patchbay daemon restart"), "{message:?}");
+}
+
+/// Restarting a newer daemon would not help: this client is the old one.
+#[test]
+fn a_newer_daemons_refusal_keeps_its_own_message() {
+    let version = PROTOCOL_VERSION.to_string();
+    let major = or_panic(version.split('.').next().ok_or("empty"), "major");
+    let newer = format!("{major}.9999.0");
+    let error = refusal(json!({"error": {
+        "code": -32004, "message": "the newer daemon's own words",
+        "data": {"name": "version_mismatch", "daemon": newer, "client": PROTOCOL_VERSION}}}));
+
+    let message = error.to_string();
+    assert!(
+        message.contains("the newer daemon's own words"),
+        "{message:?}"
+    );
+    assert!(!message.contains("daemon restart"), "{message:?}");
 }

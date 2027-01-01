@@ -6,6 +6,8 @@ Run coding agents in parallel, each in its own git worktree, and come back only 
 
 Patchbay is a local-first tool for macOS. You give it a brief; it creates a **patch** with its own workdir and runs it as one agent session, or through a **workflow** you design as a graph of steps. Questions, permissions and decisions from every patch land in one **ask queue**.
 
+You control it from [a native app](#the-app) or from the terminal (`patchbay tui` and the CLI). All of them talk to the same daemon, so a patch started in one shows up in the others.
+
 > [!WARNING]
 > Patchbay is early (`0.0.0`, no releases). Commands, file formats and stored data change without migration.
 
@@ -15,7 +17,7 @@ Patchbay is a local-first tool for macOS. You give it a brief; it creates a **pa
 - A CLI and a full-screen terminal UI (`patchbay tui`)
 - Claude Code as the harness
 - Workflows in `.patchbay/workflows/*.toml`; this repo's own are good examples
-- A native app (GPUI), still in development
+- A [native app](#the-app) (GPUI), still in development
 
 Codex and ACP agents are planned.
 
@@ -39,6 +41,26 @@ cargo install --locked --path crates/pb-cli
 
 This puts `patchbayd` and `patchbay` in `~/.cargo/bin`. The daemon starts on first use.
 
+## The app
+
+The app is where you run patches and watch them. It is still in development and has no packaged download, so you run it from your clone, after the install steps above:
+
+```sh
+cargo run --locked -p pb-ui --bin patchbay-app   # or: just ui
+```
+
+The first build takes several minutes. The app starts the daemon if none is running.
+
+| Where | What you do there |
+| --- | --- |
+| **Patches** (left) | See every patch and its state. `⌘N` starts one: pick the repo, write the brief, choose one session or a workflow, and how much it may do on its own. `⌘P` searches |
+| **Patch page** (centre) | Talk to the patch's **Conductor**, its own chat, in a real terminal. `⌘T` adds a shell tab, `⌘⇧E` leaves the terminal |
+| **Asks** (right) | Answer questions, permissions and decisions from every patch. `⌘K` shows the queue |
+| **Review page** | Read the diff and the handoffs, comment on lines, approve or ask for changes |
+| **Main Conductor** (pinned above the patches) | One chat that can act on any patch |
+
+**View** in the menu bar adds widgets, resets the layout and switches between the dark and light themes.
+
 ## Quick start
 
 From the repo you want to work on:
@@ -51,7 +73,7 @@ patchbay tui                                               # the same, live
 patchbay answer <patch> continue                           # answer an ask
 ```
 
-`patchbay help <command>` describes the rest. To run the app from the source tree, use `just ui` (needs [just](https://github.com/casey/just)).
+`patchbay help <command>` describes the rest.
 
 ## Documentation
 

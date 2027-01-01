@@ -104,8 +104,16 @@ fn run(
         }
         // Broken: try again with backoff until the daemon answers.
         let mut wait = SHORTEST;
+        let mut told = None;
         while let Err(error) = client.reconnect() {
-            tracing::debug!(%error, "the daemon is not back yet");
+            // Told once per reason: each `Lost` also drops the shells asked for.
+            let why = error.to_string();
+            if told.as_ref() != Some(&why) {
+                if tell.send(Heard::Lost(why.clone())).is_err() {
+                    return;
+                }
+                told = Some(why);
+            }
             std::thread::sleep(wait);
             wait = longer(wait);
         }
@@ -532,7 +540,9 @@ mod tests {
             };
             let method = request["method"].as_str().unwrap_or_default().to_string();
             let result = match method.as_str() {
-                "initialize" => json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"}),
+                "initialize" => {
+                    json!({"daemon_version": "9.9.9", "protocol_version": pb_proto::PROTOCOL_VERSION})
+                }
                 "patch.list" => json!({"patches": []}),
                 _ => json!({}),
             };
@@ -542,6 +552,79 @@ mod tests {
                 return;
             }
         }
+    }
+
+    #[test]
+    fn an_older_daemon_is_told_as_a_lost_link() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                serve_by(stream.expect("accept"), &seen_tx, |_| {
+                    Some(
+                        json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.1.0"}}),
+                    )
+                });
+            }
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            run(&tell, calls(watch, answers, mpsc::channel().1), move || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        let first = heard.recv_timeout(LONG).expect("the link tells the store");
+
+        let Heard::Lost(why) = first else {
+            panic!("the older daemon is used");
+        };
+        assert!(why.contains("patchbay daemon restart"), "{why:?}");
+    }
+
+    /// The daemon is swapped for an older one while the app runs.
+    #[test]
+    fn a_refused_reconnect_is_told_once() {
+        let tmp = tempfile::TempDir::new_in("/tmp").expect("a temp dir");
+        let socket = tmp.path().join("d.sock");
+        let listener = UnixListener::bind(&socket).expect("bind");
+        let (seen_tx, _seen) = mpsc::channel();
+        let (refused_tx, refused) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (first, _) = listener.accept().expect("accept 1");
+            serve(first, &seen_tx, true);
+            for stream in listener.incoming() {
+                serve_by(stream.expect("accept"), &seen_tx, |_| {
+                    Some(
+                        json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.1.0"}}),
+                    )
+                });
+                let _ = refused_tx.send(());
+            }
+        });
+        let (tell, heard) = mpsc::channel();
+        let (_follow, watch) = mpsc::channel();
+        let (_answer, answers) = mpsc::channel();
+        std::thread::spawn(move || {
+            run(&tell, calls(watch, answers, mpsc::channel().1), move || {
+                Client::connect_to(&socket, "test")
+            })
+        });
+
+        // By the third refusal the link has dealt with the first two.
+        for _ in 0..3 {
+            refused.recv_timeout(LONG).expect("the link tries again");
+        }
+
+        let told = heard
+            .try_iter()
+            .filter(|item| matches!(item, Heard::Lost(why) if why.contains("daemon restart")))
+            .count();
+        assert_eq!(told, 1, "the refusal is told, and only when it changes");
     }
 
     #[test]
@@ -741,7 +824,9 @@ mod tests {
             };
             let method = request["method"].as_str().unwrap_or_default().to_string();
             let result = match method.as_str() {
-                "initialize" => json!({"daemon_version": "9.9.9", "protocol_version": "0.2.0"}),
+                "initialize" => {
+                    json!({"daemon_version": "9.9.9", "protocol_version": pb_proto::PROTOCOL_VERSION})
+                }
                 "patch.list" => json!({"patches": []}),
                 _ => json!({}),
             };
@@ -831,7 +916,7 @@ mod tests {
     fn usual(request: &Value) -> Value {
         match request["method"].as_str().unwrap_or_default() {
             "initialize" => {
-                json!({"result": {"daemon_version": "9.9.9", "protocol_version": "0.2.0"}})
+                json!({"result": {"daemon_version": "9.9.9", "protocol_version": pb_proto::PROTOCOL_VERSION}})
             }
             "patch.list" => json!({"result": {"patches": []}}),
             _ => json!({"result": {}}),
