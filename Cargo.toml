@@ -79,3 +79,9 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+# Dependencies optimised in dev builds too: unoptimised GPUI, taffy and text
+# shaping miss the spinner's frame budget in `just ui` (#548). Our own crates
+# stay unoptimised, so a rebuild after an edit is as quick as before.
+[profile.dev.package."*"]
+opt-level = 3
