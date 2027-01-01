@@ -4,8 +4,6 @@ use pb_theme::Terminal as Palette;
 
 use gpui::Focusable as _;
 
-use alacritty_terminal::term::TermMode;
-
 use super::*;
 
 const SIZE: GridSize = GridSize {
@@ -1393,6 +1391,47 @@ fn mouse_reports_follow_the_programs_mode() {
     );
 }
 
+#[test]
+fn a_program_that_asks_for_the_mouse_in_pixels_gets_the_middle_of_the_cell() {
+    use MouseAction::*;
+    use MouseButton::*;
+    let pixels = "\x1b[?1003h\x1b[?1016h";
+
+    assert_eq!(
+        mouse_sent(pixels, click(Left, Press, 10, 5)),
+        (true, text("\x1b[<0;84;88M"))
+    );
+    assert_eq!(
+        mouse_sent(pixels, click(Left, Release, 10, 5)),
+        (true, text("\x1b[<0;84;88m"))
+    );
+    assert_eq!(
+        mouse_sent(pixels, click(Motionless, Move, 39, 9)),
+        (true, text("\x1b[<35;316;152M")),
+        "the last cell"
+    );
+    assert_eq!(
+        mouse_sent(pixels, click(WheelDown, Press, 0, 0)),
+        (true, text("\x1b[<65;4;8M"))
+    );
+}
+
+#[test]
+fn clicks_reach_the_program_before_the_cell_size_is_known() {
+    let (out, written) = output();
+    let size = GridSize {
+        cell_width: 0,
+        cell_height: 0,
+        ..SIZE
+    };
+    let mut terminal = Terminal::new(size, &dark(), out);
+    show(&mut terminal, "\x1b[?1000h\x1b[?1006h");
+
+    terminal.mouse(click(MouseButton::Left, MouseAction::Press, 4, 2));
+
+    assert_eq!(replies(&written), ["\x1b[<0;5;3M"]);
+}
+
 /// A pane in a test window, drawn once so its bounds are known, and what it writes.
 fn pane_window(
     cx: &mut gpui::TestAppContext,
@@ -1675,9 +1714,16 @@ fn typing_in_the_pane_writes_to_the_output(cx: &mut gpui::TestAppContext) {
 fn x10_reports_the_last_cell_it_can() {
     let report = click(MouseButton::Left, MouseAction::Press, 222, 2);
 
-    let bytes = crate::input::encode_mouse(report, TermMode::MOUSE_REPORT_CLICK);
+    let (mut terminal, out) = screen(&dark());
+    show(&mut terminal, "\x1b[?1000h");
+    terminal.resize(GridSize {
+        columns: 240,
+        ..SIZE
+    });
+    terminal.mouse(report);
 
-    assert_eq!(bytes, Some(vec![0x1b, b'[', b'M', 32, 255, 35]));
+    let sent: Vec<Vec<u8>> = out.try_iter().collect();
+    assert_eq!(sent, [vec![0x1b, b'[', b'M', 32, 255, 35]]);
 }
 
 // --- smooth scrolling (#448) ---
@@ -1900,7 +1946,7 @@ fn output_while_scrolled_back_redraws_the_history_in_view(cx: &mut gpui::TestApp
 
     pane.update(cx, |pane, _| show(pane.terminal_mut(), "new\r\n"));
 
-    // Alacritty keeps the view on the same lines.
+    // libghostty keeps the view on the same lines.
     assert_eq!(view_position(&pane, cx), (4, 0.25));
     assert_eq!(above_text(&pane, cx).as_deref(), Some("line 17"));
     let top = pane.update(cx, |pane, _| pane.terminal_mut().frame().rows[0].text());
@@ -1955,4 +2001,236 @@ fn the_title_is_the_one_the_program_sets() {
 
     show(&mut terminal, "\x1b]2;\x07");
     assert_eq!(terminal.title(), None);
+}
+
+// --- libghostty-vt (#504) ---
+
+/// The whole suite above runs on the engine the manifest names.
+#[test]
+fn the_terminal_tests_pass_on_ghostty() {
+    let manifest = include_str!("../Cargo.toml");
+
+    assert!(manifest.contains("libghostty-vt"));
+    assert!(!manifest.contains("alacritty_terminal.workspace"));
+}
+
+/// Claude Code asks for the protocol, then pushes "disambiguate escape codes".
+#[test]
+fn claude_codes_kitty_keys_are_encoded() {
+    let keys = [
+        (key(KeyCode::Enter).shift(), "\x1b[13;2u"),
+        (key(KeyCode::Enter), "\r"),
+        (key(KeyCode::Escape), "\x1b[27u"),
+        (ch('c').ctrl(), "\x1b[99;5u"),
+        (ch('o').ctrl(), "\x1b[111;5u"),
+        (key(KeyCode::Tab).shift(), "\x1b[9;2u"),
+        (key(KeyCode::Backspace), "\x7f"),
+        (key(KeyCode::Up), "\x1b[A"),
+        (ch('a'), "a"),
+        (ch('?').shift(), "?"),
+    ];
+
+    for (key, expected) in keys {
+        assert_eq!(sent("\x1b[?u\x1b[>1u", &key), text(expected), "{key:?}");
+    }
+}
+
+#[test]
+fn a_query_from_the_program_is_answered() {
+    let (mut terminal, out) = screen(&dark());
+
+    show(&mut terminal, "ab\x1b[c\x1b[>c\x1b[5n\x1b[6n");
+
+    assert_eq!(
+        replies(&out),
+        ["\x1b[?6c", "\x1b[>0;2600;1c", "\x1b[0n", "\x1b[1;3R"]
+    );
+}
+
+#[test]
+fn selection_copies_the_same_text() {
+    let (mut terminal, _) = screen(&dark());
+    let wrapped = "w".repeat(45);
+    show(
+        &mut terminal,
+        &format!("one   \r\n\r\n  漢字 é\r\n{wrapped}\r\n(src/a.rs) end"),
+    );
+
+    terminal.select_start(at(0, 0), SelectionKind::Simple);
+    terminal.select_to(at(4, 39));
+    assert_eq!(
+        terminal.selection_text(),
+        Some(format!("one\n\n  漢字 é\n{wrapped}"))
+    );
+
+    terminal.select_start(at(5, 3), SelectionKind::Word);
+    assert_eq!(terminal.selection_text().as_deref(), Some("src/a.rs"));
+
+    terminal.select_start(at(4, 1), SelectionKind::Line);
+    assert_eq!(terminal.selection_text(), Some(format!("{wrapped}\n")));
+}
+
+/// Keys Ghostty would send as `CSI 27 ; …` or a control byte of its own.
+#[test]
+fn a_legacy_key_ghostty_encodes_differently_stays_xterm() {
+    let rows = [
+        (key(KeyCode::Backspace).ctrl(), "\x7f"),
+        (key(KeyCode::Escape).shift(), "\x1b"),
+        (key(KeyCode::Tab).ctrl(), "\t"),
+        (key(KeyCode::F(3)).shift(), "\x1b[1;2R"),
+    ];
+
+    for (key, expected) in rows {
+        assert_eq!(sent("", &key), text(expected), "{key:?}");
+    }
+}
+
+#[test]
+fn what_came_before_an_open_synchronized_update_is_drawn() {
+    let (mut terminal, _) = screen(&dark());
+
+    show(&mut terminal, "before\x1b[?2026h\x1b[2J\x1b[Hafter");
+    let held = terminal.frame().rows[0].text();
+    show(&mut terminal, "\x1b[?2026l");
+    let released = terminal.frame().rows[0].text();
+
+    assert_eq!((held.as_str(), released.as_str()), ("before", "after"));
+}
+
+#[test]
+fn history_is_kept_up_to_its_limit() {
+    let (mut terminal, _) = screen(&dark());
+
+    show(&mut terminal, &numbered(30_000));
+
+    let history = terminal.frame().scrollbar.map_or(0, |s| s.history);
+    assert_eq!(history, 10_000);
+
+    // New output does not carry a view at the top past it.
+    terminal.scroll(20_000);
+    show(&mut terminal, &"\r\nmore".repeat(500));
+    assert_eq!(terminal.frame().scrollbar.map(|s| s.offset), Some(10_000));
+}
+
+/// Nothing here draws an image, so a program that asks must fall back to text.
+#[test]
+fn a_program_is_not_told_that_images_work() {
+    let query = "\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\";
+    for before in ["", "\x1b[?1049h", "\x1bc", "\x1b[?1049h\x1bc"] {
+        let (mut terminal, out) = screen(&dark());
+
+        show(&mut terminal, &format!("{before}{query}"));
+
+        assert_eq!(replies(&out), [""; 0], "{before:?}");
+    }
+}
+
+/// A program that matches on "ghostty" would count on features that are not here.
+#[test]
+fn a_program_that_asks_for_the_terminals_name_gets_patchbay() {
+    let (mut terminal, out) = screen(&dark());
+
+    show(&mut terminal, "\x1b[>q");
+
+    let version = env!("CARGO_PKG_VERSION");
+    assert_eq!(replies(&out), [format!("\x1bP>|Patchbay {version}\x1b\\")]);
+}
+
+#[test]
+fn double_click_stops_at_angle_brackets() {
+    let (mut terminal, _) = screen(&dark());
+    show(&mut terminal, "<src/a.rs> Vec<String>");
+
+    terminal.select_start(at(0, 3), SelectionKind::Word);
+    assert_eq!(terminal.selection_text().as_deref(), Some("src/a.rs"));
+
+    terminal.select_start(at(0, 17), SelectionKind::Word);
+    assert_eq!(terminal.selection_text().as_deref(), Some("String"));
+}
+
+/// Turning one mouse mode off stops the reports even when an older one was never turned
+/// off, so clicks and the wheel are the person's again.
+#[test]
+fn the_mouse_is_the_persons_again_once_reports_stop() {
+    use MouseAction::Press;
+    use MouseButton::{Left, WheelUp};
+
+    for setup in [
+        "\x1b[?1002h\x1b[?1003h\x1b[?1003l",
+        "\x1b[?1003h\x1b[?1000h\x1b[?1000l",
+        "\x1b[?1000h\x1bc",
+    ] {
+        for button in [Left, WheelUp] {
+            let sent = mouse_sent(setup, click(button, Press, 4, 2));
+            assert_eq!(sent, (false, None), "{setup:?} {button:?}");
+        }
+    }
+}
+
+/// 2,046 bytes is the longest address libghostty's parser takes.
+#[test]
+fn the_longest_osc8_address_ghostty_reads_is_kept_whole() {
+    let (mut terminal, _) = screen(&dark());
+    let start = "https://example.com/";
+    let uri = format!("{start}{}", "a".repeat(2046 - start.len()));
+    show(&mut terminal, &format!("\x1b]8;;{uri}\x1b\\here"));
+
+    let link = terminal.link_at(at(0, 1)).map(|link| link.uri);
+
+    // Not `assert_eq!`: a failure would print the address twice.
+    assert!(link == Some(uri), "the whole address");
+}
+
+/// A line break at the end would run the command when it is pasted into a shell.
+#[test]
+fn a_drag_that_ends_on_a_blank_line_copies_no_line_break_after_the_text() {
+    let (mut terminal, _) = screen(&dark());
+    // Lines a program blanked with spaces, as a full-screen one does.
+    show(&mut terminal, "one\r\ntwo\r\n     \r\n     ");
+
+    for kind in [SelectionKind::Simple, SelectionKind::Word] {
+        for last in [2, 3, 4] {
+            terminal.select_start(at(0, 0), kind);
+            terminal.select_to(at(last, 5));
+            assert_eq!(
+                terminal.selection_text().as_deref(),
+                Some("one\ntwo"),
+                "{kind:?} to row {last}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_program_that_asks_hears_whether_the_theme_is_dark() {
+    for (palette, answer) in [
+        (Palette::dark(), "\x1b[?997;1n"),
+        (Palette::light(), "\x1b[?997;2n"),
+    ] {
+        let (mut terminal, out) = screen(&palette);
+
+        show(&mut terminal, "\x1b[?996n");
+
+        assert_eq!(replies(&out), [answer]);
+    }
+}
+
+#[test]
+fn a_theme_change_reaches_the_program_that_asked_for_it() {
+    let (mut terminal, out) = screen(&dark());
+
+    terminal.set_palette(&Palette::light());
+    assert_eq!(replies(&out), [""; 0], "it did not ask");
+
+    show(&mut terminal, "\x1b[?2031h");
+    terminal.set_palette(&Palette::dark());
+    assert_eq!(replies(&out), ["\x1b[?997;1n"]);
+    terminal.set_palette(&Palette::light());
+    assert_eq!(replies(&out), ["\x1b[?997;2n"]);
+    show(&mut terminal, "\x1b[?996n");
+    assert_eq!(replies(&out), ["\x1b[?997;2n"], "a later query agrees");
+
+    show(&mut terminal, "\x1b[?2031l");
+    terminal.set_palette(&Palette::dark());
+    assert_eq!(replies(&out), [""; 0], "it stopped asking");
 }

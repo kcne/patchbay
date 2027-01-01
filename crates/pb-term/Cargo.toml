@@ -1,6 +1,6 @@
 [package]
 name = "pb-term"
-description = "alacritty_terminal state drawn as a GPUI element."
+description = "libghostty-vt state drawn as a GPUI element."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ publish.workspace = true
 
 [dependencies]
 pb-theme.workspace = true
-alacritty_terminal.workspace = true
+libghostty-vt.workspace = true
 gpui.workspace = true
 
 [dev-dependencies]

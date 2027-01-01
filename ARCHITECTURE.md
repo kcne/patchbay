@@ -30,7 +30,7 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 | --- | --- | --- |
 | D1 | GPUI via **gpui-component 0.7.1**, which pins `gpui-pre =0.3.8`. Pin exact versions; upgrade deliberately. | GPU text at terminal density; dock, virtual tables, editor included. Webviews fall short on terminal input and IME. |
 | D2 | **The app is macOS only** for v1, then Linux, then Windows. **The daemon and the CLI build and run on Linux** from M0 (D48). | Focus; cloud hosts run Linux |
-| D3 | Terminal: **libghostty-vt 1.1.0** (libghostty-rs, a prebuilt library so no build needs Zig) + **portable-pty 0.9**. `pb-term` stays on alacritty\_terminal 0.26 until the swap after #503 | Stable C interface, maintained with Ghostty, with its own key and mouse encoders; changed on 2026-12-28 from alacritty\_terminal (#349) on the owner's call |
+| D3 | Terminal: **libghostty-vt 1.1.0** (libghostty-rs, a prebuilt library so no build needs Zig) + **portable-pty 0.9**. `pb-term` runs on it: Ghostty's key and mouse encoders, except where xterm's bytes differ with no keyboard protocol asked for | Stable C interface, maintained with Ghostty, with its own key and mouse encoders; changed on 2026-12-28 from alacritty\_terminal (#349) on the owner's call |
 | D4 | **App + daemon** (`patchbayd`) + **CLI** (`patchbay`). The daemon starts on first use. | Agents outlive the window; CLI for free; remote daemon later |
 | D5 | M0: the daemon owns PTYs behind `TerminalHost`. M2: a per-terminal shim (dtach-style, reattachable) that carries its terminal's run token (`PATCHBAY_TOKEN`, #218). Not tmux. | One decoder, exact rendering and replay |
 | D6 | **JSON-RPC 2.0 over a Unix socket**, with subscriptions (no polling) | Same shape as LSP, MCP, ACP; debuggable with `socat` |
@@ -127,7 +127,7 @@ A Cargo workspace (edition 2024, MSRV pinned in `rust-toolchain.toml`) of 14 cra
 | `pb-tui` | `patchbay tui`: the patches list and the ask queue, live, in a terminal (ratatui). `patchbay attach`'s passthrough: a run's terminal, raw, in the person's own | `pb-proto`, `pb-client` | — |
 | `pb-cli` | `patchbay`: hook and statusline shims (`statusline` shows the open asks, `--then-user` then the user's own line), recording export, `init`, `start`, `status`, `watch`, `asks`, `answer`, `rename`, `tui`, `attach`, `report`; `mcp` from v0.1 | `pb-proto`, `pb-harness`, `pb-client`, `pb-tui` | — |
 | `pb-theme` | Generated from `tokens.json`: Rust consts + gpui-component theme | nothing internal | — |
-| `pb-term` | `alacritty_terminal` state → GPUI element | `pb-theme` | — |
+| `pb-term` | `libghostty-vt` state → GPUI element | `pb-theme` | — |
 | `pb-ui` | Patchbay.app views and components. Talks only RPC, through two daemon connections `pb-client` holds: one for typing and resizes, one for the rest. | `pb-proto`, `pb-client`, `pb-theme`, `pb-term` | — |
 
 **Tools:** `tools/fake-agent` (scripted agent firing hook events from YAML) · `tools/mock-anthropic` (scripted Messages API for e2e) · `tools/mock-daemon` (serves scripted `pb-proto` events on a socket, so the UI workstream runs without the real daemon) · `tools/tokens2rust` (codegen for `pb-theme`).
@@ -537,7 +537,7 @@ Every patch gets its own workdir, every run boundary a restore point, and every 
 
 **Rendering (`pb-term`)**
 
-- One `alacritty_terminal::Term` per attached terminal in the UI, drawn as a GPUI element: glyph atlas via GPUI's text system, selection, scrollback, links, IME via GPUI input handlers.
+- One `libghostty_vt::Terminal` per attached terminal in the UI, drawn as a GPUI element: glyph atlas via GPUI's text system, selection, scrollback, links, IME via GPUI input handlers.
 - Block characters (U+2580–U+259F) are drawn as geometry to avoid visible gaps.
 
 ## Code style and testing
@@ -699,7 +699,7 @@ M0 is one patch end to end on Claude Code. Items 1–3a come first, in order; th
 14. `tools/mock-daemon`: scripted `pb-proto` events for UI work.
 15. `pb-theme` codegen from `design/tokens.json`; JetBrains Mono bundled.
 16. Component kit, M0 set, + gallery.
-17. `pb-term`: `alacritty_terminal` → GPUI element.
+17. `pb-term`: `libghostty-vt` → GPUI element.
 18. `pb-ui` shell: toolbar, rail, RunMatrix, status bar, daemon connection.
 19. `pb-ui` Terminal panel: live terminal, attach and type, interrupt.
 20. `pb-ui` ask queue: permission, next, review, question; answers as a choice, text or both; keyboard.

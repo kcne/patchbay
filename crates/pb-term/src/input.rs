@@ -1,7 +1,11 @@
 //! What a key or a mouse event sends to the program, under the modes it set.
-//! Pure: no GPUI, no I/O.
+//! Ghostty's encoders do it, reading the modes from the terminal. No GPUI, no I/O.
 
-use alacritty_terminal::term::TermMode;
+use libghostty_vt::error::Result;
+use libghostty_vt::terminal::Terminal as Vt;
+use libghostty_vt::{key, mouse};
+
+use crate::terminal::GridSize;
 
 /// A key, named by what it is, not by what it types.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,59 +99,190 @@ pub struct MouseReport {
     pub modifiers: Mods,
 }
 
-const ESC: u8 = 0x1b;
+/// The key and mouse encoders, with the one event of each that they reuse.
+pub(crate) struct Encoders {
+    keys: key::Encoder<'static>,
+    key: key::Event<'static>,
+    mouse: mouse::Encoder<'static>,
+    event: mouse::Event<'static>,
+}
 
-/// The bytes a key sends under the terminal's modes; None when it sends nothing.
-///
-/// Legacy keys follow xterm. With a kitty keyboard flag set (`CSI > flags u`) they follow
-/// the kitty keyboard protocol: flag 1 disambiguates escape codes, 2 reports repeat and
-/// release, 4 reports the shifted key, 8 reports every key as an escape code.
-/// ⌘ is left to the app: a legacy terminal has no way to send it.
-pub(crate) fn encode_key(key: &Key, mode: TermMode) -> Option<Vec<u8>> {
-    if mode.intersects(TermMode::KITTY_KEYBOARD_PROTOCOL) {
-        encode_kitty(key, mode)
-    } else {
-        encode_legacy(key, mode)
+impl Encoders {
+    pub(crate) fn new() -> Result<Self> {
+        Ok(Self {
+            keys: key::Encoder::new()?,
+            key: key::Event::new()?,
+            mouse: mouse::Encoder::new()?,
+            event: mouse::Event::new()?,
+        })
+    }
+
+    /// The bytes a key sends under the terminal's modes; empty when it sends nothing.
+    ///
+    /// ⌘ is left to the app unless the program asked for the kitty keyboard protocol: a
+    /// legacy terminal has no way to send it.
+    pub(crate) fn key(&mut self, key: &Key, terminal: &Vt<'_>) -> Result<Vec<u8>> {
+        let mods = key.modifiers;
+        let flags = terminal.kitty_keyboard_flags()?;
+        if flags.is_empty() {
+            if mods.logo || key.kind == KeyKind::Release {
+                return Ok(Vec::new());
+            }
+            // Ghostty sends modified keys that xterm has no bytes for as `CSI 27 ; …`;
+            // a program that asked for nothing gets what xterm sends.
+            if let Some(bytes) = xterm(key) {
+                return Ok(bytes);
+            }
+        }
+        // F1 to F4 alone stay `SS3 P` to `SS3 S`, which every program reads.
+        if let KeyCode::F(n @ 1..=4) = key.code
+            && mods == Mods::default()
+            && key.kind == KeyKind::Press
+        {
+            return Ok(vec![0x1b, b'O', b'O' + n]);
+        }
+        // A key that sent plain text says nothing when it comes up, unless every key is
+        // reported as an escape code.
+        if key.kind == KeyKind::Release
+            && matches!(key.code, KeyCode::Char(_))
+            && !(mods.alt || mods.ctrl || mods.logo)
+            && !flags.contains(key::KittyKeyFlags::REPORT_ALL)
+        {
+            return Ok(Vec::new());
+        }
+        let (code, unshifted) = physical_key(key.code);
+        let mut held = key::Mods::empty();
+        held.set(key::Mods::SHIFT, mods.shift);
+        held.set(key::Mods::ALT, mods.alt);
+        held.set(key::Mods::CTRL, mods.ctrl);
+        held.set(key::Mods::SUPER, mods.logo);
+        // Option composes another character ("∫" for b); Alt sends the key itself.
+        let text = match (key.code, mods.alt) {
+            (KeyCode::Char(c), true) => Some(alt_char(c, key.text.as_deref(), mods.shift).into()),
+            (KeyCode::Char(c), false) => Some(key.text.clone().unwrap_or_else(|| c.to_string())),
+            _ => None,
+        };
+        let consumed = if text.is_some() && mods.shift {
+            key::Mods::SHIFT
+        } else {
+            key::Mods::empty()
+        };
+        self.key
+            .set_action(match key.kind {
+                KeyKind::Press => key::Action::Press,
+                KeyKind::Repeat => key::Action::Repeat,
+                KeyKind::Release => key::Action::Release,
+            })
+            .set_key(code)
+            .set_mods(held)
+            .set_consumed_mods(consumed)
+            .set_unshifted_codepoint(unshifted)
+            .set_utf8(text);
+        let mut bytes = Vec::new();
+        self.keys
+            .set_options_from_terminal(terminal)
+            .set_macos_option_as_alt(key::OptionAsAlt::True)
+            .encode_to_vec(&self.key, &mut bytes)?;
+        Ok(bytes)
+    }
+
+    /// Whether the terminal's modes send clicks to the program. The modes alone do not say:
+    /// turning one off stops every report, even with an older one still on.
+    pub(crate) fn sends_mouse(&mut self, terminal: &Vt<'_>) -> bool {
+        // Every mode but X10's, which has no wheel or drag, sends a release.
+        let release = MouseReport {
+            button: MouseButton::Left,
+            action: MouseAction::Release,
+            column: 0,
+            row: 0,
+            modifiers: Mods::default(),
+        };
+        let one_cell = GridSize {
+            columns: 1,
+            rows: 1,
+            cell_width: 1,
+            cell_height: 1,
+        };
+        self.mouse(release, one_cell, terminal)
+            .is_ok_and(|bytes| !bytes.is_empty())
+    }
+
+    /// The bytes a mouse event sends under the terminal's modes; empty when it sends
+    /// nothing. `size` is the grid the event's cell is in.
+    pub(crate) fn mouse(
+        &mut self,
+        report: MouseReport,
+        size: GridSize,
+        terminal: &Vt<'_>,
+    ) -> Result<Vec<u8>> {
+        let button = match report.button {
+            MouseButton::Left => Some(mouse::Button::Left),
+            MouseButton::Middle => Some(mouse::Button::Middle),
+            MouseButton::Right => Some(mouse::Button::Right),
+            MouseButton::Motionless => None,
+            MouseButton::WheelUp => Some(mouse::Button::Four),
+            MouseButton::WheelDown => Some(mouse::Button::Five),
+        };
+        let wheel = matches!(report.button, MouseButton::WheelUp | MouseButton::WheelDown);
+        let action = match report.action {
+            // A wheel has no release.
+            MouseAction::Release if wheel => return Ok(Vec::new()),
+            MouseAction::Press => mouse::Action::Press,
+            MouseAction::Release => mouse::Action::Release,
+            MouseAction::Drag | MouseAction::Move => mouse::Action::Motion,
+        };
+        let mut held = key::Mods::empty();
+        held.set(key::Mods::SHIFT, report.modifiers.shift);
+        held.set(key::Mods::ALT, report.modifiers.alt);
+        held.set(key::Mods::CTRL, report.modifiers.ctrl);
+        // The encoder works in pixels, and a program can ask for them: the middle of the
+        // cell. It refuses a cell of no size, which is one not measured yet.
+        let cell_width = size.cell_width.max(1);
+        let cell_height = size.cell_height.max(1);
+        let x = (f32::from(report.column) + 0.5) * f32::from(cell_width);
+        let y = (f32::from(report.row) + 0.5) * f32::from(cell_height);
+        self.event
+            .set_action(action)
+            .set_button(button)
+            .set_mods(held)
+            .set_position(mouse::Position { x, y });
+        let mut bytes = Vec::new();
+        self.mouse
+            .set_options_from_terminal(terminal)
+            .set_size(mouse::EncoderSize {
+                screen_width: u32::from(size.columns) * u32::from(cell_width),
+                screen_height: u32::from(size.rows) * u32::from(cell_height),
+                cell_width: cell_width.into(),
+                cell_height: cell_height.into(),
+                ..Default::default()
+            })?
+            .set_any_button_pressed(report.button != MouseButton::Motionless)
+            .encode_to_vec(&self.event, &mut bytes)?;
+        Ok(bytes)
     }
 }
 
-/// xterm's encoding: no release events, no ⌘.
-fn encode_legacy(key: &Key, mode: TermMode) -> Option<Vec<u8>> {
+/// xterm's bytes for the keys where Ghostty's differ with no protocol asked for: the ones
+/// that type a byte, and F3 with a modifier. None: the encoder's answer is right.
+fn xterm(key: &Key) -> Option<Vec<u8>> {
     let mods = key.modifiers;
-    if key.kind == KeyKind::Release || mods.logo {
-        return None;
-    }
-    let param = modifier_param(mods);
-
-    if let Some(form) = named_form(key.code) {
-        return Some(named_sequence(form, param, None, mode));
-    }
+    let typed = |c: char| key.text.clone().unwrap_or_else(|| c.to_string()).into();
     let bytes = match key.code {
         KeyCode::Enter => vec![b'\r'],
-        KeyCode::Tab if mods.shift => return Some(with_alt(mods, b"\x1b[Z".to_vec())),
+        KeyCode::Tab if mods.shift => b"\x1b[Z".to_vec(),
         KeyCode::Tab => vec![b'\t'],
         KeyCode::Backspace => vec![0x7f],
-        KeyCode::Escape => vec![ESC],
+        KeyCode::Escape => vec![0x1b],
         // Ctrl+1, Ctrl+. and the like have no C0 byte: xterm sends the character itself.
-        KeyCode::Char(c) if mods.ctrl => match control_byte(c) {
-            Some(byte) => vec![byte],
-            None => key
-                .text
-                .clone()
-                .unwrap_or_else(|| c.to_string())
-                .into_bytes(),
-        },
-        KeyCode::Char(c) if mods.alt => {
-            // Option composes another character ("∫" for b); Alt sends the key itself.
-            alt_char(c, key.text.as_deref(), mods.shift)
-                .to_string()
-                .into_bytes()
+        KeyCode::Char(c) if mods.ctrl => control_byte(c).map_or_else(|| typed(c), |b| vec![b]),
+        // Option composes another character ("∫" for b); Alt sends the key itself.
+        KeyCode::Char(c) if mods.alt => alt_char(c, key.text.as_deref(), mods.shift)
+            .to_string()
+            .into(),
+        KeyCode::F(3) if mods != Mods::default() => {
+            let param = 1 + u8::from(mods.shift) + 2 * u8::from(mods.alt) + 4 * u8::from(mods.ctrl);
+            return Some(format!("\x1b[1;{param}R").into_bytes());
         }
-        KeyCode::Char(c) => key
-            .text
-            .clone()
-            .unwrap_or_else(|| c.to_string())
-            .into_bytes(),
         _ => return None,
     };
     Some(with_alt(mods, bytes))
@@ -156,7 +291,7 @@ fn encode_legacy(key: &Key, mode: TermMode) -> Option<Vec<u8>> {
 /// An Alt-modified key is its bytes behind an ESC.
 fn with_alt(mods: Mods, mut bytes: Vec<u8>) -> Vec<u8> {
     if mods.alt {
-        bytes.insert(0, ESC);
+        bytes.insert(0, 0x1b);
     }
     bytes
 }
@@ -186,220 +321,114 @@ fn control_byte(c: char) -> Option<u8> {
     Some(byte)
 }
 
-/// 1 plus a bit per held modifier, as both encodings write them.
-fn modifier_param(mods: Mods) -> u8 {
-    1 + u8::from(mods.shift)
-        + 2 * u8::from(mods.alt)
-        + 4 * u8::from(mods.ctrl)
-        + 8 * u8::from(mods.logo)
-}
-
-/// How a key with no text and its own sequence is written.
-#[derive(Clone, Copy)]
-enum Named {
-    /// `CSI 1 ; mods X`, or `SS3 X` / `CSI X` with no modifiers (arrows, Home, End).
-    Cursor(u8),
-    /// `SS3 X` with no modifiers (F1 to F4).
-    Ss3(u8),
-    /// `CSI n ; mods ~` (Insert, Delete, PageUp, PageDown, F5 to F12).
-    Tilde(u8),
-}
-
-fn named_form(code: KeyCode) -> Option<Named> {
-    Some(match code {
-        KeyCode::Up => Named::Cursor(b'A'),
-        KeyCode::Down => Named::Cursor(b'B'),
-        KeyCode::Right => Named::Cursor(b'C'),
-        KeyCode::Left => Named::Cursor(b'D'),
-        KeyCode::Home => Named::Cursor(b'H'),
-        KeyCode::End => Named::Cursor(b'F'),
-        KeyCode::Insert => Named::Tilde(2),
-        KeyCode::Delete => Named::Tilde(3),
-        KeyCode::PageUp => Named::Tilde(5),
-        KeyCode::PageDown => Named::Tilde(6),
-        KeyCode::F(n @ 1..=4) => Named::Ss3(b'O' + n),
-        KeyCode::F(5) => Named::Tilde(15),
-        KeyCode::F(6) => Named::Tilde(17),
-        KeyCode::F(7) => Named::Tilde(18),
-        KeyCode::F(8) => Named::Tilde(19),
-        KeyCode::F(9) => Named::Tilde(20),
-        KeyCode::F(10) => Named::Tilde(21),
-        KeyCode::F(11) => Named::Tilde(23),
-        KeyCode::F(12) => Named::Tilde(24),
-        _ => return None,
-    })
-}
-
-/// The sequence for a named key. `event` is the kitty event type (2 repeat, 3 release),
-/// which the modifier field carries after a colon.
-fn named_sequence(form: Named, param: u8, event: Option<u8>, mode: TermMode) -> Vec<u8> {
-    let suffix = match (param, event) {
-        (1, None) => String::new(),
-        (param, None) => format!(";{param}"),
-        (param, Some(event)) => format!(";{param}:{event}"),
-    };
-    let plain = suffix.is_empty();
-    let text = match form {
-        Named::Cursor(letter) if plain && mode.contains(TermMode::APP_CURSOR) => {
-            format!("\x1bO{}", letter as char)
+/// Ghostty's name for the key, and the character it types with no modifier.
+fn physical_key(code: KeyCode) -> (key::Key, char) {
+    use key::Key as K;
+    const LETTERS: [K; 26] = [
+        K::A,
+        K::B,
+        K::C,
+        K::D,
+        K::E,
+        K::F,
+        K::G,
+        K::H,
+        K::I,
+        K::J,
+        K::K,
+        K::L,
+        K::M,
+        K::N,
+        K::O,
+        K::P,
+        K::Q,
+        K::R,
+        K::S,
+        K::T,
+        K::U,
+        K::V,
+        K::W,
+        K::X,
+        K::Y,
+        K::Z,
+    ];
+    const DIGITS: [K; 10] = [
+        K::Digit0,
+        K::Digit1,
+        K::Digit2,
+        K::Digit3,
+        K::Digit4,
+        K::Digit5,
+        K::Digit6,
+        K::Digit7,
+        K::Digit8,
+        K::Digit9,
+    ];
+    const FUNCTION: [K; 12] = [
+        K::F1,
+        K::F2,
+        K::F3,
+        K::F4,
+        K::F5,
+        K::F6,
+        K::F7,
+        K::F8,
+        K::F9,
+        K::F10,
+        K::F11,
+        K::F12,
+    ];
+    let named = match code {
+        KeyCode::Char(c) => {
+            let c = c.to_lowercase().next().unwrap_or(c);
+            let key = match c {
+                'a'..='z' => LETTERS[usize::from(c as u8 - b'a')],
+                '0'..='9' => DIGITS[usize::from(c as u8 - b'0')],
+                ' ' => K::Space,
+                '`' => K::Backquote,
+                '\\' => K::Backslash,
+                '[' => K::BracketLeft,
+                ']' => K::BracketRight,
+                ',' => K::Comma,
+                '=' => K::Equal,
+                '-' => K::Minus,
+                '.' => K::Period,
+                '\'' => K::Quote,
+                ';' => K::Semicolon,
+                '/' => K::Slash,
+                _ => K::Unidentified,
+            };
+            return (key, c);
         }
-        Named::Cursor(letter) if plain => format!("\x1b[{}", letter as char),
-        Named::Cursor(letter) => format!("\x1b[1{suffix}{}", letter as char),
-        Named::Ss3(letter) if plain => format!("\x1bO{}", letter as char),
-        Named::Ss3(letter) => format!("\x1b[1{suffix}{}", letter as char),
-        Named::Tilde(number) => format!("\x1b[{number}{suffix}~"),
+        KeyCode::Enter => K::Enter,
+        KeyCode::Tab => K::Tab,
+        KeyCode::Backspace => K::Backspace,
+        KeyCode::Escape => K::Escape,
+        KeyCode::Up => K::ArrowUp,
+        KeyCode::Down => K::ArrowDown,
+        KeyCode::Left => K::ArrowLeft,
+        KeyCode::Right => K::ArrowRight,
+        KeyCode::Home => K::Home,
+        KeyCode::End => K::End,
+        KeyCode::PageUp => K::PageUp,
+        KeyCode::PageDown => K::PageDown,
+        KeyCode::Insert => K::Insert,
+        KeyCode::Delete => K::Delete,
+        KeyCode::F(n) => FUNCTION
+            .get(usize::from(n).wrapping_sub(1))
+            .copied()
+            .unwrap_or(K::Unidentified),
     };
-    text.into_bytes()
-}
-
-/// The kitty keyboard protocol, for the flags the program pushed.
-fn encode_kitty(key: &Key, mode: TermMode) -> Option<Vec<u8>> {
-    let mods = key.modifiers;
-    let all_keys = mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC);
-    let types = mode.contains(TermMode::REPORT_EVENT_TYPES);
-    let event = match key.kind {
-        KeyKind::Press => None,
-        _ if !types => None,
-        KeyKind::Repeat => Some(2),
-        KeyKind::Release => Some(3),
-    };
-    if key.kind == KeyKind::Release && !types {
-        return None;
-    }
-    let param = modifier_param(mods);
-
-    if let Some(form) = named_form(key.code) {
-        return Some(named_sequence(form, param, event, mode));
-    }
-
-    let code: u32 = match key.code {
-        KeyCode::Enter => 13,
-        KeyCode::Tab => 9,
-        KeyCode::Backspace => 127,
-        KeyCode::Escape => 27,
-        KeyCode::Char(c) => c.to_lowercase().next().unwrap_or(c) as u32,
-        _ => return None,
-    };
-    let text_key = matches!(key.code, KeyCode::Char(_));
-    let has_mods = param > 1;
-
-    // A key that still sends its legacy bytes: Enter, Tab and Backspace with no modifier,
-    // and text with at most Shift. Their releases are reported only for "all keys".
-    let legacy =
-        !all_keys && key.code != KeyCode::Escape && (!has_mods || (text_key && only_shift(mods)));
-    if legacy {
-        if key.kind == KeyKind::Release {
-            return None;
-        }
-        return match key.code {
-            KeyCode::Char(c) => Some(
-                key.text
-                    .clone()
-                    .unwrap_or_else(|| c.to_string())
-                    .into_bytes(),
-            ),
-            KeyCode::Enter => Some(vec![b'\r']),
-            KeyCode::Tab => Some(vec![b'\t']),
-            _ => Some(vec![0x7f]),
-        };
-    }
-
-    let mut text = format!("\x1b[{code}");
-    if mode.contains(TermMode::REPORT_ALTERNATE_KEYS)
-        && mods.shift
-        && let Some(shifted) = shifted_key(key, code)
-    {
-        text.push_str(&format!(":{shifted}"));
-    }
-    match (param, event) {
-        (1, None) => {}
-        (param, None) => text.push_str(&format!(";{param}")),
-        (param, Some(event)) => text.push_str(&format!(";{param}:{event}")),
-    }
-    text.push('u');
-    Some(text.into_bytes())
-}
-
-fn only_shift(mods: Mods) -> bool {
-    !mods.alt && !mods.ctrl && !mods.logo
-}
-
-/// The code point the key types under Shift, when it is not the key's own.
-fn shifted_key(key: &Key, code: u32) -> Option<u32> {
-    let KeyCode::Char(c) = key.code else {
-        return None;
-    };
-    let typed = key
-        .text
-        .as_deref()
-        .and_then(|text| (text.chars().count() == 1).then(|| text.chars().next()))
-        .flatten()
-        .or_else(|| c.to_uppercase().next())?;
-    (typed as u32 != code).then_some(typed as u32)
+    (named, '\0')
 }
 
 /// Whether the key is plain typed text, which the input method should deliver (it composes
 /// dead keys and CJK) rather than the key encoder. Under "report all keys as escape codes"
 /// every key is an escape code, so none is.
-pub(crate) fn is_typed_text(key: &Key, mode: TermMode) -> bool {
+pub(crate) fn is_typed_text(key: &Key, reports_all_keys: bool) -> bool {
     let mods = key.modifiers;
     matches!(key.code, KeyCode::Char(_))
         && key.text.is_some()
         && !(mods.ctrl || mods.alt || mods.logo)
-        && !mode.contains(TermMode::REPORT_ALL_KEYS_AS_ESC)
-}
-
-/// The bytes a mouse event sends under the terminal's modes; None when it sends nothing.
-pub(crate) fn encode_mouse(event: MouseReport, mode: TermMode) -> Option<Vec<u8>> {
-    if !mode.intersects(TermMode::MOUSE_MODE) {
-        return None;
-    }
-    let wheel = matches!(event.button, MouseButton::WheelUp | MouseButton::WheelDown);
-    let reported = match event.action {
-        MouseAction::Press => true,
-        MouseAction::Release => !wheel,
-        MouseAction::Drag => mode.intersects(TermMode::MOUSE_DRAG | TermMode::MOUSE_MOTION),
-        MouseAction::Move => mode.contains(TermMode::MOUSE_MOTION),
-    };
-    if !reported {
-        return None;
-    }
-    let sgr = mode.contains(TermMode::SGR_MOUSE);
-    let release = event.action == MouseAction::Release;
-
-    let mut button: u16 = match event.button {
-        MouseButton::Left => 0,
-        MouseButton::Middle => 1,
-        MouseButton::Right => 2,
-        MouseButton::Motionless => 3,
-        MouseButton::WheelUp => 64,
-        MouseButton::WheelDown => 65,
-    };
-    // X10 has no way to say which button came up.
-    if release && !sgr {
-        button = 3;
-    }
-    if matches!(event.action, MouseAction::Drag | MouseAction::Move) {
-        button += 32;
-    }
-    button += 4 * u16::from(event.modifiers.shift)
-        + 8 * u16::from(event.modifiers.alt)
-        + 16 * u16::from(event.modifiers.ctrl);
-
-    let column = u32::from(event.column) + 1;
-    let row = u32::from(event.row) + 1;
-    if sgr {
-        let end = if release { 'm' } else { 'M' };
-        return Some(format!("\x1b[<{button};{column};{row}{end}").into_bytes());
-    }
-    // One byte per value, offset by 32: the largest cell is 223.
-    let byte = |value: u32| u8::try_from(32 + value).ok();
-    Some(vec![
-        ESC,
-        b'[',
-        b'M',
-        byte(u32::from(button))?,
-        byte(column)?,
-        byte(row)?,
-    ])
+        && !reports_all_keys
 }

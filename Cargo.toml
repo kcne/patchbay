@@ -31,7 +31,9 @@ gpui = { package = "gpui-pre", version = "=0.3.8" }
 # Its platform layer: `gpui_platform::application()` opens real windows (macOS only in pb-ui).
 gpui-platform = { package = "gpui-pre-platform", version = "=0.3.8" }
 ttf-parser = "0.25"
-alacritty_terminal = "0.26"
+# libghostty-rs at a commit for Ghostty's vt-1.1.0; `just vt` fetches the library it links (D3).
+# `kitty-graphics` only brings the setting that turns images off.
+libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "d02969b987f5bb413bff1a08e42c5ad70af4acf8", default-features = false, features = ["kitty-graphics"] }
 portable-pty = "0.9"
 serde = { version = "1", features = ["derive"] }
 thiserror = "2"

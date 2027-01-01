@@ -8,6 +8,7 @@ Install [rustup](https://rustup.rs), then:
 
 ```sh
 cargo install --locked just cargo-nextest cargo-deny cargo-machete
+just vt    # the prebuilt terminal library; plain cargo can't build pb-term or pb-ui without it
 just test
 just lint
 ```

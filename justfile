@@ -9,6 +9,8 @@ default:
 test:
     #!/usr/bin/env bash
     set -euo pipefail
+    # Not a dependency: the recipe also runs in workspaces that link no libghostty-vt.
+    if [ -f tools/xtask/vt.sha256 ]; then cargo xtask vt; fi
     # The tree is taken before the tests start: an edit during the run is not marked green.
     tree=$(cargo xtask tree 2>/dev/null || true)
     {{nextest}} --workspace
@@ -22,7 +24,7 @@ test-touched:
 test-since-green:
     @just _test-selected "--since-green"
 
-_test-selected mode:
+_test-selected mode: vt
     #!/usr/bin/env bash
     set -euo pipefail
     tree=$(cargo xtask tree)
@@ -46,7 +48,7 @@ gate:
     @cargo xtask gate
 
 # fmt, clippy, dependency rule, licences, cargo-deny, cargo-machete
-lint:
+lint: vt
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo xtask check-deps
@@ -134,15 +136,15 @@ vt:
     cargo xtask vt
 
 # Run Patchbay.app
-ui:
+ui: vt
     cargo run --package pb-ui --bin patchbay-app
 
 # Open the component gallery, on `entry` or `entry/state` if given, else where you left off
-gallery *args:
+gallery *args: vt
     cargo run --package pb-ui --bin gallery -- {{args}}
 
 # Draw gallery entries to PNG in both themes, off-screen (no window, no Screen Recording permission): `just shots [entry[/state]...] [--out dir] [--height px]`, all entries, `target/shots/` and 700px tall by default
-shots *args:
+shots *args: vt
     cargo run --package pb-ui --bin gallery -- --shots {{args}}
 
 # The Claude Code the e2e tests and the recorded hook fixtures are of

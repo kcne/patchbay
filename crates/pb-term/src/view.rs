@@ -807,7 +807,7 @@ impl TerminalPane {
         };
         // Typed text goes through the input method, which composes dead keys and CJK; it
         // arrives in `replace_text_in_range`.
-        if input::is_typed_text(&key, self.terminal.mode()) {
+        if input::is_typed_text(&key, self.terminal.reports_all_keys()) {
             return;
         }
         self.terminal.key(&key);
