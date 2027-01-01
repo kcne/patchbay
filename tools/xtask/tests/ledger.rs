@@ -466,6 +466,7 @@ fn row(issue: Option<u32>, run: &str, step: &str) -> Row {
         issue,
         run: run.into(),
         step: step.into(),
+        workflow: None,
         started: "2026-12-28T11:00:00Z".into(),
         finished: Some("2026-12-28T11:05:00Z".into()),
         outcome: None,

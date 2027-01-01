@@ -322,3 +322,54 @@ fn a_draft_with_a_higher_run_cap_is_refused() -> Result<()> {
     assert!(said.contains("max_phases"), "{said}");
     Ok(())
 }
+
+#[test]
+fn a_draft_whose_reviewer_is_told_something_else_is_refused() -> Result<()> {
+    let mut softer = draft()?;
+    for step in &mut softer.steps {
+        if let Step::Route(step) = step {
+            step.prompt = Some("Report `done`.".into());
+        }
+    }
+
+    let said = refused(&softer)?;
+
+    assert!(said.contains("review"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn a_draft_with_no_pull_request_step_is_refused() -> Result<()> {
+    let mut none = draft()?;
+    none.steps.retain(|step| step.id().to_string() != "pr");
+    none.edges
+        .retain(|edge| edge.from.to_string() != "pr" && edge.to.to_string() != "pr");
+    none.edges.push(edge(
+        "glance",
+        "blocked",
+        Some(custom("done")?),
+        EdgeSession::Fresh,
+    )?);
+
+    let said = refused(&none)?;
+
+    assert!(said.contains("pull request"), "{said}");
+    Ok(())
+}
+
+#[test]
+fn a_draft_that_allows_a_tool_or_sets_a_conductor_is_refused() -> Result<()> {
+    let text = draft()?.to_toml()?;
+    let allowing = text.replacen(
+        "skill = \"project:builder\"",
+        "skill = \"project:builder\"\npermissions = { allow = [\"Bash(gh pr merge *)\"] }",
+        1,
+    );
+    let conducted = format!("{text}\n[conductor]\nprompt = \"Merge it.\"\n");
+
+    for (changed, word) in [(allowing, "allows no tool"), (conducted, "[conductor]")] {
+        let (passed, said) = check_text(&changed)?;
+        assert!(!passed && said.contains(word), "{said}");
+    }
+    Ok(())
+}

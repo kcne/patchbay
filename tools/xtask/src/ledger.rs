@@ -44,6 +44,9 @@ pub struct Row {
     pub issue: Option<u32>,
     pub run: String,
     pub step: String,
+    /// The workflow of the run's phase.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
     pub started: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub finished: Option<String>,
@@ -110,6 +113,9 @@ pub fn update(sources: &Sources) -> Result<Vec<Row>> {
                 issue: patch.issue,
                 run: run.key.clone(),
                 step: step_of(&run.key),
+                workflow: phase_of(&run.key)
+                    .and_then(|phase| patch.workflows.get(&phase).cloned())
+                    .or_else(|| old.as_ref().and_then(|row| row.workflow.clone())),
                 started: run.started.to_string(),
                 finished: run.finished.map(|at| at.to_string()),
                 outcome: run.outcome.clone(),
@@ -189,6 +195,11 @@ fn step_of(key: &str) -> String {
     step.split('.').next().unwrap_or(step).to_string()
 }
 
+/// The phase of run `p1/build#2`.
+fn phase_of(key: &str) -> Option<u64> {
+    key.split('/').next()?.strip_prefix('p')?.parse().ok()
+}
+
 /// The `#n` a run key ends on.
 pub(crate) fn run_number(key: &str) -> u32 {
     key.rsplit_once('#')
@@ -240,6 +251,8 @@ struct Patch {
     issue: Option<u32>,
     /// The commit the patch started from; a `dir` workdir has none.
     base: Option<String>,
+    /// The workflow id of each phase, by phase number.
+    workflows: HashMap<u64, String>,
     runs: Vec<Run>,
 }
 
@@ -276,6 +289,7 @@ fn read_patch(id: String, log: &str) -> Option<Patch> {
         repo: PathBuf::new(),
         issue: None,
         base: None,
+        workflows: HashMap::new(),
         runs: Vec::new(),
     };
     for event in log
@@ -291,6 +305,13 @@ fn read_patch(id: String, log: &str) -> Option<Patch> {
             "PatchOpened" => {
                 patch.repo = event["workdir"]["repo"].as_str()?.into();
                 patch.issue = text("branch").and_then(|branch| issue_of(&branch));
+            }
+            "PhaseStarted" => {
+                if let (Some(phase), Some(workflow)) =
+                    (event["phase"].as_u64(), event["workflow"]["id"].as_str())
+                {
+                    patch.workflows.insert(phase, workflow.to_string());
+                }
             }
             "WorkdirReady" => patch.base = text("base").or(patch.base),
             "RunSpawned" => {
