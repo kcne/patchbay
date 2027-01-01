@@ -382,6 +382,9 @@ impl Render for SessionPane {
             };
             self.pane
                 .update(cx, |pane, _| pane.terminal_mut().set_palette(&palette));
+            // A program may have asked to hear of this; `feed` would send the notice late,
+            // or drop it in an unfocused pane.
+            self.send_typing(cx);
         }
         let entity = cx.entity();
         // Measures the area the pane has and fits the grid to it, after this frame.
