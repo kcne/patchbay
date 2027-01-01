@@ -9,15 +9,19 @@
 //!   a change can't be told from a half-done drop; then it holds [`DROPPED`] and the
 //!   ignored paths that are going, and any other change is someone's.
 //! - [`SET_ASIDE`]: the worktree can be taken. While it is there, nothing that another
-//!   record announces has begun.
+//!   record announces has begun, and only a take may change the worktree: setting it
+//!   aside again only looks.
 //! - [`TAKING`]: one caller has claimed the worktree for its branch. It counts only while
 //!   HEAD is detached or on that branch: a claim that came too late may be left behind.
+//!   The caller holds a lock on it, which ends with its process, so a take that still
+//!   runs is told from one that was cut short.
 //! - [`KEPT`]: the paths kept when it was last set aside, for cleaning up after a hook.
 
 use std::ffi::{OsStr, OsString};
-use std::fs;
-use std::io;
+use std::fs::{self, File, TryLockError};
+use std::io::{self, Read, Write};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -30,6 +34,7 @@ use crate::cli::{
     worktree_add_failed, worktree_entry,
 };
 use crate::path::kept_paths;
+use crate::restore::INDEX;
 use crate::{Git, GitError, Worktree};
 
 const SETTING_ASIDE: &str = "patchbay-setting-aside";
@@ -53,17 +58,30 @@ pub(crate) fn set_aside(
         path: at.to_path_buf(),
     };
     let admin = linked_worktree(repo, at).ok_or_else(not_it)?;
+    // Read in this order, as a take may begin or end meanwhile: one that ends puts HEAD on
+    // its branch before its claim goes, and one that fails puts the first record back.
+    let had_record = admin.join(SET_ASIDE).exists();
+    let claim = Claim::read(&admin);
     let head = head_branch(at)?;
-    let taking = taking(&admin, head.as_deref());
+    let is_set_aside = admin.join(SET_ASIDE).exists();
+    let claim = claim.filter(|claim| claim.counts(head.as_deref()));
     if head.as_ref().is_some_and(|on| *on != full_name(branch))
-        || taking.as_ref().is_some_and(|(to, _)| to != branch)
+        || claim.as_ref().is_some_and(|claim| claim.branch != *branch)
+        || (had_record && !is_set_aside)
     {
         return Err(not_it());
     }
+    if let Some(claim) = &claim
+        && !claim.hold(&admin)?
+    {
+        return Err(not_it());
+    }
+    if is_set_aside && head.is_none() {
+        return look_again(repo, at, &admin, branch, keep_branch, claim.as_ref());
+    }
 
-    let was_set_aside = admin.join(SET_ASIDE).exists();
     let dropping = match dropping(&admin) {
-        Some(dropping) if !was_set_aside && head.is_none() => Some(dropping),
+        Some(dropping) if head.is_none() => Some(dropping),
         _ => None,
     };
     let going = match &dropping {
@@ -74,7 +92,7 @@ pub(crate) fn set_aside(
     let half_done = match dropping {
         Some(Dropping::Tracked) => true,
         Some(Dropping::Ignored(_)) => false,
-        None => taking.is_some() && !was_set_aside,
+        None => claim.is_some() && !is_set_aside,
     };
     if let Some(mut work) = GitCli.unfinished_work(repo, at, branch)? {
         work.changed.retain(|path| !is_going(path, &going));
@@ -86,17 +104,24 @@ pub(crate) fn set_aside(
         }
     }
 
-    if taking.is_none() {
+    if claim.is_none() {
         // One that came too late, if any: it must not count once HEAD is detached.
         forget(&admin.join(TAKING))?;
     }
-    record(&admin.join(KEPT), &joined(&kept))?;
-    record(&admin.join(SETTING_ASIDE), b"")?;
     forget(&admin.join(SET_ASIDE))?;
+    if head.is_some() {
+        // Left by an earlier set-aside, after which the patch went on.
+        forget(&admin.join(SETTING_ASIDE))?;
+    }
     if half_done {
         forget_git_locks(&admin)?;
     }
-    if let Err(error) = drop_tracked(at, &kept) {
+    // Before the record, which would otherwise count when the patch goes on after a kill
+    // here and detaches HEAD itself.
+    detach(at)?;
+    record(&admin.join(KEPT), &joined(&kept))?;
+    record(&admin.join(SETTING_ASIDE), b"")?;
+    if let Err(error) = drop_tracked(at) {
         // With nothing of its own left half done, what changes from now on is someone's.
         let changed = GitCli.unfinished_work(repo, at, branch)?;
         if changed.is_none_or(|work| work.changed.iter().all(|path| is_going(path, &going))) {
@@ -106,12 +131,15 @@ pub(crate) fn set_aside(
     }
     record_dropped(at, &admin, going)?;
     clean(at, &kept)?;
+    // What was kept may have been ignored only by a file that is gone now.
+    clean_untracked(at)?;
+    forget_restore_index(&admin)?;
 
     // The branch goes only if it can't be someone else's: made after this worktree was
     // set aside, or before a take that was cut short could make it.
-    let not_ours = match &taking {
-        Some((_, base)) => branch_exists(repo, branch)? && tip_of(repo, branch)? != *base,
-        None => was_set_aside,
+    let not_ours = match &claim {
+        Some(claim) => branch_exists(repo, branch)? && tip_of(repo, branch)? != claim.base,
+        None => is_set_aside,
     };
     let in_use = if keep_branch {
         None
@@ -126,14 +154,66 @@ pub(crate) fn set_aside(
     Ok(in_use)
 }
 
-/// Detaches HEAD and drops every change to a tracked file, hidden ones included.
-fn drop_tracked(at: &Path, kept: &[PathBuf]) -> Result<(), GitError> {
-    detach(at)?;
+/// A repeat of a finished set-aside: a take may begin at any moment, so nothing in the
+/// worktree is changed.
+fn look_again(
+    repo: &Path,
+    at: &Path,
+    admin: &Path,
+    branch: &Branch,
+    keep_branch: bool,
+    claim: Option<&Claim>,
+) -> Result<Option<PathBuf>, GitError> {
+    if let Some(work) = GitCli.unfinished_work(repo, at, branch)?
+        && (work.locked.is_some() || !work.changed.is_empty())
+    {
+        // The files a take is writing look like changes.
+        if !admin.join(SET_ASIDE).exists() {
+            return Err(GitError::NotTheWorktree {
+                path: at.to_path_buf(),
+            });
+        }
+        return Err(GitError::Unfinished {
+            path: at.to_path_buf(),
+            work: Box::new(work),
+        });
+    }
+    if claim.is_some() {
+        // The first call was killed before its last step. Every later take for another
+        // branch would be refused.
+        forget(&admin.join(TAKING))?;
+    }
+    // A branch there now was kept, or made since.
+    Ok(if keep_branch {
+        None
+    } else {
+        checked_out_elsewhere(repo, branch).map(|holder| holder.path)
+    })
+}
+
+/// Drops every change to a tracked file, hidden ones included.
+fn drop_tracked(at: &Path) -> Result<(), GitError> {
     quit_operations(at)?;
     clear_index_marks(at)?;
     refresh(at)?;
     git_ok(at, &["reset", "-q", "--hard", "--no-recurse-submodules"])?;
-    empty_submodules(at, kept)
+    empty_submodules(at)
+}
+
+/// Removes the restore points' private indexes: the next patch's points would start from
+/// the finished patch's files.
+fn forget_restore_index(admin: &Path) -> Result<(), GitError> {
+    let unreadable = |source| GitError::ReadFolder {
+        path: admin.to_path_buf(),
+        source,
+    };
+    for entry in fs::read_dir(admin).map_err(unreadable)? {
+        let entry = entry.map_err(unreadable)?;
+        if entry.file_name().as_bytes().starts_with(INDEX.as_bytes()) {
+            forget(&entry.path())?;
+        }
+    }
+    Ok(())
 }
 
 /// How far a set-aside that hasn't finished got.
@@ -205,12 +285,13 @@ pub(crate) fn take(
         base,
     };
     let head = head_branch(at)?;
-    if let Some((to, base)) = taking(&admin, head.as_deref()) {
-        if to != *branch {
+    if let Some(claim) = Claim::read(&admin).filter(|claim| claim.counts(head.as_deref())) {
+        // Held to the end of this block, so that only one call finishes it.
+        if claim.branch != *branch || !claim.hold(&admin)? {
             return Err(not_set_aside());
         }
         if !admin.join(SET_ASIDE).exists() {
-            let base = finish_taking(repo, at, &admin, branch, base, reuse_branch)?;
+            let base = finish_taking(repo, at, &admin, branch, claim.base, reuse_branch)?;
             return Ok(worktree(base));
         }
         // Killed before it changed anything: start again, with every check.
@@ -254,19 +335,21 @@ pub(crate) fn take(
     };
     let before = git_ok(at, &["rev-parse", "--verify", "HEAD"])?;
 
-    if !claim(&admin, branch, &base)? {
+    let Some(_claim) = Claim::make(&admin, branch, &base)? else {
         return Err(not_set_aside());
-    }
+    };
     // A repeated set-aside killed before it dropped anything.
     forget(&admin.join(SETTING_ASIDE))?;
     forget(&admin.join(SET_ASIDE))?;
     let made = !matches!(source, Some(Source::Local));
-    let switched = switch(repo, at, &admin, branch, &base, source)
+    let checked_out = make_branch(repo, branch, &base, source)
+        .and_then(|()| check_out(repo, at, &admin, branch))
+        .and_then(|()| clean_untracked(at))
         .and_then(|()| run_checkout_hook(at, base.as_str()));
-    if let Err(error) = switched {
+    if let Err(error) = checked_out {
         // Back to set aside, so the folder can still be taken. No hooks run on the way.
         let _ = git(at, &["update-ref", "--no-deref", "HEAD", &before]);
-        let _ = git(at, &["reset", "-q", "--hard", "--no-recurse-submodules"]);
+        let _ = write_files(at);
         let _ = clean_as_set_aside(at, &admin);
         // A branch another process made fails as `BranchExists`, and is not ours.
         if made && !matches!(error, GitError::BranchExists { .. }) {
@@ -279,75 +362,180 @@ pub(crate) fn take(
     Ok(worktree(base))
 }
 
-/// Claims the set-aside worktree for `branch`; false when another caller has or had it.
-fn claim(admin: &Path, branch: &Branch, base: &CommitSha) -> Result<bool, GitError> {
-    static CLAIMS: AtomicU64 = AtomicU64::new(0);
-    let taking = admin.join(TAKING);
-    let nth = CLAIMS.fetch_add(1, Ordering::Relaxed);
-    let own = admin.join(format!("{TAKING}.{}-{nth}", process::id()));
-    let text = format!("{}\n{}\n", branch.as_str(), base.as_str());
-    fs::write(&own, text).map_err(record_failed(&own))?;
-    // Unlike a rename, a link fails when the record is there.
-    let linked = fs::hard_link(&own, &taking);
-    forget(&own)?;
-    match linked {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) => return Err(record_failed(&taking)(e)),
-    }
-    if admin.join(SET_ASIDE).exists() {
-        return Ok(true);
-    }
-    // Another caller took it, start to end, since this one looked.
-    forget(&taking)?;
-    Ok(false)
+/// A take's [`TAKING`] record: the branch and base it claimed the worktree for. Whoever
+/// made or [holds](Claim::hold) it has it locked until this is dropped.
+struct Claim {
+    branch: Branch,
+    base: CommitSha,
+    file: File,
 }
 
-/// Makes `branch` if `source` says it isn't local yet, and switches `at` to it,
-/// writing only the files that differ. The hook is left to [`run_checkout_hook`].
-fn switch(
-    repo: &Path,
-    at: &Path,
-    admin: &Path,
-    branch: &Branch,
-    base: &CommitSha,
-    source: Option<Source>,
-) -> Result<(), GitError> {
-    make_branch(repo, branch, base, source)?;
-    if use_repo_settings(repo, at, admin)? {
-        clear_index_marks(at)?;
-        git_ok(at, &["reset", "-q", "--hard", "--no-recurse-submodules"])?;
+impl Claim {
+    fn read(admin: &Path) -> Option<Self> {
+        let mut file = File::open(admin.join(TAKING)).ok()?;
+        let mut text = String::new();
+        file.read_to_string(&mut text).ok()?;
+        let (branch, base) = text.trim_end().split_once('\n')?;
+        Some(Self {
+            branch: Branch::new(branch),
+            base: CommitSha::new(base),
+            file,
+        })
     }
+
+    /// Claims the set-aside worktree for `branch`; none when another caller has or had it.
+    fn make(admin: &Path, branch: &Branch, base: &CommitSha) -> Result<Option<Self>, GitError> {
+        static CLAIMS: AtomicU64 = AtomicU64::new(0);
+        let taking = admin.join(TAKING);
+        let nth = CLAIMS.fetch_add(1, Ordering::Relaxed);
+        let own = admin.join(format!("{TAKING}.{}-{nth}", process::id()));
+        let mut file = File::create(&own).map_err(record_failed(&own))?;
+        let text = format!("{}\n{}\n", branch.as_str(), base.as_str());
+        file.write_all(text.as_bytes())
+            .map_err(record_failed(&own))?;
+        // Locked before it can be seen.
+        lock(&file, &own)?;
+        // Unlike a rename, a link fails when the record is there.
+        let linked = fs::hard_link(&own, &taking);
+        forget(&own)?;
+        match linked {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+            Err(e) => return Err(record_failed(&taking)(e)),
+        }
+        if admin.join(SET_ASIDE).exists() {
+            return Ok(Some(Self {
+                branch: branch.clone(),
+                base: base.clone(),
+                file,
+            }));
+        }
+        // Another caller took it, start to end, since this one looked.
+        forget(&taking)?;
+        Ok(None)
+    }
+
+    /// Whether it counts in a worktree with HEAD on `head`. On another branch, the
+    /// worktree is that branch's and the claim came too late.
+    fn counts(&self, head: Option<&str>) -> bool {
+        head.is_none_or(|on| on == full_name(&self.branch))
+    }
+
+    /// Locks it; false when the take that made it still runs, or has ended since.
+    fn hold(&self, admin: &Path) -> Result<bool, GitError> {
+        let taking = admin.join(TAKING);
+        if !lock(&self.file, &taking)? {
+            return Ok(false);
+        }
+        let own = self.file.metadata().map_err(record_failed(&taking))?;
+        Ok(fs::metadata(&taking).is_ok_and(|now| (now.dev(), now.ino()) == (own.dev(), own.ino())))
+    }
+}
+
+/// Locks `file` until it is closed; false when someone else has it locked.
+fn lock(file: &File, path: &Path) -> Result<bool, GitError> {
+    match file.try_lock() {
+        Ok(()) => Ok(true),
+        Err(TryLockError::WouldBlock) => Ok(false),
+        // A disk without locks: as if each take that is there had been cut short.
+        Err(TryLockError::Error(e)) if e.kind() == io::ErrorKind::Unsupported => Ok(true),
+        Err(TryLockError::Error(e)) => Err(record_failed(path)(e)),
+    }
+}
+
+/// Points HEAD of `at` at `branch`, which exists, and writes the files that differ. No
+/// hook runs: that is left to [`run_checkout_hook`].
+fn check_out(repo: &Path, at: &Path, admin: &Path, branch: &Branch) -> Result<(), GitError> {
+    if let Some(holder) = held_by_another(repo, branch, at) {
+        return Err(GitError::BranchInUse {
+            branch: branch.clone(),
+            at: holder.path,
+            prunable: holder.prunable,
+        });
+    }
+    use_repo_settings(repo, at, admin)?;
+    git_ok(at, &["symbolic-ref", "HEAD", &full_name(branch)])?;
+    // A sparse checkout marks the files it leaves out.
+    clear_index_marks(at)?;
     refresh(at)?;
-    let args = [
-        "-c",
-        "core.hooksPath=/dev/null",
-        "switch",
-        "--quiet",
-        "--no-guess",
-        "--no-recurse-submodules",
-        branch.as_str(),
-    ];
-    let run = git(at, &args)?;
-    if run.success {
-        return clean_untracked(at);
-    }
-    let args: Vec<&OsStr> = args.iter().map(OsStr::new).collect();
-    Err(worktree_add_failed(branch, &args, run.stderr))
+    write_files(at)
 }
 
-/// Runs the repo's `post-checkout` hook as `worktree add` does: an all-zero old commit
-/// tells it the worktree is new, and so has nothing of its own set up.
-fn run_checkout_hook(at: &Path, commit: &str) -> Result<(), GitError> {
-    let none = "0".repeat(commit.len());
-    let args = ["hook", "run", "--ignore-missing", "post-checkout", "--"];
-    git_ok(at, &[&args[..], &[&none, commit, "1"]].concat())?;
+/// Makes the index and the tracked files match HEAD. Writes only the files that differ,
+/// unless the `.gitattributes` do: those change how a file is written, and git doesn't
+/// look again at one whose content is the same.
+fn write_files(at: &Path) -> Result<(), GitError> {
+    // Against the index, which says what is checked out, also after a call cut short.
+    let attributes = [
+        "diff",
+        "--cached",
+        "--quiet",
+        "HEAD",
+        "--",
+        ":(glob)**/.gitattributes",
+    ];
+    if !git(at, &attributes)?.success {
+        // Removes every tracked file, so that all are written.
+        let nothing = git_ok(at, &["hash-object", "-t", "tree", "/dev/null"])?;
+        git_ok(at, &["read-tree", "--reset", "-u", &nothing])?;
+    }
+    git_ok(at, &["reset", "-q", "--hard", "--no-recurse-submodules"])?;
     Ok(())
 }
 
+/// Runs the repo's `post-checkout` hooks as `worktree add` does: an all-zero old commit
+/// tells them the worktree is new, and so has nothing of its own set up.
+fn run_checkout_hook(at: &Path, commit: &str) -> Result<(), GitError> {
+    let none = "0".repeat(commit.len());
+    let hook_args = [none.as_str(), commit, "1"];
+    // Only hooks set in the config need `git hook run`: it gives a hook a `GIT_DIR` that
+    // `worktree add` doesn't, and git before 2.36 has no such command.
+    if git(at, &["config", "--get-regexp", r"^hook\..*\.command$"])?.success {
+        let args = [
+            "-c",
+            "core.hooksPath=/dev/null",
+            "hook",
+            "run",
+            "--ignore-missing",
+            "post-checkout",
+            "--",
+        ];
+        git_ok(at, &[&args[..], &hook_args].concat())?;
+    }
+    let hook = at.join(git_ok(
+        at,
+        &["rev-parse", "--git-path", "hooks/post-checkout"],
+    )?);
+    let runs = fs::metadata(&hook)
+        .is_ok_and(|hook| hook.is_file() && hook.permissions().mode() & 0o111 != 0);
+    if !runs {
+        return Ok(());
+    }
+    let failed = |stderr| GitError::Failed {
+        command: "post-checkout hook".to_owned(),
+        stderr,
+    };
+    let mut command = Command::new(&hook);
+    command
+        .args(hook_args)
+        .current_dir(at)
+        .env("GIT_PREFIX", "");
+    let output = match run(&mut command, &[]) {
+        Ok(output) => output,
+        // It is the hook that could not be started, not git.
+        Err(GitError::GitMissing { source }) => return Err(failed(source.to_string())),
+        Err(error) => return Err(error),
+    };
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(failed(stderr.trim().to_owned()))
+}
+
 /// Gives the worktree the settings `worktree add` would: the repo's own sparse checkout
-/// and `git config --worktree`, not what the finished patch set. Whether any changed.
-fn use_repo_settings(repo: &Path, at: &Path, admin: &Path) -> Result<bool, GitError> {
+/// and `git config --worktree`, not what the finished patch set.
+fn use_repo_settings(repo: &Path, at: &Path, admin: &Path) -> Result<(), GitError> {
     let from = PathBuf::from(git_ok(repo, &["rev-parse", "--absolute-git-dir"])?);
     let is_on = |name: &str| {
         git(repo, &["config", "--type=bool", "--get", name])
@@ -366,9 +554,8 @@ fn use_repo_settings(repo: &Path, at: &Path, admin: &Path) -> Result<bool, GitEr
     } else {
         None
     };
-    let sparse_changed = put(&admin.join("info/sparse-checkout"), sparse.as_deref())?;
-    let config_changed = put(&admin.join("config.worktree"), config.as_deref())?;
-    Ok(sparse_changed || config_changed)
+    put(&admin.join("info/sparse-checkout"), sparse.as_deref())?;
+    put(&admin.join("config.worktree"), config.as_deref())
 }
 
 /// `config` without the settings that say where the main checkout is.
@@ -397,20 +584,15 @@ fn read_if_there(path: &Path) -> Result<Option<Vec<u8>>, GitError> {
     }
 }
 
-/// Makes the file `path` hold `bytes`, or not be there; whether that changed it.
-fn put(path: &Path, bytes: Option<&[u8]>) -> Result<bool, GitError> {
-    if read_if_there(path)?.as_deref() == bytes {
-        return Ok(false);
-    }
+/// Makes the file `path` hold `bytes`, or not be there.
+fn put(path: &Path, bytes: Option<&[u8]>) -> Result<(), GitError> {
     let Some(bytes) = bytes else {
-        forget(path)?;
-        return Ok(true);
+        return forget(path);
     };
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(record_failed(path))?;
     }
-    record(path, bytes)?;
-    Ok(true)
+    record(path, bytes)
 }
 
 fn make_branch(
@@ -457,12 +639,6 @@ fn finish_taking(
             branch: branch.clone(),
             stderr: String::new(),
         });
-    } else if let Some(holder) = held_by_another(repo, branch, at) {
-        return Err(GitError::BranchInUse {
-            branch: branch.clone(),
-            at: holder.path,
-            prunable: holder.prunable,
-        });
     }
     // An existing branch may have moved since.
     let base = if reuse_branch {
@@ -471,11 +647,7 @@ fn finish_taking(
         base
     };
     forget_git_locks(admin)?;
-    use_repo_settings(repo, at, admin)?;
-    git_ok(at, &["symbolic-ref", "HEAD", &full_name(branch)])?;
-    // Also when the settings didn't change just now: the killed call may have changed them.
-    clear_index_marks(at)?;
-    git_ok(at, &["reset", "-q", "--hard", "--no-recurse-submodules"])?;
+    check_out(repo, at, admin, branch)?;
     clean_as_set_aside(at, admin)?;
     run_checkout_hook(at, base.as_str())?;
     forget(&admin.join(SETTING_ASIDE))?;
@@ -522,16 +694,6 @@ fn head_branch(at: &Path) -> Result<Option<String>, GitError> {
 
 fn full_name(branch: &Branch) -> String {
     format!("refs/heads/{}", branch.as_str())
-}
-
-/// The branch and base of a take that hasn't finished, in a worktree with HEAD on `head`.
-fn taking(admin: &Path, head: Option<&str>) -> Option<(Branch, CommitSha)> {
-    let text = fs::read_to_string(admin.join(TAKING)).ok()?;
-    let (branch, base) = text.trim_end().split_once('\n')?;
-    let branch = Branch::new(branch);
-    // On another branch, the worktree is that branch's and the claim came too late.
-    let counts = head.is_none_or(|on| on == full_name(&branch));
-    counts.then(|| (branch, CommitSha::new(base)))
 }
 
 fn record_failed(path: &Path) -> impl FnOnce(io::Error) -> GitError {
@@ -659,7 +821,7 @@ fn refresh(at: &Path) -> Result<(), GitError> {
 
 /// Empties each checked-out submodule: `clean` and `reset` leave what is in them.
 /// `submodule deinit` would change the config the main checkout shares.
-fn empty_submodules(at: &Path, kept: &[PathBuf]) -> Result<(), GitError> {
+fn empty_submodules(at: &Path) -> Result<(), GitError> {
     for entry in listed(at, &["ls-files", "--stage", "-z"])? {
         // `160000 <sha> <stage>\t<path>` is a submodule.
         let Some(tab) = entry.iter().position(|&byte| byte == b'\t') else {
@@ -671,7 +833,7 @@ fn empty_submodules(at: &Path, kept: &[PathBuf]) -> Result<(), GitError> {
         let relative = PathBuf::from(OsString::from_vec(entry[tab + 1..].to_vec()));
         let folder = at.join(&relative);
         let is_folder = fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir());
-        if !is_folder || kept.iter().any(|path| path.starts_with(&relative)) {
+        if !is_folder {
             continue;
         }
         fs::remove_dir_all(&folder)

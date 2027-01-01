@@ -84,10 +84,12 @@ pub trait Git {
     /// give it to another branch: detaches HEAD, deletes `branch` unless `keep_branch`,
     /// drops every tracked change, including ones an index mark hides, and removes
     /// everything untracked or ignored except the `kept` paths, which match from the
-    /// worktree's root. Uncommitted or untracked files and a lock are refused
+    /// worktree's root. Nothing inside a submodule is kept. Uncommitted or untracked files and a lock are refused
     /// ([`GitError::Unfinished`]); commits are the caller's question, asked with
     /// [`Git::unfinished_work`] as before a removal. Returns the other worktree that has
-    /// `branch` checked out, which is then kept. Harmless to repeat (D11).
+    /// `branch` checked out, which is then kept. Harmless to repeat (D11): once it is set
+    /// aside, a repeat changes nothing, not even what was kept, and a worktree taken
+    /// meanwhile is refused ([`GitError::NotTheWorktree`]).
     fn set_aside_worktree(
         &self,
         repo: &Path,
