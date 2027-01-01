@@ -139,7 +139,6 @@ impl Setting {
 }
 
 #[test]
-#[ignore = "qa: an open `git am` survives set-aside, and every take then fails"]
 fn qa_a_failed_git_am_does_not_make_the_worktree_untakeable() {
     let s = Setting::new().unwrap();
     // A patch that doesn't apply: git leaves the files clean and the `am` open.
@@ -160,7 +159,6 @@ fn qa_a_failed_git_am_does_not_make_the_worktree_untakeable() {
 }
 
 #[test]
-#[ignore = "qa: the next branch misses the files a sparse checkout left out"]
 fn qa_a_sparse_checkout_does_not_reach_the_next_branch() {
     let s = Setting::new().unwrap();
     git(&s.at, &["sparse-checkout", "set", "nothing"]).unwrap();
@@ -173,7 +171,6 @@ fn qa_a_sparse_checkout_does_not_reach_the_next_branch() {
 }
 
 #[test]
-#[ignore = "qa: kept output the new branch does not ignore shows up as its untracked files"]
 fn qa_kept_output_the_new_branch_does_not_ignore_is_not_its_change() {
     let s = Setting::new().unwrap();
     // The finished patch is the one that began ignoring `out`.
@@ -189,7 +186,6 @@ fn qa_kept_output_the_new_branch_does_not_ignore_is_not_its_change() {
 }
 
 #[test]
-#[ignore = "qa: finishing a take checks out a branch another worktree holds"]
 fn qa_finishing_a_take_respects_another_worktree_on_the_branch() {
     let s = Setting::new().unwrap();
     git(&s.repo, &["branch", "feature"]).unwrap();
@@ -210,7 +206,6 @@ fn qa_finishing_a_take_respects_another_worktree_on_the_branch() {
 }
 
 #[test]
-#[ignore = "qa: setting aside a cut-short take deletes a branch the take did not make"]
 fn qa_setting_aside_a_cut_short_take_keeps_a_branch_someone_else_made() {
     let s = Setting::new().unwrap();
     let base = git(&s.repo, &["rev-parse", "HEAD"]).unwrap();
@@ -580,7 +575,6 @@ fn copy(from: &Path, into: &Path) -> Setup<()> {
 }
 
 #[test]
-#[ignore = "qa: the fake still takes a worktree that was removed"]
 fn qa_the_fake_forgets_a_removed_worktree_it_set_aside() {
     let fake = FakeGit::new();
     let (repo, at) = (Path::new("/repo"), Path::new("/wt"));
@@ -598,7 +592,6 @@ fn qa_the_fake_forgets_a_removed_worktree_it_set_aside() {
 }
 
 #[test]
-#[ignore = "qa: the fake makes a new branch over a kept one and never deletes it"]
 fn qa_the_fake_treats_a_kept_branch_as_git_does() {
     let fake = FakeGit::new();
     let (repo, at, one) = (Path::new("/repo"), Path::new("/wt"), b("pb/one"));

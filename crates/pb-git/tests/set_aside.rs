@@ -1,8 +1,10 @@
 //! Setting a worktree aside and taking it again, against real temp repos (#555).
 
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Barrier;
 use std::time::{Duration, SystemTime};
 
 use pb_core::Branch;
@@ -91,6 +93,24 @@ impl Setting {
 
     fn head(&self) -> Setup<String> {
         git(&self.at, &["rev-parse", "--abbrev-ref", "HEAD"])
+    }
+
+    fn hook(&self, body: &str) -> Setup<PathBuf> {
+        let hook = self.repo.join(".git/hooks/post-checkout");
+        write(&self.repo, ".git/hooks/post-checkout", body)?;
+        fs::set_permissions(&hook, fs::Permissions::from_mode(0o755))?;
+        Ok(hook)
+    }
+
+    /// The state a take for `branch` leaves when it is killed right after its claim.
+    fn cut_take_short(&self, branch: &str) -> Setup<()> {
+        let base = git(&self.repo, &["rev-parse", "HEAD"])?;
+        fs::remove_file(self.admin_file("patchbay-set-aside")?)?;
+        fs::write(
+            self.admin_file("patchbay-taking")?,
+            format!("{branch}\n{base}\n"),
+        )?;
+        Ok(())
     }
 
     fn admin_file(&self, name: &str) -> Setup<PathBuf> {
@@ -363,7 +383,6 @@ fn taking_twice_gives_the_same_worktree() {
 
 #[test]
 fn a_failing_checkout_hook_leaves_the_worktree_set_aside() {
-    use std::os::unix::fs::PermissionsExt;
     let s = Setting::new().unwrap();
     s.set_aside(&[]).unwrap();
     let hook = s.repo.join(".git/hooks/post-checkout");
@@ -433,4 +452,292 @@ fn the_fake_takes_only_what_it_set_aside() {
     assert!(matches!(early, GitError::NotSetAside { .. }), "{early:?}");
     assert_eq!(taken, again);
     assert!(!fake.branch_exists(repo, &one()).unwrap());
+}
+
+/// Makes setting `s` aside fail while it removes ignored files; gives the folder to
+/// make writable again.
+fn fail_while_cleaning(s: &Setting) -> Setup<PathBuf> {
+    write(&s.at, "node_modules/stuck/f", "x")?;
+    let stuck = s.at.join("node_modules/stuck");
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555))?;
+    let failed = s.set_aside(&[]);
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755))?;
+    assert!(matches!(failed, Err(GitError::Failed { .. })), "{failed:?}");
+    Ok(stuck)
+}
+
+#[test]
+fn edits_made_after_setting_aside_failed_are_refused() {
+    for (file, text) in [("same.txt", "mine\n"), ("new.txt", "mine\n")] {
+        let s = Setting::new().unwrap();
+        fail_while_cleaning(&s).unwrap();
+        write(&s.at, file, text).unwrap();
+
+        let err = s.set_aside(&[]).unwrap_err();
+
+        assert!(matches!(err, GitError::Unfinished { .. }), "{err:?}");
+        assert_eq!(fs::read_to_string(s.at.join(file)).unwrap(), text);
+    }
+}
+
+#[test]
+fn setting_aside_that_failed_is_finished_by_a_repeat() {
+    let s = Setting::new().unwrap();
+    fail_while_cleaning(&s).unwrap();
+
+    s.set_aside(&[]).unwrap();
+
+    assert!(!s.exists("node_modules"));
+    s.take("pb/two").unwrap();
+}
+
+#[test]
+fn a_half_removed_folder_that_ignored_itself_is_finished() {
+    let s = Setting::new().unwrap();
+    // Like a Python venv: its own `.gitignore` is what ignores it.
+    write(&s.at, "venv/.gitignore", "*\n").unwrap();
+    write(&s.at, "venv/lib/f", "x").unwrap();
+    let lib = s.at.join("venv/lib");
+    fs::set_permissions(&lib, fs::Permissions::from_mode(0o555)).unwrap();
+    s.set_aside(&[]).unwrap_err();
+    fs::set_permissions(&lib, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(!s.exists("venv/.gitignore"));
+
+    s.set_aside(&[]).unwrap();
+
+    assert!(!s.exists("venv"));
+}
+
+#[test]
+fn edits_made_after_a_locked_index_stopped_setting_aside_are_refused() {
+    let s = Setting::new().unwrap();
+    let lock = s.admin_file("index.lock").unwrap();
+    fs::write(&lock, "").unwrap();
+    s.set_aside(&[]).unwrap_err();
+    assert!(lock.exists());
+    fs::remove_file(&lock).unwrap();
+    write(&s.at, "same.txt", "mine\n").unwrap();
+
+    let err = s.set_aside(&[]).unwrap_err();
+
+    assert!(matches!(err, GitError::Unfinished { .. }), "{err:?}");
+    assert_eq!(fs::read_to_string(s.at.join("same.txt")).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_head_lock_left_by_a_killed_git_does_not_stop_a_repeat() {
+    let s = Setting::new().unwrap();
+    git(&s.at, &["checkout", "-q", "--detach"]).unwrap();
+    fs::write(s.admin_file("patchbay-setting-aside").unwrap(), "").unwrap();
+    fs::write(s.admin_file("HEAD.lock").unwrap(), "").unwrap();
+    s.set_aside(&[]).unwrap();
+
+    s.cut_take_short("pb/two").unwrap();
+    fs::write(s.admin_file("HEAD.lock").unwrap(), "").unwrap();
+    s.take("pb/two").unwrap();
+
+    assert_eq!(s.head().unwrap(), "pb/two");
+}
+
+#[test]
+fn only_one_of_two_takes_gets_the_worktree() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    for round in 0..15 {
+        let barrier = Barrier::new(2);
+        let names = [format!("pb/a{round}"), format!("pb/b{round}")];
+        let results = std::thread::scope(|scope| {
+            let (s, barrier) = (&s, &barrier);
+            let takes = names.each_ref().map(|name| {
+                scope.spawn(move || {
+                    barrier.wait();
+                    s.take(name)
+                })
+            });
+            takes.map(|take| take.join().unwrap())
+        });
+
+        let winner = results.iter().position(Result::is_ok).unwrap();
+        let lost = results[1 - winner].as_ref().unwrap_err();
+        assert!(matches!(lost, GitError::NotSetAside { .. }), "{lost:?}");
+        assert_eq!(s.head().unwrap(), names[winner]);
+        let other = Branch::new(&names[1 - winner]);
+        assert!(!GitCli.branch_exists(&s.repo, &other).unwrap());
+        let won = Branch::new(&names[winner]);
+        GitCli
+            .set_aside_worktree(&s.repo, &s.at, &won, false, &[])
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_claim_that_came_too_late_does_not_reach_the_winner() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    s.take("pb/two").unwrap();
+    write(&s.at, "new.txt", "work").unwrap();
+    // The loser was killed before it could withdraw its claim.
+    let base = git(&s.repo, &["rev-parse", "HEAD"]).unwrap();
+    let taking = s.admin_file("patchbay-taking").unwrap();
+    fs::write(taking, format!("pb/three\n{base}\n")).unwrap();
+
+    let err = s.take("pb/three").unwrap_err();
+
+    assert!(matches!(err, GitError::NotSetAside { .. }), "{err:?}");
+    assert!(s.exists("new.txt"));
+    assert_eq!(s.head().unwrap(), "pb/two");
+    fs::remove_file(s.at.join("new.txt")).unwrap();
+    GitCli
+        .set_aside_worktree(&s.repo, &s.at, &Branch::new("pb/two"), false, &[])
+        .unwrap();
+    s.take("pb/three").unwrap();
+}
+
+#[test]
+fn a_claim_killed_before_it_began_drops_no_edits() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    let base = git(&s.repo, &["rev-parse", "HEAD"]).unwrap();
+    let taking = s.admin_file("patchbay-taking").unwrap();
+    fs::write(taking, format!("pb/two\n{base}\n")).unwrap();
+    write(&s.at, "same.txt", "mine\n").unwrap();
+
+    let err = s.take("pb/two").unwrap_err();
+
+    assert!(matches!(err, GitError::NotSetAside { .. }), "{err:?}");
+    assert_eq!(fs::read_to_string(s.at.join("same.txt")).unwrap(), "mine\n");
+    git(&s.at, &["checkout", "-q", "--", "same.txt"]).unwrap();
+    s.take("pb/two").unwrap();
+}
+
+/// Writes `setup.log` only for a new worktree, as git tells a hook by an all-zero old commit.
+const SETS_UP_NEW_WORKTREES: &str =
+    "#!/bin/sh\ncase $1 in *[!0]*) ;; *) echo \"$2 $3\" > setup.log ;; esac\n";
+
+#[test]
+fn a_hook_that_sets_up_new_worktrees_runs_on_a_take() {
+    let s = Setting::new().unwrap();
+    s.hook(SETS_UP_NEW_WORKTREES).unwrap();
+    s.set_aside(&[]).unwrap();
+
+    let taken = s.take("pb/two").unwrap();
+
+    let said = fs::read_to_string(s.at.join("setup.log")).unwrap();
+    assert_eq!(said, format!("{} 1\n", taken.base.as_str()));
+}
+
+#[test]
+fn a_hook_that_sets_up_new_worktrees_runs_when_a_take_is_finished() {
+    let s = Setting::new().unwrap();
+    s.hook(SETS_UP_NEW_WORKTREES).unwrap();
+    s.set_aside(&[]).unwrap();
+    s.cut_take_short("pb/two").unwrap();
+
+    s.take("pb/two").unwrap();
+
+    assert!(s.exists("setup.log"));
+}
+
+#[test]
+fn files_a_hook_makes_stay_and_those_of_a_failed_one_go() {
+    let s = Setting::new().unwrap();
+    write(&s.at, "target/app", "x").unwrap();
+    s.set_aside(&["target"]).unwrap();
+    s.hook("#!/bin/sh\necho x > made.txt\necho x > made.log\nexit 1\n")
+        .unwrap();
+    s.take("pb/two").unwrap_err();
+    assert!(!s.exists("made.txt"));
+    assert!(!s.exists("made.log"));
+    assert!(s.exists("target/app"));
+
+    s.hook("#!/bin/sh\necho x > made.txt\n").unwrap();
+    s.take("pb/two").unwrap();
+
+    assert!(s.exists("made.txt"));
+    assert!(s.exists("target/app"));
+}
+
+#[test]
+fn a_take_ends_a_set_aside_that_was_cut_short_before_it_began() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    // A repeat killed before it dropped anything.
+    fs::write(s.admin_file("patchbay-setting-aside").unwrap(), "").unwrap();
+
+    s.take("pb/two").unwrap();
+    git(&s.at, &["checkout", "-q", "--detach"]).unwrap();
+    write(&s.at, "same.txt", "mine\n").unwrap();
+
+    let err = GitCli
+        .set_aside_worktree(&s.repo, &s.at, &Branch::new("pb/two"), false, &[])
+        .unwrap_err();
+    assert!(matches!(err, GitError::Unfinished { .. }), "{err:?}");
+    assert_eq!(fs::read_to_string(s.at.join("same.txt")).unwrap(), "mine\n");
+}
+
+#[test]
+fn a_repeat_keeps_a_branch_made_since() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    git(&s.repo, &["branch", "pb/one"]).unwrap();
+
+    s.set_aside(&[]).unwrap();
+
+    assert!(GitCli.branch_exists(&s.repo, &one()).unwrap());
+}
+
+#[test]
+fn a_sparse_repo_gives_a_taken_worktree_its_own_sparse_checkout() {
+    let s = Setting::new().unwrap();
+    commit(&s.repo, "in/f", "x").unwrap();
+    commit(&s.repo, "out/f", "x").unwrap();
+    // The finished patch asked for another part of the repo than the repo has now.
+    git(&s.at, &["merge", "-q", "main"]).unwrap();
+    git(&s.at, &["sparse-checkout", "set", "out"]).unwrap();
+    git(&s.repo, &["sparse-checkout", "set", "in"]).unwrap();
+    s.set_aside(&[]).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    let fresh = s.repo.with_file_name("fresh");
+    GitCli
+        .create_worktree(&s.repo, &Branch::new("pb/fresh"), &fresh)
+        .unwrap();
+    for (file, there) in [("in/f", true), ("out/f", false), ("same.txt", true)] {
+        assert_eq!(fresh.join(file).exists(), there, "fresh {file}");
+        assert_eq!(s.exists(file), there, "{file}");
+    }
+    assert_eq!(git(&s.at, &["status", "--porcelain"]).unwrap(), "");
+}
+
+#[test]
+fn the_finished_patchs_own_git_config_does_not_reach_the_next_branch() {
+    let s = Setting::new().unwrap();
+    git(&s.repo, &["config", "extensions.worktreeConfig", "true"]).unwrap();
+    git(&s.repo, &["config", "--worktree", "patchbay.repo", "yes"]).unwrap();
+    git(&s.at, &["config", "--worktree", "core.hooksPath", "/nope"]).unwrap();
+    s.set_aside(&[]).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    assert!(git(&s.at, &["config", "core.hooksPath"]).is_err());
+    assert_eq!(git(&s.at, &["config", "patchbay.repo"]).unwrap(), "yes");
+}
+
+#[test]
+fn finishing_a_take_gives_the_tip_the_branch_has_now() {
+    let s = Setting::new().unwrap();
+    git(&s.repo, &["branch", "feature"]).unwrap();
+    s.set_aside(&[]).unwrap();
+    s.cut_take_short("feature").unwrap();
+    git(&s.repo, &["checkout", "-q", "feature"]).unwrap();
+    commit(&s.repo, "feature.txt", "f").unwrap();
+    git(&s.repo, &["checkout", "-q", "main"]).unwrap();
+
+    let taken = GitCli
+        .take_worktree(&s.repo, &Branch::new("feature"), &s.at, true)
+        .unwrap();
+
+    let tip = git(&s.repo, &["rev-parse", "feature"]).unwrap();
+    assert_eq!(taken.base.as_str(), tip);
 }
