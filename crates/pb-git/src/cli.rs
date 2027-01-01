@@ -187,6 +187,27 @@ impl Git for GitCli {
         })
     }
 
+    fn set_aside_worktree(
+        &self,
+        _repo: &Path,
+        _at: &Path,
+        _branch: &Branch,
+        _keep_branch: bool,
+        _kept: &[PathBuf],
+    ) -> Result<Option<PathBuf>, GitError> {
+        todo!()
+    }
+
+    fn take_worktree(
+        &self,
+        _repo: &Path,
+        _branch: &Branch,
+        _at: &Path,
+        _reuse_branch: bool,
+    ) -> Result<Worktree, GitError> {
+        todo!()
+    }
+
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError> {
         branch_exists(repo, branch)
     }

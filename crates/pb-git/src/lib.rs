@@ -79,6 +79,36 @@ pub trait Git {
         workdirs: &Path,
     ) -> Result<Removed, GitError>;
 
+    /// Sets the finished worktree `at` of `repo` aside, so that [`Git::take_worktree`] can
+    /// give it to another branch: detaches HEAD, deletes `branch` unless `keep_branch`,
+    /// drops every tracked change, including ones an index mark hides, and removes
+    /// everything untracked or ignored except the `kept` paths, which match from the
+    /// worktree's root. Uncommitted or untracked files and a lock are refused
+    /// ([`GitError::Unfinished`]); commits are the caller's question, asked with
+    /// [`Git::unfinished_work`] as before a removal. Returns the other worktree that has
+    /// `branch` checked out, which is then kept. Harmless to repeat (D11).
+    fn set_aside_worktree(
+        &self,
+        repo: &Path,
+        at: &Path,
+        branch: &Branch,
+        keep_branch: bool,
+        kept: &[PathBuf],
+    ) -> Result<Option<PathBuf>, GitError>;
+
+    /// Gives the set-aside worktree `at` to `branch`, with the base and result that
+    /// [`Git::checkout_worktree`] (`reuse_branch`) or [`Git::create_worktree`] would give.
+    /// Only files that differ are written. A folder that is not a set-aside, clean,
+    /// detached worktree of `repo` is refused ([`GitError::NotSetAside`]). Harmless to
+    /// repeat (D11).
+    fn take_worktree(
+        &self,
+        repo: &Path,
+        branch: &Branch,
+        at: &Path,
+        reuse_branch: bool,
+    ) -> Result<Worktree, GitError>;
+
     /// Whether `repo` has a local branch named `branch`; `NotARepo` when
     /// `repo` isn't in a git repository.
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError>;

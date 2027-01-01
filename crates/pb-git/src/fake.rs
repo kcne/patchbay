@@ -107,6 +107,27 @@ impl Git for FakeGit {
         Ok(Removed::All)
     }
 
+    fn set_aside_worktree(
+        &self,
+        _repo: &Path,
+        _at: &Path,
+        _branch: &Branch,
+        _keep_branch: bool,
+        _kept: &[PathBuf],
+    ) -> Result<Option<PathBuf>, GitError> {
+        todo!()
+    }
+
+    fn take_worktree(
+        &self,
+        _repo: &Path,
+        _branch: &Branch,
+        _at: &Path,
+        _reuse_branch: bool,
+    ) -> Result<Worktree, GitError> {
+        todo!()
+    }
+
     /// Only the branches it created exist.
     fn branch_exists(&self, _repo: &Path, branch: &Branch) -> Result<bool, GitError> {
         let created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
