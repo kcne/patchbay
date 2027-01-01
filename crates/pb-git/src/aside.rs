@@ -17,6 +17,7 @@
 //!   runs is told from one that was cut short.
 //! - [`KEPT`]: the paths kept when it was last set aside, for cleaning up after a hook.
 
+use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Write};
@@ -135,11 +136,11 @@ pub(crate) fn set_aside(
     clean_untracked(at)?;
     forget_restore_index(&admin)?;
 
-    // The branch goes only if it can't be someone else's: made after this worktree was
-    // set aside, or before a take that was cut short could make it.
+    // Someone else may have made the branch before a take that was cut short could. With
+    // no take, HEAD was on it, or an earlier call cut short had just detached it.
     let not_ours = match &claim {
         Some(claim) => branch_exists(repo, branch)? && tip_of(repo, branch)? != claim.base,
-        None => is_set_aside,
+        None => false,
     };
     let in_use = if keep_branch {
         None
@@ -149,8 +150,11 @@ pub(crate) fn set_aside(
         delete_branch(repo, branch)?
     };
     advance(&admin.join(SETTING_ASIDE), &admin.join(SET_ASIDE))?;
-    // Last, so that a repeat still knows whose the branch is.
-    forget(&admin.join(TAKING))?;
+    if claim.is_some() {
+        // Last, so that a repeat still knows whose the branch is. With no claim, one that
+        // is there now is a new take's.
+        forget(&admin.join(TAKING))?;
+    }
     Ok(in_use)
 }
 
@@ -307,7 +311,14 @@ pub(crate) fn take(
         };
         return Ok(worktree(base));
     }
-    let status = git_ok(at, &["status", "--porcelain=v1", "--untracked-files=all"])?;
+    // Without a lock on the index, which another take may need at this moment.
+    let status = [
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+    ];
+    let status = git_ok(at, &status)?;
     let locked = worktree_entry(repo, at).is_some_and(|entry| entry.locked.is_some());
     if head.is_some() || !status.is_empty() || locked || !admin.join(SET_ASIDE).exists() {
         return Err(not_set_aside());
@@ -515,10 +526,17 @@ fn run_checkout_hook(at: &Path, commit: &str) -> Result<(), GitError> {
         command: "post-checkout hook".to_owned(),
         stderr,
     };
+    // As git does, so that a hook finds the commands that are only there.
+    let mut path = OsString::from(git_ok(at, &["--exec-path"])?);
+    if let Some(inherited) = env::var_os("PATH") {
+        path.push(":");
+        path.push(inherited);
+    }
     let mut command = Command::new(&hook);
     command
         .args(hook_args)
         .current_dir(at)
+        .env("PATH", path)
         .env("GIT_PREFIX", "");
     let output = match run(&mut command, &[]) {
         Ok(output) => output,

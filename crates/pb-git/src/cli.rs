@@ -300,9 +300,17 @@ impl Git for GitCli {
         if !git(at, &["rev-parse", "--git-dir"]).is_ok_and(|run| run.success) {
             return unfinished_work_git_forgot(repo, at, branch);
         }
+        // Only looks: by default a status locks the index and may write it, and a take
+        // that needs it at that moment would fail.
         let status = git_ok(
             at,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
         )?;
         let changed = changed_paths(&status);
         let (commits, tip) = commits_no_other_ref_has(at, branch, true)?;

@@ -408,7 +408,7 @@ The commit a worktree's branch was at when the worktree was created: the repo's 
 Code: `Worktree::base`, a `CommitSha`. _Avoid:_ parent, origin.
 
 **Set-aside workdir**
-A finished patch's worktree that Patchbay kept for another branch: HEAD detached, no changes, and nothing untracked or ignored but the paths the repo names to keep, such as its build output. Setting it aside refuses uncommitted files and a lock; taking it writes only the files that differ.
+A finished patch's worktree that Patchbay kept for another branch: HEAD detached, no changes, and nothing untracked or ignored but the paths the repo names to keep, such as its build output. Setting it aside refuses uncommitted files and a lock; taking it writes only the files that differ, or every tracked file when a `.gitattributes` does.
 Code: `Git::set_aside_worktree`, `Git::take_worktree`, `GitError::NotSetAside`. _Avoid:_ warm folder, free folder, pooled or parked worktree.
 
 **Branch**
