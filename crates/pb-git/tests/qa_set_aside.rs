@@ -605,3 +605,398 @@ fn qa_the_fake_treats_a_kept_branch_as_git_does() {
     fake.set_aside_worktree(repo, at, &one, false, &[]).unwrap();
     assert!(!fake.branch_exists(repo, &one).unwrap());
 }
+
+#[test]
+#[ignore = "qa: a kept path in a self-ignoring folder makes the worktree untakeable"]
+fn qa_a_kept_path_in_a_folder_that_ignores_itself_leaves_a_takeable_worktree() {
+    let s = Setting::new().unwrap();
+    // As a Python venv, ruff and pytest do: the folder's own `.gitignore` hides it.
+    write(&s.at, ".venv/.gitignore", "*\n").unwrap();
+    write(&s.at, ".venv/lib/f", "x").unwrap();
+    s.set_aside("pb/one", &[".venv/lib"]).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    s.assert_like_new("pb/two").unwrap();
+}
+
+#[test]
+fn qa_a_change_to_a_tracked_file_in_an_ignored_folder_is_refused_after_a_failed_set_aside() {
+    let s = Setting::new().unwrap();
+    commit(&s.at, "target/config", "tracked\n").unwrap();
+    write(&s.at, "target/stuck/f", "x").unwrap();
+    let stuck = s.at.join("target/stuck");
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o555)).unwrap();
+    s.set_aside("pb/one", &[]).unwrap_err();
+    fs::set_permissions(&stuck, fs::Permissions::from_mode(0o755)).unwrap();
+    write(&s.at, "target/config", "mine\n").unwrap();
+
+    let err = s.set_aside("pb/one", &[]).unwrap_err();
+
+    assert!(matches!(err, GitError::Unfinished { .. }), "{err:?}");
+    assert_eq!(
+        fs::read_to_string(s.at.join("target/config")).unwrap(),
+        "mine\n"
+    );
+}
+
+#[test]
+fn qa_a_file_the_new_branch_tracks_replaces_a_kept_folder_and_the_other_way_round() {
+    let s = Setting::new().unwrap();
+    write(&s.at, "target/deep/app", "x").unwrap();
+    write(&s.at, "x.log", "x").unwrap();
+    s.set_aside("pb/one", &["target", "x.log"]).unwrap();
+    commit(&s.repo, "target", "a file").unwrap();
+    commit(&s.repo, "x.log/f", "in a folder").unwrap();
+
+    s.take("pb/two").unwrap();
+
+    s.assert_like_new("pb/two").unwrap();
+}
+
+#[test]
+#[ignore = "qa: changed .gitattributes don't reach files with the same blob"]
+fn qa_new_gitattributes_apply_to_files_whose_blob_did_not_change() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    commit(&s.repo, ".gitattributes", "same.txt text eol=crlf\n").unwrap();
+
+    s.take("pb/two").unwrap();
+
+    s.assert_like_new("pb/two").unwrap();
+}
+
+/// What the repo's hook sees: its folder, arguments and git's own variables.
+const SPY: &str = "#!/bin/sh\n\
+    { echo \"$(pwd) $*\"; env | grep '^GIT_' | grep -v '^GIT_EXEC_PATH' | sort; } >> \"$SPY\"\n";
+
+#[test]
+#[ignore = "qa: the hook gets a GIT_DIR on a take that worktree add doesn't set"]
+fn qa_the_hook_sees_on_a_take_what_it_sees_in_a_new_worktree() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    let log = s.root.join("spy");
+    s.hook(&SPY.replace("$SPY", log.to_str().unwrap())).unwrap();
+    s.take("pb/two").unwrap();
+    let taken = fs::read_to_string(&log).unwrap();
+    fs::remove_file(&log).unwrap();
+
+    let fresh = s.root.join("new");
+    GitCli
+        .create_worktree(&s.repo, &b("pb/three"), &fresh)
+        .unwrap();
+
+    let new = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        taken,
+        new.replace(fresh.to_str().unwrap(), s.at.to_str().unwrap())
+    );
+}
+
+#[test]
+#[ignore = "qa: a post-checkout hook from the config runs twice on a take"]
+fn qa_a_hook_from_the_config_runs_once_on_a_take() {
+    let s = Setting::new().unwrap();
+    let log = s.root.join("spy");
+    let script = s.root.join("spy.sh");
+    fs::write(&script, SPY.replace("$SPY", log.to_str().unwrap())).unwrap();
+    let command = format!("sh {}", script.display());
+    git(&s.repo, &["config", "hook.spy.command", &command]).unwrap();
+    git(&s.repo, &["config", "hook.spy.event", "post-checkout"]).unwrap();
+    let fresh = s.root.join("new");
+    GitCli
+        .create_worktree(&s.repo, &b("pb/three"), &fresh)
+        .unwrap();
+    // git before 2.54 knows no hooks from the config.
+    let Ok(new) = fs::read_to_string(&log) else {
+        return;
+    };
+    s.set_aside("pb/one", &[]).unwrap();
+    fs::remove_file(&log).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    let taken = fs::read_to_string(&log).unwrap();
+    assert_eq!(
+        taken,
+        new.replace(fresh.to_str().unwrap(), s.at.to_str().unwrap())
+    );
+}
+
+#[test]
+fn qa_a_hook_that_is_not_executable_does_not_stop_a_take() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    write(&s.repo, ".git/hooks/post-checkout", "#!/bin/sh\nexit 1\n").unwrap();
+
+    s.take("pb/two").unwrap();
+
+    s.assert_like_new("pb/two").unwrap();
+}
+
+#[test]
+fn qa_where_the_repo_says_its_checkout_is_does_not_reach_a_taken_worktree() {
+    let s = Setting::new().unwrap();
+    git(&s.repo, &["config", "extensions.worktreeConfig", "true"]).unwrap();
+    let repo = s.repo.to_str().unwrap();
+    git(&s.repo, &["config", "--worktree", "core.worktree", repo]).unwrap();
+    git(&s.repo, &["config", "--worktree", "core.bare", "false"]).unwrap();
+    write(&s.repo, "same.txt", "the person's edit\n").unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    assert_eq!(
+        git(&s.at, &["rev-parse", "--show-toplevel"]).unwrap(),
+        s.at.to_str().unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(s.repo.join("same.txt")).unwrap(),
+        "the person's edit\n"
+    );
+    s.assert_like_new("pb/two").unwrap();
+}
+
+#[test]
+fn qa_a_worktree_of_a_bare_repo_is_set_aside_and_taken() {
+    let s = Setting::new().unwrap();
+    let bare = s.root.join("bare.git");
+    let bare_arg = bare.to_str().unwrap();
+    let repo = s.repo.to_str().unwrap();
+    git(&s.root, &["clone", "-q", "--bare", repo, bare_arg]).unwrap();
+    // `git sparse-checkout` and `worktree` docs have `core.bare` live here.
+    git(&bare, &["config", "extensions.worktreeConfig", "true"]).unwrap();
+    git(&bare, &["config", "--unset", "core.bare"]).unwrap();
+    git(&bare, &["config", "--worktree", "core.bare", "true"]).unwrap();
+    let at = s.root.join("of-bare");
+    GitCli.create_worktree(&bare, &b("pb/x"), &at).unwrap();
+    write(&at, "target/app", "x").unwrap();
+    GitCli
+        .set_aside_worktree(&bare, &at, &b("pb/x"), false, &["target".into()])
+        .unwrap();
+
+    GitCli.take_worktree(&bare, &b("pb/y"), &at, false).unwrap();
+
+    assert_eq!(git(&at, &["status", "--porcelain"]).unwrap(), "");
+    assert_eq!(
+        git(&at, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap(),
+        "pb/y"
+    );
+    assert!(at.join("target/app").exists());
+}
+
+const LOCAL: [&str; 2] = ["-c", "protocol.file.allow=always"];
+
+/// `s.repo` gets a submodule `vendor`, checked out in `s.at`.
+fn with_submodule(s: &Setting) -> Setup<PathBuf> {
+    let lib = s.root.join("lib");
+    fs::create_dir(&lib)?;
+    git(&lib, &["init", "-q", "-b", "main"])?;
+    commit(&lib, ".gitignore", "target\n")?;
+    commit(&lib, "f", "1\n")?;
+    let url = lib.to_str().ok_or("path")?;
+    git(
+        &s.repo,
+        &[&LOCAL[..], &["submodule", "add", "-q", url, "vendor"]].concat(),
+    )?;
+    git(&s.repo, &["commit", "-q", "-m", "vendor"])?;
+    git(&s.at, &["merge", "-q", "main"])?;
+    update_submodules(&s.at)?;
+    assert!(s.at.join("vendor/f").exists());
+    Ok(lib)
+}
+
+fn update_submodules(at: &Path) -> Setup<()> {
+    git(
+        at,
+        &[&LOCAL[..], &["submodule", "update", "-q", "--init"]].concat(),
+    )
+    .map(drop)
+}
+
+/// The patch in `s.at` moves its submodule to a newer commit, and commits that.
+fn bump_submodule(s: &Setting, lib: &Path) -> Setup<()> {
+    commit(lib, "f", "2\n")?;
+    let vendor = s.at.join("vendor");
+    git(&vendor, &[&LOCAL[..], &["fetch", "-q"]].concat())?;
+    git(&vendor, &["checkout", "-q", "origin/main"])?;
+    git(&s.at, &["commit", "-q", "-am", "bump"]).map(drop)
+}
+
+#[test]
+fn qa_a_submodule_can_be_checked_out_again_after_a_take() {
+    let s = Setting::new().unwrap();
+    let lib = with_submodule(&s).unwrap();
+    bump_submodule(&s, &lib).unwrap();
+    write(&s.at, "vendor/target/app", "x").unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    s.take("pb/two").unwrap();
+    assert_eq!(git(&s.at, &["status", "--porcelain"]).unwrap(), "");
+
+    update_submodules(&s.at).unwrap();
+
+    assert_eq!(git(&s.at, &["status", "--porcelain"]).unwrap(), "");
+    assert_eq!(fs::read_to_string(s.at.join("vendor/f")).unwrap(), "1\n");
+    assert!(!s.at.join("vendor/target").exists());
+}
+
+#[test]
+#[ignore = "qa: a kept path in a submodule leaves the old submodule commit as a change"]
+fn qa_a_kept_path_in_a_submodule_does_not_leave_its_commit_as_a_change() {
+    let s = Setting::new().unwrap();
+    let lib = with_submodule(&s).unwrap();
+    bump_submodule(&s, &lib).unwrap();
+    write(&s.at, "vendor/target/app", "x").unwrap();
+    s.set_aside("pb/one", &["vendor/target"]).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    assert_eq!(git(&s.at, &["status", "--porcelain"]).unwrap(), "");
+}
+
+/// Runs `outer` in a process of its own, and `inner` to its end right after `outer`'s
+/// `nth` git call. Whether each succeeded; `None` for an `inner` that never ran.
+fn run_within(s: &Setting, outer: &str, inner: &str, nth: usize) -> Setup<(bool, Option<bool>)> {
+    let tools = TempDir::new()?;
+    let wrapper = tools.path().join("git");
+    fs::write(
+        &wrapper,
+        "#!/bin/sh\nPATH=$QA_REAL_PATH\necho x >> \"$QA_COUNT\"\n\
+         n=$(($(wc -l < \"$QA_COUNT\")))\n\
+         if [ $n != $QA_NTH ]; then exec git \"$@\"; fi\n\
+         git \"$@\"\ncode=$?\n\
+         QA_OP=$QA_INNER \"$QA_EXE\" qa_child --exact > /dev/null 2>&1 < /dev/null\n\
+         echo $? > \"$QA_COUNT.inner\"\n\
+         exit $code\n",
+    )?;
+    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+    let inner_code = s.root.join("count.inner");
+    let _ = fs::remove_file(&inner_code);
+    let exe = std::env::current_exe()?;
+    let lived = {
+        let path = std::env::var("PATH")?;
+        let count = s.root.join("count");
+        fs::write(&count, "")?;
+        Command::new(&exe)
+            .args(["qa_child", "--exact"])
+            .env("PATH", format!("{}:{path}", tools.path().display()))
+            .env("QA_REAL_PATH", &path)
+            .env("QA_ROOT", &s.root)
+            .env("QA_OP", outer)
+            .env("QA_INNER", inner)
+            .env("QA_EXE", &exe)
+            .env("QA_COUNT", &count)
+            .env("QA_NTH", nth.to_string())
+            .output()?
+            .status
+            .success()
+    };
+    let inner = fs::read_to_string(inner_code).ok();
+    Ok((lived, inner.map(|code| code.trim() == "0")))
+}
+
+/// The git calls of `outer` after which a whole `inner` leaves a taken worktree off its branch.
+fn calls_that_lose_a_taken_worktree(outer: &str, inner: &str) -> Setup<Vec<usize>> {
+    let mut lost = Vec::new();
+    for nth in 1..100 {
+        let s = Setting::new()?;
+        s.set_aside("pb/one", &["target"])?;
+
+        let (outer_ok, inner_ok) = run_within(&s, outer, inner, nth)?;
+
+        let Some(inner_ok) = inner_ok else {
+            assert!(nth > 5, "{outer} made only {nth} git calls");
+            return Ok(lost);
+        };
+        let taken = if outer == "take" { outer_ok } else { inner_ok };
+        let head = try_git(&s.at, &["symbolic-ref", "HEAD"])?.1;
+        if taken && head != "refs/heads/pb/two" {
+            lost.push(nth);
+        }
+    }
+    Err("never ran to its end".into())
+}
+
+#[test]
+#[ignore = "qa: a repeated set-aside pulls a worktree taken meanwhile off its branch"]
+fn qa_a_take_during_a_repeated_set_aside_keeps_its_worktree() {
+    let lost = calls_that_lose_a_taken_worktree("set_aside", "take").unwrap();
+    assert!(lost.is_empty(), "off its branch after git calls {lost:?}");
+}
+
+#[test]
+fn qa_a_repeated_set_aside_during_a_take_leaves_it_the_worktree() {
+    let lost = calls_that_lose_a_taken_worktree("take", "set_aside").unwrap();
+    assert!(lost.is_empty(), "off its branch after git calls {lost:?}");
+}
+
+/// The state a take for `branch` leaves when it is killed right after its claim.
+fn cut_take_short(s: &Setting, branch: &str) -> Setup<()> {
+    let base = git(&s.repo, &["rev-parse", "HEAD"])?;
+    fs::remove_file(s.admin("patchbay-set-aside")?)?;
+    fs::write(s.admin("patchbay-taking")?, format!("{branch}\n{base}\n"))?;
+    Ok(())
+}
+
+#[test]
+fn qa_a_take_killed_between_its_settings_and_its_files_is_finished() {
+    let s = Setting::new().unwrap();
+    git(&s.at, &["sparse-checkout", "set", "nothing"]).unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    cut_take_short(&s, "pb/two").unwrap();
+    // The repo's settings are in place; the files the finished patch left out are not.
+    fs::remove_file(s.admin("info/sparse-checkout").unwrap()).unwrap();
+    fs::remove_file(s.admin("config.worktree").unwrap()).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    s.assert_like_new("pb/two").unwrap();
+}
+
+#[test]
+fn qa_a_set_aside_killed_between_its_records_is_finished() {
+    // Which records are there once it is done, and which one it had yet to remove or write.
+    let left: [&[&str]; 3] = [
+        &["patchbay-set-aside", "patchbay-setting-aside"],
+        &["patchbay-setting-aside"],
+        &["patchbay-set-aside"],
+    ];
+    for records in left {
+        let s = Setting::new().unwrap();
+        write(&s.at, "target/app", "x").unwrap();
+        s.set_aside("pb/one", &["target"]).unwrap();
+        fs::remove_file(s.admin("patchbay-set-aside").unwrap()).unwrap();
+        for record in records {
+            fs::write(s.admin(record).unwrap(), "").unwrap();
+        }
+
+        s.set_aside("pb/one", &["target"]).unwrap();
+        s.take("pb/two").unwrap();
+
+        assert!(s.at.join("target/app").exists(), "{records:?}");
+        s.assert_like_new("pb/two").unwrap();
+        for record in [
+            "patchbay-set-aside",
+            "patchbay-setting-aside",
+            "patchbay-taking",
+        ] {
+            assert!(!s.admin(record).unwrap().exists(), "{records:?}: {record}");
+        }
+    }
+}
+
+#[test]
+fn qa_a_finished_take_whose_hook_fails_can_be_repeated_or_set_aside() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    cut_take_short(&s, "pb/two").unwrap();
+    let hook = s.hook("#!/bin/sh\necho x > hook.txt\nexit 1\n").unwrap();
+    s.take("pb/two").unwrap_err();
+    fs::remove_file(hook).unwrap();
+
+    s.set_aside("pb/two", &[]).unwrap();
+
+    assert!(!s.has_branch("pb/two"));
+    s.take("pb/two").unwrap();
+    s.assert_like_new("pb/two").unwrap();
+}
