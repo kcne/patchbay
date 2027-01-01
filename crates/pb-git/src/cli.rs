@@ -627,13 +627,13 @@ fn commits_no_other_ref_has(
 
 /// One worktree `git worktree list --porcelain` printed.
 pub(crate) struct WorktreeEntry {
-    path: PathBuf,
+    pub(crate) path: PathBuf,
     branch: Option<String>,
     /// `Some` when locked: the reason, empty when none was given.
     pub(crate) locked: Option<String>,
     /// Whether `git worktree prune` would forget it: its folder is gone or no longer a
     /// worktree, and it isn't locked.
-    prunable: bool,
+    pub(crate) prunable: bool,
 }
 
 fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
@@ -689,16 +689,29 @@ fn lock_of(from: &Path, at: &Path) -> Result<Option<String>, GitError> {
 
 /// The worktree that has `branch` checked out, or is rebasing or bisecting it, if any.
 /// Where the disk folds case, one that has it under another spelling counts too.
-fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<WorktreeEntry> {
+pub(crate) fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<WorktreeEntry> {
+    holders(repo, branch).into_iter().next()
+}
+
+/// The worktree other than `at` that [`checked_out_elsewhere`] means, if any.
+pub(crate) fn held_by_another(repo: &Path, branch: &Branch, at: &Path) -> Option<WorktreeEntry> {
+    let own = as_git_prints(at);
+    holders(repo, branch)
+        .into_iter()
+        .find(|entry| entry.path != own && entry.path != at)
+}
+
+fn holders(repo: &Path, branch: &Branch) -> Vec<WorktreeEntry> {
     let folds = folds_case(repo);
     let is_it =
         |name: &str| name == branch.as_str() || (folds && same_but_for_case(name, branch.as_str()));
     worktree_entries(repo)
         .into_iter()
-        .find(|entry| match &entry.branch {
+        .filter(|entry| match &entry.branch {
             Some(on) => is_it(on),
             None => returns_to(repo, &entry.path, is_it),
         })
+        .collect()
 }
 
 /// Whether the detached worktree `at` goes back to the branch `is_it` accepts when its
