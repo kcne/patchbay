@@ -1260,6 +1260,51 @@ mod tests {
         }
     }
 
+    /// Turns the app light, then dark; returns what the program got for each.
+    fn turned_light_then_dark(rig: &Rig, cx: &mut VisualTestContext) -> [Vec<u8>; 2] {
+        typed(rig);
+        [Appearance::Light, Appearance::Dark].map(|theme| {
+            cx.update(|window, cx| {
+                crate::skin::set(cx, theme);
+                window.refresh();
+            });
+            settle(cx);
+            typed(rig)
+        })
+    }
+
+    #[gpui::test]
+    fn a_program_that_asked_hears_of_a_theme_change_at_once(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+        tell_frame(&rig, live_frame(1, "\x1b[?2031h"), cx);
+
+        let heard = turned_light_then_dark(&rig, cx);
+
+        assert_eq!(heard, [b"\x1b[?997;2n", b"\x1b[?997;1n"]);
+    }
+
+    #[gpui::test]
+    fn an_unfocused_panes_program_hears_of_a_theme_change_too(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        tell_frame(&rig, live_frame(1, "\x1b[?2031h"), cx);
+
+        let heard = turned_light_then_dark(&rig, cx);
+
+        assert_eq!(heard, [b"\x1b[?997;2n", b"\x1b[?997;1n"]);
+    }
+
+    #[gpui::test]
+    fn a_program_that_did_not_ask_hears_nothing_of_a_theme_change(cx: &mut TestAppContext) {
+        let (rig, cx) = open(cx, live_run());
+        focus_pane(&rig, cx);
+        tell_frame(&rig, live_frame(1, "ab"), cx);
+
+        let heard = turned_light_then_dark(&rig, cx);
+
+        assert_eq!(heard, [b"", b""]);
+    }
+
     #[gpui::test]
     fn the_edit_menu_copies_from_and_pastes_into_the_terminal(cx: &mut TestAppContext) {
         let (rig, cx) = open(cx, live_run());
