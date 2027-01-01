@@ -134,13 +134,23 @@ impl Rename {
 struct Queue<'a> {
     commands: &'a mut mpsc::UnboundedReceiver<Command>,
     asked: Vec<Command>,
+    notes: NoteQueue,
 }
 
 impl Queue<'_> {
+    /// Holds `command` until it is done. A child's note is kept at once: a
+    /// long step mustn't delay it, nor a carry that fails lose it.
+    fn hold(&mut self, command: Command) {
+        match command {
+            Command::Note(note) => self.notes.add([note]),
+            other => self.asked.push(other),
+        }
+    }
+
     /// Everything asked so far, in order.
     fn take(&mut self) -> Vec<Command> {
         while let Ok(command) = self.commands.try_recv() {
-            self.asked.push(command);
+            self.hold(command);
         }
         mem::take(&mut self.asked)
     }
@@ -166,7 +176,7 @@ impl Queue<'_> {
         });
         match command {
             Ok(Some(command)) => {
-                self.asked.push(command);
+                self.hold(command);
                 true
             }
             Ok(None) => false,
@@ -281,8 +291,6 @@ impl LiveCommands for Live<'_, '_> {
                 // A title touches no run, so a live one never makes it wait:
                 // the Conductor gives it during its first turn.
                 Command::Rename(rename) => done = rename_live(self.patch, &mut ledger, rename),
-                // Nor a note: a long step mustn't keep a parent from hearing.
-                Command::Note(note) => NoteQueue::beside(ledger.log.path()).add([note]),
                 other => kept.push(other),
             }
             if done.is_err() {
@@ -370,8 +378,12 @@ pub(super) fn run(
         Err(error) => {
             let error = format!("{error:#}");
             // Nobody else answers what was asked of an actor that couldn't start.
-            commands.close();
-            while let Ok(command) = commands.try_recv() {
+            let mut left = Queue {
+                commands: &mut commands,
+                asked: Vec::new(),
+                notes: NoteQueue::of_patch(&tools.data, patch),
+            };
+            for command in left.close() {
                 fail(command, &error);
             }
             stuck(patch, error, &tools.inbox);
@@ -402,6 +414,7 @@ fn fail(command: Command, error: &str) {
             let _ = interrupt.reply.send(Err(failed(error)));
         }
         Command::Terminal(command) => command.refuse(failed(error)),
+        // The queue kept a note as it took it.
         Command::Note(_) | Command::Wake | Command::CheckLanded | Command::Stop => {}
     }
 }
@@ -518,6 +531,7 @@ fn carry(
     let queue = RefCell::new(Queue {
         commands,
         asked: Vec::new(),
+        notes: NoteQueue::beside(log.path()),
     });
     let tabs = ShellTabs {
         patch,
@@ -721,11 +735,6 @@ fn answer_late(
                 not_live(interrupt);
                 None
             }
-            // Kept for the next Conductor: no reason for another actor.
-            Command::Note(note) => {
-                NoteQueue::beside(log.path()).add([note]);
-                None
-            }
             // Nobody is left to wake.
             Command::Wake | Command::CheckLanded => None,
             other => Some(other),
@@ -851,12 +860,8 @@ fn answer(
                 command.refuse(failed("the patch's actor couldn't take it"));
                 continue;
             }
-            Command::Note(note) => {
-                NoteQueue::beside(log.path()).add([note]);
-                continue;
-            }
-            // The carry loop saw it.
-            Command::Wake | Command::CheckLanded => continue,
+            // The carry loop saw it, and the queue kept a note.
+            Command::Note(_) | Command::Wake | Command::CheckLanded => continue,
             Command::Stop => {
                 next = Next::End;
                 continue;

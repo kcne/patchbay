@@ -655,7 +655,10 @@ pub(super) async fn keep(
                 watcher.abort();
                 registry.stop().await;
                 // Every actor has ended, so the notes' files are nobody else's.
-                for (parent, note) in refuse_unread(&mut inbox) {
+                // Those that waited for an actor's end came first.
+                let mut notes = registry.deferred_notes();
+                notes.extend(refuse_unread(&mut inbox));
+                for (parent, note) in notes {
                     registry.keep_note(parent, note);
                 }
                 let _ = done.send(());
@@ -887,6 +890,20 @@ impl Registry {
         }
     }
 
+    /// Takes the notes that still wait for their parent's actor to end.
+    fn deferred_notes(&mut self) -> Vec<(PatchId, String)> {
+        let mut notes = Vec::new();
+        for (parent, waiting) in &mut self.deferred {
+            for deferred in std::mem::take(waiting) {
+                match deferred {
+                    Deferred::ParentNote(note) => notes.push((*parent, note)),
+                    other => waiting.push(other),
+                }
+            }
+        }
+        notes
+    }
+
     /// Writes a note for `parent`, which has no actor, unless it is closed or
     /// forgotten: those get none.
     fn keep_note(&self, parent: PatchId, note: String) {
@@ -895,8 +912,7 @@ impl Registry {
             .get(&parent.to_string())
             .is_some_and(|row| row.status != PatchStatus::Closed);
         if open {
-            let folder = self.tools.data.join("patches").join(parent.to_string());
-            Queue::in_folder(&folder.join("conductor")).add([note]);
+            Queue::of_patch(&self.tools.data, parent).add([note]);
         }
     }
 

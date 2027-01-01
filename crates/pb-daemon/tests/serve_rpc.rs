@@ -18506,7 +18506,7 @@ fn a_childs_finished_note_names_the_run_whose_handoff_it_quotes() {
     let notes = fixture.notes_with("marker-42");
 
     assert!(
-        notes.contains(" finished; last handoff, from p1/test#1:\n"),
+        notes.contains(" finished\nIts last handoff, from p1/test#1:\n"),
         "{notes}"
     );
 }
