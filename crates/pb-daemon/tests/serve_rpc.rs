@@ -18443,11 +18443,16 @@ fn qa_a_parents_conductor_is_told_of_a_childs_permission_ask() {
     let hook = request_permission(worker(&fixture, 1));
     let ask = client.ask_of(&child);
 
-    let notes = fixture.notes_with("cargo publish");
-
-    let said = notes.lines().find(|line| line.contains("cargo publish"));
-    let said = said.unwrap_or_default();
-    assert!(said.starts_with(&about(&child)), "{said}");
+    // The child's own Conductor is told of it too, in the same folder.
+    let said = eventually("the parent's Conductor is told of the ask", || {
+        let notes = fixture.notes().join("\n");
+        let mut of_child = notes
+            .lines()
+            .filter(|line| line.starts_with(&about(&child)));
+        of_child
+            .find(|line| line.contains("cargo publish"))
+            .map(str::to_string)
+    });
     assert!(said.contains("ask opened: permission"), "{said}");
     or_panic(
         answer_permission(&mut client, ask.id, "allow", None),
