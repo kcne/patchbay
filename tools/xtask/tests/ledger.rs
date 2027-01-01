@@ -526,3 +526,38 @@ fn a_token_total_says_how_many_runs_it_leaves_out() {
         "#477: 4 runs, 0 extra rounds, 20 min, 1111 tokens, 2 runs unknown\n"
     );
 }
+
+/// `phase` started on the repo workflow or draft `workflow`.
+fn phase(phase: u32, workflow: &str, at: &str) -> Value {
+    json!({"type": "PhaseStarted", "v": 1, "phase": phase, "driver": {"kind": "workflow"},
+        "workflow": {"id": workflow, "name": "A workflow", "start": "build",
+            "steps": [{"kind": "shell", "id": "build", "command": "true"}], "edges": [], "layout": {}},
+        "workflow_fingerprint":
+            "eef488d62d85e0b971497fc51633a9d7ce8bf0272a58252a2188d710c7ab540d",
+        "origin": {"kind": "brief"}, "input": null, "at": at})
+}
+
+#[test]
+fn a_ledger_row_names_its_workflow() {
+    let fixture = Fixture::new();
+    let mut events = vec![phase(1, "bouncer", "2026-12-28T11:00:02Z")];
+    events.extend(build_run());
+    events.extend([
+        phase(2, "issue-477", "2026-12-28T11:10:00Z"),
+        spawned("p2/build#1", 2, "2026-12-28T11:10:01Z"),
+    ]);
+    fixture.log(&events);
+    let workflows = |rows: &[Row]| -> Vec<Value> {
+        rows.iter()
+            .map(|row| serde_json::to_value(row).expect("json")["workflow"].clone())
+            .collect()
+    };
+
+    let first = workflows(&fixture.update());
+    // The row keeps it once the log is gone, through the ledger file.
+    fs::remove_dir_all(fixture.sources().patches).expect("remove");
+    let later = workflows(&fixture.update());
+
+    assert_eq!(first, ["bouncer", "issue-477"]);
+    assert_eq!(later, first);
+}
