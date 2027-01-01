@@ -24,6 +24,7 @@ use crate::handoffs::Opened;
 use crate::layer::{AskLayer, LayerEvent};
 use crate::layout::Kind;
 use crate::menus::{self, MenuState, menu_state};
+use crate::patches::ListScroll;
 use crate::rail::{AskRail, RailEvent, answer};
 use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
 use crate::search::{SearchEvent, SearchLayer};
@@ -194,6 +195,8 @@ pub struct Shell {
     pub(crate) focus_next: Option<(PageKey, TerminalId)>,
     /// Opens Ghostty in a workdir; false when it can't.
     pub(crate) ghostty: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Each patch list's scroll, by its widget's id.
+    pub(crate) lists: HashMap<String, ListScroll>,
 }
 
 impl Shell {
@@ -463,6 +466,7 @@ impl Shell {
             handoff: None,
             handoff_focus: cx.focus_handle(),
             ghostty: std::sync::Arc::new(open_ghostty),
+            lists: HashMap::new(),
         };
         let rail = shell.rail.clone();
         shell.hear_rail(&rail, cx);

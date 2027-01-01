@@ -20,7 +20,7 @@ use crate::conductor::ConductorRow;
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::WorkflowGraph;
-use crate::patches::{PatchRow, indented, repo_row};
+use crate::patches::{PatchRow, RepoHead, indented, repo_row};
 use crate::rail::{AskRail, Form};
 use crate::sheet::{Choice, Sheet};
 use crate::shell::Shell;
@@ -1275,7 +1275,7 @@ fn patch_tree_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElem
         .child(ConductorRow::new().theme(theme.clone()))
         .child(ConductorRow::new().picked(true).theme(theme.clone()));
     for repo in tree(&all, &[], &state, Filter::All) {
-        list = list.child(repo_row(theme, &repo));
+        list = list.child(repo_row(theme, &RepoHead::from(&repo)));
         if !repo.collapsed {
             let shown = rows.iter().cloned().map(|row| sample_row(theme, row));
             list = list.child(indented(theme).children(shown));

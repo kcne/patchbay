@@ -999,7 +999,10 @@ impl Shell {
         };
         let (ground, content) = match widget.kind {
             Kind::Handoffs => (theme.bg_panel, self.handoff_list(id, &theme, cx)),
-            Kind::Patches => (theme.bg_panel, self.patch_list(&widget.scope, &theme, cx)),
+            Kind::Patches => (
+                theme.bg_panel,
+                self.patch_list(id, &widget.scope, &theme, cx),
+            ),
             Kind::PatchPage => {
                 let main = self.dock.main_page().is_some_and(|main| main.id == id);
                 let page = if main {

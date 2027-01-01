@@ -1,0 +1,116 @@
+---
+source: crates/pb-ui/src/patches/tests.rs
+expression: rows
+---
+[
+    Repo(
+        RepoHead {
+            path: "/work/alpha",
+            pinned: false,
+            collapsed: false,
+            counts: [
+                (
+                    NeedsYou,
+                    1,
+                ),
+                (
+                    Finished,
+                    1,
+                ),
+            ],
+            listed: 2,
+        },
+    ),
+    Patch {
+        patch: PatchSummary {
+            id: PatchId(
+                00000000-0000-0000-0000-000000000003,
+            ),
+            name: "patch-3",
+            brief: "",
+            repo: "/work/alpha",
+            workdir: "/work/patchbay/.worktrees/3",
+            branch: "pb/3",
+            title: None,
+            step: None,
+            run_state: None,
+            open_asks: 0,
+            status: Finished,
+            status_since: 2026-11-02T10:03:00Z,
+            stuck: None,
+            remote_url: None,
+        },
+        state: Finished,
+        now: Nothing,
+        pinned: false,
+        picked: false,
+    },
+    Patch {
+        patch: PatchSummary {
+            id: PatchId(
+                00000000-0000-0000-0000-000000000002,
+            ),
+            name: "patch-2",
+            brief: "",
+            repo: "/work/alpha",
+            workdir: "/work/patchbay/.worktrees/2",
+            branch: "pb/2",
+            title: None,
+            step: None,
+            run_state: None,
+            open_asks: 0,
+            status: NeedsYou,
+            status_since: 2026-11-02T10:02:00Z,
+            stuck: None,
+            remote_url: None,
+        },
+        state: NeedsYou,
+        now: Ask {
+            run: None,
+            text: "ask 1",
+        },
+        pinned: false,
+        picked: false,
+    },
+    Repo(
+        RepoHead {
+            path: "/work/zeta",
+            pinned: false,
+            collapsed: false,
+            counts: [
+                (
+                    Running,
+                    1,
+                ),
+            ],
+            listed: 1,
+        },
+    ),
+    Patch {
+        patch: PatchSummary {
+            id: PatchId(
+                00000000-0000-0000-0000-000000000001,
+            ),
+            name: "patch-1",
+            brief: "",
+            repo: "/work/zeta",
+            workdir: "/work/patchbay/.worktrees/1",
+            branch: "pb/1",
+            title: None,
+            step: None,
+            run_state: None,
+            open_asks: 0,
+            status: Running,
+            status_since: 2026-11-02T10:01:00Z,
+            stuck: None,
+            remote_url: None,
+        },
+        state: Running,
+        now: Run {
+            label: "build#2",
+            session: false,
+        },
+        pinned: false,
+        picked: false,
+    },
+]
