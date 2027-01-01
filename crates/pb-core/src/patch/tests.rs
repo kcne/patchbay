@@ -227,6 +227,7 @@ fn open(text: &str) -> PatchCommand {
         branch: branch(),
         autonomy: Autonomy::Manual,
         by: crate::By::Person,
+        parent: None,
         now: at(0),
     }
 }
@@ -304,6 +305,7 @@ fn opened(text: &str) -> Vec<PatchEvent> {
             branch: branch(),
             autonomy: Autonomy::Manual,
             by: crate::By::Person,
+            parent: None,
             at: at(0),
         },
         PatchEvent::PhaseStarted {
@@ -941,6 +943,7 @@ proptest! {
             branch: branch(),
             autonomy: Autonomy::Auto,
             by: crate::By::Person,
+            parent: None,
             now: at(0),
         };
         // Each run's live terminal.

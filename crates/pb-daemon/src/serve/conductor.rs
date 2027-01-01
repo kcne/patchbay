@@ -1,7 +1,7 @@
-//! What a Conductor's connection may ask (D53): every read, and the actions a
-//! person takes on a patch, on its own patch only. Closing, pausing and
-//! starting stay the person's. A milestone note that woke it is not the
-//! person, nor is a restart, so until they type it only reads and names its
+//! What a Conductor's connection may ask (D53): every read, the actions a
+//! person takes on a patch, on its own patch only, and starting a patch.
+//! Closing and pausing stay the person's. A milestone note that woke it is not
+//! the person, nor is a restart, so until they type it only reads and names its
 //! patch.
 
 use pb_core::PatchId;
@@ -19,6 +19,7 @@ pub(super) fn permit(method: &Method, own: PatchId, woken: bool) -> Result<(), R
             | Method::PatchFollowUp(_)
             | Method::PatchInterrupt(_)
             | Method::AskAnswer(_)
+            | Method::PatchStart(_)
     );
     if woken && acts {
         return Err(refused(
@@ -37,7 +38,8 @@ pub(super) fn permit(method: &Method, own: PatchId, woken: bool) -> Result<(), R
         | Method::AskList
         | Method::Subscribe(_)
         | Method::Unsubscribe(_)
-        | Method::RunHook(_) => Ok(()),
+        | Method::RunHook(_)
+        | Method::PatchStart(_) => Ok(()),
         Method::PatchContinue(params) => on_own(params.patch, own),
         Method::PatchFollowUp(params) => on_own(params.patch, own),
         Method::PatchInterrupt(params) => on_own(params.patch, own),

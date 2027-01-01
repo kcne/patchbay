@@ -135,6 +135,7 @@ fn one_of_each() -> Vec<PatchEvent> {
             branch: Branch::new("pb/qa"),
             autonomy: Autonomy::Manual,
             by: pb_core::By::Person,
+            parent: None,
             at: at(0),
         },
         phase_started(FEATURE),
@@ -614,6 +615,7 @@ proptest! {
                 branch: Branch::new("pb/qa"),
             autonomy: Autonomy::Manual,
             by: pb_core::By::Person,
+            parent: None,
             now: at(0),
         };
         let mut live = std::collections::BTreeSet::new();
@@ -853,6 +855,7 @@ fn qa_a_stored_env_or_port_is_an_unknown_field() {
         branch: Branch::new("pb/qa"),
         autonomy: Autonomy::Manual,
         by: pb_core::By::Person,
+        parent: None,
         at: at(0),
     };
     let ready = PatchEvent::WorkdirReady {

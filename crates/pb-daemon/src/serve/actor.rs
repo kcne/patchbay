@@ -1376,6 +1376,7 @@ mod tests {
             branch: crate::start_checks::branch(&PatchName::new("fix-login").unwrap()),
             autonomy: Autonomy::Manual,
             by: pb_core::By::Person,
+            parent: None,
             at: jiff::Timestamp::from_second(1_800_000_000).unwrap(),
         }
     }
@@ -1481,6 +1482,7 @@ mod tests {
                 branch: Branch::new("pb/rate-limit"),
                 autonomy: Autonomy::Manual,
                 by: pb_core::By::Person,
+                parent: None,
                 at: at(0),
             },
             PatchEvent::PhaseStarted {
@@ -1657,6 +1659,7 @@ mod tests {
             branch: branch(&name),
             autonomy: Autonomy::Manual,
             by: pb_core::By::Person,
+            parent: None,
             now: clock.now(),
         };
         let mut world = World {
