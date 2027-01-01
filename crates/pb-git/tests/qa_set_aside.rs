@@ -1085,3 +1085,155 @@ fn the_hook_file_runs_with_a_git_that_has_no_hook_command() {
     assert!(lived);
     assert!(s.at.join("made.log").exists());
 }
+
+#[test]
+fn qa_a_hook_without_a_shebang_runs_on_a_take_as_in_a_new_worktree() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    // git hands such a file to `sh`.
+    s.hook("echo x > made.log\n").unwrap();
+    let fresh = s.root.join("fresh");
+    GitCli
+        .create_worktree(&s.repo, &b("pb/fresh"), &fresh)
+        .unwrap();
+    assert!(fresh.join("made.log").exists());
+
+    s.take("pb/two").unwrap();
+
+    assert!(s.at.join("made.log").exists());
+}
+
+#[test]
+fn qa_a_hook_in_a_relative_hooks_path_runs_on_a_take() {
+    let s = Setting::new().unwrap();
+    // As husky does: the hooks are in the checkout itself.
+    write(
+        &s.repo,
+        ".husky/post-checkout",
+        "#!/bin/sh\npwd > made.log\n",
+    )
+    .unwrap();
+    let hook = s.repo.join(".husky/post-checkout");
+    fs::set_permissions(hook, fs::Permissions::from_mode(0o755)).unwrap();
+    git(&s.repo, &["add", ".husky"]).unwrap();
+    git(&s.repo, &["commit", "-q", "-m", "husky"]).unwrap();
+    git(&s.repo, &["config", "core.hooksPath", ".husky"]).unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    let ran_in = fs::read_to_string(s.at.join("made.log")).unwrap();
+    assert_eq!(Path::new(ran_in.trim()), s.at);
+}
+
+#[test]
+fn qa_new_gitattributes_with_recursing_submodules_reach_a_take() {
+    for gone in [false, true] {
+        let s = Setting::new().unwrap();
+        let lib = with_submodule(&s).unwrap();
+        bump_submodule(&s, &lib).unwrap();
+        git(&s.repo, &["config", "submodule.recurse", "true"]).unwrap();
+        s.set_aside("pb/one", &[]).unwrap();
+        if gone {
+            git(&s.repo, &["rm", "-q", "vendor"]).unwrap();
+        }
+        commit(&s.repo, ".gitattributes", "same.txt text eol=crlf\n").unwrap();
+
+        s.take("pb/two").unwrap();
+
+        assert_eq!(git(&s.at, &["status", "--porcelain"]).unwrap(), "");
+        let text = fs::read_to_string(s.at.join("same.txt")).unwrap();
+        assert_eq!(text, "same\r\n");
+        if !gone {
+            update_submodules(&s.at).unwrap();
+            assert_eq!(git(&s.at, &["status", "--porcelain"]).unwrap(), "");
+        }
+    }
+}
+
+#[test]
+fn qa_new_gitattributes_in_a_sparse_repo_reach_a_take() {
+    for cone in ["--cone", "--no-cone"] {
+        let s = Setting::new().unwrap();
+        commit(&s.repo, "other/f", "x\n").unwrap();
+        commit(&s.repo, "dir/.gitattributes", "*.txt text eol=crlf\n").unwrap();
+        git(&s.repo, &["sparse-checkout", "set", cone, "dir"]).unwrap();
+        s.set_aside("pb/one", &[]).unwrap();
+
+        s.take("pb/two").unwrap();
+
+        let fresh = s.root.join("fresh");
+        GitCli
+            .create_worktree(&s.repo, &b("pb/fresh"), &fresh)
+            .unwrap();
+        for file in ["dir/changed.txt", "other/f", "same.txt", ".gitignore"] {
+            assert_eq!(
+                fs::read(s.at.join(file)).ok(),
+                fs::read(fresh.join(file)).ok(),
+                "{cone}: {file}"
+            );
+        }
+        assert_eq!(git(&s.at, &["status", "--porcelain"]).unwrap(), "");
+    }
+}
+
+#[test]
+fn qa_a_take_with_new_gitattributes_killed_at_any_git_call_is_finished() {
+    let tools = git_that(KILLS).unwrap();
+    for nth in 1..100 {
+        let s = Setting::new().unwrap();
+        write(&s.at, "target/app", "x").unwrap();
+        s.set_aside("pb/one", &["target"]).unwrap();
+        commit(&s.repo, ".gitattributes", "same.txt text eol=crlf\n").unwrap();
+
+        let lived = run_killed(&s, tools.path(), "take", nth).unwrap();
+        s.take("pb/two").unwrap();
+
+        let text = fs::read_to_string(s.at.join("same.txt")).unwrap();
+        assert_eq!(text, "same\r\n", "call {nth}");
+        assert!(s.at.join("target/app").exists(), "call {nth}");
+        assert_eq!(git(&s.at, &["status", "--porcelain"]).unwrap(), "");
+        if lived {
+            assert!(nth > 10, "only {nth} git calls");
+            return;
+        }
+    }
+    panic!("never ran to its end");
+}
+
+#[test]
+#[ignore = "qa: a repeat locks and writes the index, so a take at that moment fails"]
+fn qa_repeating_a_set_aside_does_not_write_the_index() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    // As the files a take is writing look: the same text, other times.
+    let file = fs::File::options()
+        .write(true)
+        .open(s.at.join("same.txt"))
+        .unwrap();
+    file.set_modified(std::time::UNIX_EPOCH).unwrap();
+    let index = s.admin("index").unwrap();
+    let before = fs::read(&index).unwrap();
+
+    s.set_aside("pb/one", &[]).unwrap();
+
+    assert!(fs::read(&index).unwrap() == before, "the index was written");
+}
+
+#[test]
+#[ignore = "qa: the hook file runs without git's own commands on its PATH"]
+fn qa_a_hook_finds_gits_own_scripts_on_a_take_as_in_a_new_worktree() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    s.hook("#!/bin/sh\ncommand -v git-merge-octopus > made.log\n")
+        .unwrap();
+    let fresh = s.root.join("fresh");
+    GitCli
+        .create_worktree(&s.repo, &b("pb/fresh"), &fresh)
+        .unwrap();
+    assert!(fresh.join("made.log").exists());
+
+    s.take("pb/two").unwrap();
+
+    assert!(s.at.join("made.log").exists());
+}
