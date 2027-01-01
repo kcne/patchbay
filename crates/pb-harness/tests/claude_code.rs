@@ -1841,3 +1841,27 @@ fn the_main_conductor_uses_patchbays_tools_without_asking() {
         "{settings}"
     );
 }
+
+#[test]
+fn a_terminal_run_registers_stop_failure() {
+    let pb = PathBuf::from("/opt/patchbay/patchbay");
+    for mode in [pb_core::StepMode::Interactive, pb_core::StepMode::Headless] {
+        let input = RunSettings {
+            patchbay: Some(&pb),
+            permissions: None,
+            mode,
+        };
+
+        let settings = claude_code::settings(&input);
+
+        // No matcher: every error is told, not only `rate_limit`.
+        assert_eq!(
+            settings["hooks"]["StopFailure"],
+            json!([{"hooks": [{
+                "type": "command",
+                "command": "/opt/patchbay/patchbay hook stop-failure",
+            }]}]),
+            "{mode:?}"
+        );
+    }
+}

@@ -18083,3 +18083,217 @@ fn a_daemon_that_stops_leaves_nothing_keeping_the_mac_awake() {
     // The daemon ends its own, rather than leaving it to notice.
     assert!(!caffeinate.awake());
 }
+
+// ── A run in a terminal cut off by an API error (#423) ───────────────────
+
+/// A `StopFailure` payload's `error` and `last_assistant_message`, as Claude
+/// Code sends them. None of them carries a reset time.
+const DROPPED: (&str, &str) = ("unknown", "API Error: Connection closed mid-response");
+const OVERLOADED: (&str, &str) = ("server_error", "API Error: 529 overloaded_error");
+
+/// A fake `claude` for a run in a terminal: its first turn begins and `body`
+/// goes on. `fails` ends a turn with `error`, as Claude Code does: the
+/// transcript's line, then `StopFailure` and no `Stop`.
+fn run_cut_off(fixture: &Fixture, (error, message): (&str, &str), body: &str) {
+    let hook = fixture.write_hook_lines(
+        "api-error",
+        &[(
+            "stop-failure",
+            serde_json::json!({
+                "hook_event_name": "StopFailure",
+                "error": error,
+                "last_assistant_message": message,
+                "transcript_path": fixture.transcript(),
+            }),
+        )],
+    );
+    fixture.fake(&format!(
+        "sid=; prev=\n\
+         for a in \"$@\"; do [ \"$prev\" = --session-id ] && sid=$a; prev=$a; done\n\
+         fails() {{ writes '\"type\":\"assistant\",\"isApiErrorMessage\":true,\"message\":{{\"role\":\"assistant\",\"content\":[{{\"type\":\"text\",\"text\":\"{message}\"}}]}}'; {hook}; }}\n\
+         stty raw -echo\nsubmits work\n{body}\nexec cat > /dev/null"
+    ));
+}
+
+/// A patch of one agent step in a terminal, on a daemon that waits `waits`
+/// (milliseconds, in order) before each time it sends `continue`.
+fn patch_in_a_terminal(fixture: &Fixture, waits: &str) -> (Daemon, Client, String) {
+    let daemon = fixture.serve_with(&[("PATCHBAY_RETRY_WAITS_MS", Path::new(waits))]);
+    let mut client = fixture.connect();
+    let flow = AGENT.replace("headless", "interactive");
+    let patch = or_panic(
+        client.start(fixture.start_params(&flow, "work")),
+        "patch.start",
+    );
+    (daemon, client, patch)
+}
+
+/// A shell line that notes the time in `calls/<name>`, one line each.
+fn notes_the_time(fixture: &Fixture, name: &str) -> String {
+    format!(
+        "perl -MTime::HiRes=time -e 'printf \"%.3f\\n\", time' >> {}",
+        fixture.root.join("calls").join(name).display()
+    )
+}
+
+fn noted_times(fixture: &Fixture, name: &str) -> Vec<f64> {
+    fs::read_to_string(fixture.root.join("calls").join(name))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|line| line.parse().ok())
+        .collect()
+}
+
+#[test]
+fn a_rate_limit_stop_failure_opens_a_limit_ask() {
+    let fixture = Fixture::new();
+    // Whatever is typed into the session from now on is noted.
+    run_cut_off(
+        &fixture,
+        ("rate_limit", "API Error: Rate limit reached"),
+        &format!("fails\n{}", takes_a_paste(&fixture)),
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "50,50,50");
+
+    client.ask_of(&patch);
+
+    assert_eq!(fixture.ask_kinds(&patch), ["limit"]);
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 1);
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(pasted(&fixture), Vec::<String>::new(), "no retry");
+}
+
+#[test]
+fn a_run_cut_off_by_an_api_error_continues_by_itself() {
+    let fixture = Fixture::new();
+    let succeed = WRITE_HANDOFF.replace("\"fail\"", "\"success\"");
+    run_cut_off(
+        &fixture,
+        DROPPED,
+        &format!(
+            "fails\n{}\nsubmits \"$took\"\n{succeed}\nstops Done.",
+            takes_a_paste(&fixture)
+        ),
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "100,100,100");
+
+    wait_for_runs_done(&fixture, &mut client, &patch, 1);
+
+    assert_eq!(pasted(&fixture), ["continue"]);
+    assert_eq!(fixture.ask_kinds(&patch), Vec::<String>::new());
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
+    assert_eq!(events_of(&fixture, &patch, "TerminalStarted"), 1);
+}
+
+#[test]
+fn a_run_that_keeps_failing_opens_an_ask() {
+    let fixture = Fixture::new();
+    let (failed, sent) = (
+        notes_the_time(&fixture, "failed"),
+        notes_the_time(&fixture, "sent"),
+    );
+    // Every turn fails. A fourth `continue` would be noted too.
+    run_cut_off(
+        &fixture,
+        OVERLOADED,
+        &format!(
+            "for i in 1 2 3 4; do\nstty raw -echo\n{failed}\nfails\n{}\n{sent}\nsubmits \"$took\"\ndone",
+            takes_a_paste(&fixture)
+        ),
+    );
+    let waits = [300, 900, 2000];
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "300,900,2000");
+
+    let ask = client.ask_of(&patch);
+
+    let told = format!("{:?} {:?}", ask.why, ask.text);
+    assert!(
+        told.contains(OVERLOADED.1) || told.contains(OVERLOADED.0),
+        "{told}"
+    );
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(pasted(&fixture), ["continue", "continue", "continue"]);
+    let (failed, sent) = (
+        noted_times(&fixture, "failed"),
+        noted_times(&fixture, "sent"),
+    );
+    for ((failed, sent), wait) in failed.iter().zip(&sent).zip(waits) {
+        let waited = (sent - failed) * 1000.0;
+        // A millisecond of rounding in the noted times.
+        assert!(waited >= f64::from(wait) - 2.0, "{waited} of {wait}");
+    }
+    assert_eq!(fixture.ask_kinds(&patch).len(), 1);
+}
+
+#[test]
+fn a_finished_turn_resets_the_count_of_api_errors() {
+    let fixture = Fixture::new();
+    let succeed = WRITE_HANDOFF.replace("\"fail\"", "\"success\"");
+    let paste = takes_a_paste(&fixture);
+    let twice =
+        format!("for i in 1 2; do\nstty raw -echo\nfails\n{paste}\nsubmits \"$took\"\ndone");
+    // Two errors, a turn that finishes for review, the review's changes, and
+    // two more errors: four in all, never three in a row.
+    run_cut_off(
+        &fixture,
+        OVERLOADED,
+        &format!(
+            "{twice}\n{succeed}\nstty raw -echo\nstops one\n{paste}\nsubmits changes\n\
+             {twice}\nstops two"
+        ),
+    );
+    let _daemon = fixture.serve_with(&[("PATCHBAY_RETRY_WAITS_MS", Path::new("50,50,50"))]);
+    let mut client = fixture.connect();
+    let flow = AGENT.replace("headless", "interactive") + "review = { by = \"human\" }\n";
+    let patch = or_panic(
+        client.start(fixture.start_params(&flow, "work")),
+        "patch.start",
+    );
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.kind, pb_core::AskKind::Review, "{ask:?}");
+
+    let changes = pb_proto::ReviewAnswer::Changes { fresh: false };
+    or_panic(
+        client.answer_with(qa_review(ask.id, changes, Some("rename X"))),
+        "changes",
+    );
+
+    eventually("both errors after the review are continued", || {
+        let continued = pasted(&fixture)
+            .iter()
+            .filter(|message| *message == "continue")
+            .count();
+        (continued == 4).then_some(())
+    });
+    eventually("the run stops for review again", || {
+        client
+            .asks()
+            .into_iter()
+            .find(|ask| ask.patch.to_string() == patch && ask.revision > 0)
+    });
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 0);
+}
+
+#[test]
+fn an_error_a_retry_cannot_fix_opens_an_ask_at_once() {
+    for cannot in [
+        ("authentication_failed", "API Error: 401 Please run /login"),
+        ("billing_error", "API Error: Credit balance is too low"),
+        ("invalid_request", "API Error: 400 prompt is too long"),
+    ] {
+        let fixture = Fixture::new();
+        run_cut_off(
+            &fixture,
+            cannot,
+            &format!("fails\n{}", takes_a_paste(&fixture)),
+        );
+        // A wait far past the test's own limit: the ask can't have waited.
+        let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "600000,600000,600000");
+
+        let ask = client.ask_of(&patch);
+
+        let told = format!("{:?} {:?}", ask.why, ask.text);
+        assert!(told.contains(cannot.1) || told.contains(cannot.0), "{told}");
+        assert_eq!(pasted(&fixture), Vec::<String>::new(), "{cannot:?}");
+    }
+}
