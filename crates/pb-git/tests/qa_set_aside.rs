@@ -138,23 +138,44 @@ impl Setting {
     }
 }
 
-#[test]
-fn qa_a_failed_git_am_does_not_make_the_worktree_untakeable() {
-    let s = Setting::new().unwrap();
-    // A patch that doesn't apply: git leaves the files clean and the `am` open.
+/// Leaves a `git am` open in the worktree, with a patch that doesn't apply: git leaves the
+/// files clean.
+fn open_am(s: &Setting) -> Setup<()> {
     let patch = "From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001\n\
         From: A <a@patchbay.invalid>\nDate: Thu, 1 Jan 2026 00:00:00 +0000\nSubject: [PATCH] x\n\n---\n\
         diff --git a/same.txt b/same.txt\n--- a/same.txt\n+++ b/same.txt\n@@ -1 +1 @@\n-other\n+new\n--\n2.0\n";
     let file = s.root.join("x.patch");
-    fs::write(&file, patch).unwrap();
-    let (applied, _) = try_git(&s.at, &["am", file.to_str().unwrap()]).unwrap();
-    assert!(!applied);
-    assert!(s.admin("rebase-apply").unwrap().exists());
+    fs::write(&file, patch)?;
+    let (applied, _) = try_git(&s.at, &["am", file.to_str().ok_or("not UTF-8")?])?;
+    if applied || !s.admin("rebase-apply")?.exists() {
+        return Err("the `am` is not open".into());
+    }
+    Ok(())
+}
+
+#[test]
+fn qa_a_failed_git_am_does_not_make_the_worktree_untakeable() {
+    let s = Setting::new().unwrap();
+    open_am(&s).unwrap();
 
     s.set_aside("pb/one", &[]).unwrap();
     s.take("pb/two").unwrap();
 
     s.assert_like_new("pb/two").unwrap();
+    assert!(!s.admin("rebase-apply").unwrap().exists());
+}
+
+#[test]
+fn a_failed_git_am_is_ended_where_git_knows_no_identity() {
+    let s = Setting::new().unwrap();
+    open_am(&s).unwrap();
+    // Over whatever identity the machine has.
+    git(&s.repo, &["config", "user.name", ""]).unwrap();
+    git(&s.repo, &["config", "user.email", ""]).unwrap();
+
+    s.set_aside("pb/one", &[]).unwrap();
+    s.take("pb/two").unwrap();
+
     assert!(!s.admin("rebase-apply").unwrap().exists());
 }
 
