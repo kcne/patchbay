@@ -55,6 +55,11 @@ impl NoteWoken {
         self.by_child.store(true, Ordering::SeqCst);
     }
 
+    /// Whether a child patch's note holds it.
+    pub(crate) fn by_child(&self) -> bool {
+        self.by_child.load(Ordering::SeqCst)
+    }
+
     /// What a Conductor reads that its own milestones don't hold: a child's
     /// note still does.
     pub(crate) fn held_by_children_only(&self) -> Self {
@@ -65,7 +70,7 @@ impl NoteWoken {
     }
 
     pub(crate) fn get(&self) -> bool {
-        self.woken.load(Ordering::SeqCst) || self.by_child.load(Ordering::SeqCst)
+        self.woken.load(Ordering::SeqCst) || self.by_child()
     }
 }
 

@@ -33,23 +33,50 @@ pub(super) struct Waiter {
     since: Instant,
 }
 
+/// Notes handed to a wake hook together.
+#[derive(Debug)]
+pub(super) struct Wake {
+    /// The first line, which the prompt of its turn holds.
+    first: String,
+    /// A child patch's note is among them.
+    pub(super) of_child: bool,
+}
+
 /// The patch's notes on their way to the Conductor.
 #[derive(Debug)]
 pub(super) struct Notes {
     queue: Queue,
     /// When some were handed to a wake hook, until a hook tells of them.
     released_at: Option<Instant>,
+    /// What the file says of a child's hold.
+    held_by_child: bool,
 }
 
 impl Notes {
     /// Those a daemon before this one never saw taken wait again.
     pub(super) fn new(queue: Queue) -> Self {
-        if !queue.read().released.is_empty() {
+        let kept = queue.read();
+        if !kept.released.is_empty() {
             queue.update(wait_again);
         }
         Self {
             queue,
             released_at: None,
+            held_by_child: kept.held_by_child,
+        }
+    }
+
+    /// Whether a child's note was handed over and the person hasn't typed
+    /// since, to this Conductor or one before it.
+    pub(super) fn held_by_child(&self) -> bool {
+        self.held_by_child
+    }
+
+    /// Keeps whether a child's note holds the Conductor, for the next one.
+    pub(super) fn keep_hold(&mut self, held: bool) {
+        if held != self.held_by_child {
+            self.held_by_child = held;
+            self.queue.update(|kept| kept.held_by_child = held);
         }
     }
 
@@ -89,6 +116,7 @@ impl Notes {
     /// The text for one wake, of as many notes as fit.
     fn hand(&mut self) -> String {
         self.released_at = Some(Instant::now());
+        let held = &mut self.held_by_child;
         self.queue.update(|kept| {
             let mut length = 0;
             let fits = kept.pending.iter().take_while(|note| {
@@ -97,6 +125,8 @@ impl Notes {
             });
             let count = fits.count().max(1).min(kept.pending.len());
             kept.released = kept.pending.drain(..count).collect();
+            kept.held_by_child |= kept.released.iter().any(|note| of_a_child(note));
+            *held = kept.held_by_child;
             kept.released.join("\n")
         })
     }
@@ -169,12 +199,13 @@ impl Conductor<'_> {
         // Before the reply, so its turn can't act first; and it holds even if
         // no `UserPromptSubmit` tells of that turn.
         open.woken.set(true);
-        if self.notes.handed_a_child() {
+        let of_child = self.notes.handed_a_child();
+        if of_child {
             open.woken.set_by_child();
         }
         let result = RunHookResult::new(Some(Value::String(text)));
         if hook.reply.send(Ok(result)).is_ok() {
-            open.wakes.push(first);
+            open.wakes.push(Wake { first, of_child });
         } else {
             self.notes.requeue();
         }
@@ -203,12 +234,10 @@ impl Open {
 
     /// Whether `prompt`, a task's notification, is that of a wake handed to it,
     /// which is then taken. One handed over before it has no prompt to come.
-    pub(super) fn wakes_on(&mut self, prompt: &str) -> bool {
-        let taken = self.wakes.iter().position(|first| prompt.contains(first));
-        if let Some(at) = taken {
-            self.wakes.drain(..=at);
-        }
-        taken.is_some()
+    pub(super) fn wakes_on(&mut self, prompt: &str) -> Option<Wake> {
+        let taken = |wake: &Wake| prompt.contains(&wake.first);
+        let at = self.wakes.iter().position(taken)?;
+        self.wakes.drain(..=at).next_back()
     }
 
     /// Whether it is in no turn and waits for no run's.
