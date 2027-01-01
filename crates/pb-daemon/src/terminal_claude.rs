@@ -49,6 +49,7 @@ mod sent;
 mod typed;
 
 pub(crate) use conductor::{Conductor, ConductorTools, Escapes, close_conductor, type_in};
+mod retry;
 use sent::{Due, SentComments};
 pub(crate) use typed::Typed;
 

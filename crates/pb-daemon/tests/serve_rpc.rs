@@ -18297,3 +18297,53 @@ fn an_error_a_retry_cannot_fix_opens_an_ask_at_once() {
         assert_eq!(pasted(&fixture), Vec::<String>::new(), "{cannot:?}");
     }
 }
+
+#[test]
+fn nothing_is_typed_where_a_person_typed_after_the_error() {
+    let fixture = Fixture::new();
+    run_cut_off(
+        &fixture,
+        OVERLOADED,
+        &format!(
+            "fails\n{}\n{}",
+            notes_the_time(&fixture, "failed"),
+            takes_a_paste(&fixture)
+        ),
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "1500,1500,1500");
+    // Noted once the hook was answered: the daemon has heard of the failure.
+    eventually("the turn fails", || {
+        (!noted_times(&fixture, "failed").is_empty()).then_some(())
+    });
+    let run = terminal_of(&mut client, &patch);
+
+    or_panic(client.input(run, "x"), "terminal.input");
+
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(pasted(&fixture), Vec::<String>::new());
+    assert_eq!(fixture.ask_kinds(&patch), Vec::<String>::new());
+}
+
+#[test]
+fn nothing_is_typed_into_a_run_that_was_interrupted() {
+    let fixture = Fixture::new();
+    run_cut_off(
+        &fixture,
+        OVERLOADED,
+        &format!(
+            "fails\n{}\n{}",
+            notes_the_time(&fixture, "failed"),
+            takes_a_paste(&fixture)
+        ),
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "1500,1500,1500");
+    // Noted once the hook was answered: the daemon has heard of the failure.
+    eventually("the turn fails", || {
+        (!noted_times(&fixture, "failed").is_empty()).then_some(())
+    });
+
+    or_panic(client.interrupt(&patch, None), "patch.interrupt");
+
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(pasted(&fixture), Vec::<String>::new());
+}

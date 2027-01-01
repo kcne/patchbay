@@ -3,6 +3,7 @@
 //! the step's skill, the first message, and the parser of `stream-json` lines
 //! (#128). Nothing here starts a process; `patchbayd` does (#202).
 
+mod api_error;
 mod conductor;
 mod question;
 mod run_settings;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use pb_core::{AgentStep, Autonomy, Effort, Outcome, RouteStep, RunKey, SessionId, SkillRef};
 use serde_json::Value;
 
+pub use api_error::{ApiError, Recovery, api_error};
 pub use conductor::{
     ConductorRun, MainConductorRun, conductor, conductor_settings, main_conductor,
     main_conductor_settings,
