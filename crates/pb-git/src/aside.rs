@@ -759,13 +759,11 @@ fn detach(at: &Path) -> Result<(), GitError> {
 /// worktree to its old branch.
 fn quit_operations(at: &Path) -> Result<(), GitError> {
     // Each fails or does nothing when there is none to quit.
-    for args in [
-        ["rebase", "--quit"],
-        ["am", "--quit"],
-        ["cherry-pick", "--quit"],
-        ["revert", "--quit"],
-        ["merge", "--quit"],
-    ] {
+    for operation in ["rebase", "am", "cherry-pick", "revert", "merge"] {
+        // `am` wants an identity even to quit, and the machine may have none. Nothing is
+        // written with it.
+        let identity = ["user.name=Patchbay", "user.email=patchbay@localhost"];
+        let args = ["-c", identity[0], "-c", identity[1], operation, "--quit"];
         git(at, &args)?;
     }
     git(at, &["bisect", "reset", "HEAD"])?;
