@@ -6,6 +6,7 @@
 //! keeps them under private refs in the workdir's own repo, and `FakeRestorePoints`
 //! records calls.
 
+mod aside;
 mod cli;
 mod error;
 #[cfg(feature = "fake")]

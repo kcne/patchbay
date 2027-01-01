@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use pb_core::{Branch, CommitSha, PatchId};
 
+use crate::path::kept_paths;
 use crate::restore::cut_at_line;
 
 use crate::{
@@ -21,6 +22,9 @@ use crate::{
 pub struct FakeGit {
     created: Mutex<Vec<Worktree>>,
     merged: Mutex<Vec<Branch>>,
+    set_aside: Mutex<Vec<PathBuf>>,
+    /// Branches that outlived their worktree when it was set aside.
+    kept_branches: Mutex<Vec<Branch>>,
 }
 
 impl FakeGit {
@@ -110,28 +114,72 @@ impl Git for FakeGit {
     fn set_aside_worktree(
         &self,
         _repo: &Path,
-        _at: &Path,
-        _branch: &Branch,
-        _keep_branch: bool,
-        _kept: &[PathBuf],
+        at: &Path,
+        branch: &Branch,
+        keep_branch: bool,
+        kept: &[PathBuf],
     ) -> Result<Option<PathBuf>, GitError> {
-        todo!()
+        kept_paths(kept)?;
+        let mut set_aside = self
+            .set_aside
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if set_aside.iter().any(|aside| aside == at) {
+            return Ok(None);
+        }
+        let mut created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
+        let Some(index) = created
+            .iter()
+            .position(|w| w.path == at && &w.branch == branch)
+        else {
+            return Err(GitError::NotTheWorktree {
+                path: at.to_path_buf(),
+            });
+        };
+        created.remove(index);
+        set_aside.push(at.to_path_buf());
+        if keep_branch {
+            self.kept_branches
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(branch.clone());
+        }
+        Ok(None)
     }
 
     fn take_worktree(
         &self,
-        _repo: &Path,
-        _branch: &Branch,
-        _at: &Path,
+        repo: &Path,
+        branch: &Branch,
+        at: &Path,
         _reuse_branch: bool,
     ) -> Result<Worktree, GitError> {
-        todo!()
+        let mut set_aside = self
+            .set_aside
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let taken = self
+            .created()
+            .iter()
+            .any(|w| w.path == at && &w.branch == branch);
+        if !taken && !set_aside.iter().any(|aside| aside == at) {
+            return Err(GitError::NotSetAside {
+                path: at.to_path_buf(),
+            });
+        }
+        let worktree = self.create_worktree(repo, branch, at)?;
+        set_aside.retain(|aside| aside != at);
+        Ok(worktree)
     }
 
     /// Only the branches it created exist.
     fn branch_exists(&self, _repo: &Path, branch: &Branch) -> Result<bool, GitError> {
         let created = self.created.lock().unwrap_or_else(PoisonError::into_inner);
-        Ok(created.iter().any(|w| &w.branch == branch))
+        let kept = self
+            .kept_branches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(created.iter().any(|w| &w.branch == branch) || kept.contains(branch))
     }
 
     /// A fake has no remote to fetch from, so there is nothing new.

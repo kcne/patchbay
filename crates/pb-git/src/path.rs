@@ -1,9 +1,42 @@
-//! Where a patch's worktree goes by default.
+//! Where a patch's worktree goes by default, and which paths in it can be kept.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use pb_core::PatchName;
 use sha2::{Digest, Sha256};
+
+use crate::GitError;
+
+/// `kept` paths as plain paths inside a worktree. One that is absolute, leaves it, names
+/// all of it, or goes through `.git`, `.patchbay` or `.work` is refused, in any case of
+/// letters, since a disk may fold it.
+pub(crate) fn kept_paths(kept: &[PathBuf]) -> Result<Vec<PathBuf>, GitError> {
+    kept.iter()
+        .map(|given| {
+            let refused = || GitError::KeptPath {
+                path: given.clone(),
+            };
+            let mut plain = PathBuf::new();
+            for part in given.components() {
+                match part {
+                    Component::CurDir => {}
+                    Component::Normal(name)
+                        if ![".git", ".patchbay", ".work"]
+                            .iter()
+                            .any(|own| name.eq_ignore_ascii_case(own)) =>
+                    {
+                        plain.push(name);
+                    }
+                    _ => return Err(refused()),
+                }
+            }
+            if plain.as_os_str().is_empty() {
+                return Err(refused());
+            }
+            Ok(plain)
+        })
+        .collect()
+}
 
 /// `<app_support>/worktrees/<repo-dir>-<hash6>/<patch-name>` (D24).
 ///

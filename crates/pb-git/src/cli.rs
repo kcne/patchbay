@@ -15,6 +15,7 @@ use nix::unistd::Pid;
 
 use pb_core::{Branch, CommitSha};
 
+use crate::aside;
 use crate::{Fetched, Git, GitError, HANDOFFS_EXCLUDE, Removed, UnfinishedWork, Worktree};
 
 /// The `git` binary on PATH. Blocking: an async caller wraps calls in `spawn_blocking`.
@@ -189,23 +190,23 @@ impl Git for GitCli {
 
     fn set_aside_worktree(
         &self,
-        _repo: &Path,
-        _at: &Path,
-        _branch: &Branch,
-        _keep_branch: bool,
-        _kept: &[PathBuf],
+        repo: &Path,
+        at: &Path,
+        branch: &Branch,
+        keep_branch: bool,
+        kept: &[PathBuf],
     ) -> Result<Option<PathBuf>, GitError> {
-        todo!()
+        aside::set_aside(repo, at, branch, keep_branch, kept)
     }
 
     fn take_worktree(
         &self,
-        _repo: &Path,
-        _branch: &Branch,
-        _at: &Path,
-        _reuse_branch: bool,
+        repo: &Path,
+        branch: &Branch,
+        at: &Path,
+        reuse_branch: bool,
     ) -> Result<Worktree, GitError> {
-        todo!()
+        aside::take(repo, branch, at, reuse_branch)
     }
 
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError> {
@@ -401,14 +402,14 @@ fn roll_back_add(repo: &Path, branch: &Branch, at: &Path) {
 
 /// Where a branch to check out comes from.
 #[derive(Clone, Copy)]
-enum Source {
+pub(crate) enum Source {
     Local,
     /// Only on `origin`: a local branch tracks it.
     Origin,
 }
 
 /// Where `branch` can be checked out from, or why it can't be.
-fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
+pub(crate) fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
     if is_listed(repo, "refs/heads/", branch)? {
         return match checked_out_elsewhere(repo, branch) {
             Some(holder) => Err(GitError::BranchInUse {
@@ -462,7 +463,7 @@ fn same_but_for_case(a: &str, b: &str) -> bool {
 }
 
 /// The commit the local branch `branch` points at.
-fn tip_of(repo: &Path, branch: &Branch) -> Result<CommitSha, GitError> {
+pub(crate) fn tip_of(repo: &Path, branch: &Branch) -> Result<CommitSha, GitError> {
     let reference = format!("refs/heads/{}", branch.as_str());
     git_ok(repo, &["rev-parse", "--verify", &reference]).map(CommitSha::new)
 }
@@ -494,7 +495,7 @@ fn counted(rev_list: &str) -> (u32, Option<CommitSha>) {
 
 /// Deletes `branch` from `repo` unless another worktree has it checked out: then it is
 /// kept, and that worktree returned.
-fn delete_branch(repo: &Path, branch: &Branch) -> Result<Option<PathBuf>, GitError> {
+pub(crate) fn delete_branch(repo: &Path, branch: &Branch) -> Result<Option<PathBuf>, GitError> {
     git_ok(repo, &["worktree", "prune"])?;
     if !branch_exists(repo, branch)? {
         return Ok(None);
@@ -625,11 +626,11 @@ fn commits_no_other_ref_has(
 }
 
 /// One worktree `git worktree list --porcelain` printed.
-struct WorktreeEntry {
+pub(crate) struct WorktreeEntry {
     path: PathBuf,
     branch: Option<String>,
     /// `Some` when locked: the reason, empty when none was given.
-    locked: Option<String>,
+    pub(crate) locked: Option<String>,
     /// Whether `git worktree prune` would forget it: its folder is gone or no longer a
     /// worktree, and it isn't locked.
     prunable: bool,
@@ -674,7 +675,7 @@ fn as_git_prints(at: &Path) -> PathBuf {
     }
 }
 
-fn worktree_entry(repo: &Path, at: &Path) -> Option<WorktreeEntry> {
+pub(crate) fn worktree_entry(repo: &Path, at: &Path) -> Option<WorktreeEntry> {
     let wanted = as_git_prints(at);
     worktree_entries(repo)
         .into_iter()
@@ -778,14 +779,14 @@ fn without_credentials(url: &str) -> String {
 }
 
 /// What one `git` invocation printed.
-struct GitRun {
-    success: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct GitRun {
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// Runs `git -C <repo> <args>`; fails only when git can't be started.
-fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
+pub(crate) fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
     let output = run(Command::new("git").arg("-C").arg(repo).args(args), &[])?;
     Ok(GitRun {
         success: output.status.success(),
@@ -881,7 +882,7 @@ fn run_killable(
 }
 
 /// Runs git and returns its trimmed stdout, or [`GitError::Failed`].
-fn git_ok(repo: &Path, args: &[&str]) -> Result<String, GitError> {
+pub(crate) fn git_ok(repo: &Path, args: &[&str]) -> Result<String, GitError> {
     let run = git(repo, args)?;
     if run.success {
         Ok(run.stdout)
@@ -943,7 +944,7 @@ fn finish_if_half_made(at: &Path, branch: &Branch) -> Result<(), GitError> {
     Ok(())
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
@@ -1047,7 +1048,7 @@ fn default_branch_ref(repo: &Path) -> Result<String, GitError> {
     git_ok(repo, &["symbolic-ref", "--quiet", "HEAD"])
 }
 
-fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
+pub(crate) fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
     // `show-ref` fails the same way outside a repo, which isn't "no such branch".
     common_dir(repo)?;
     let reference = format!("refs/heads/{}", branch.as_str());
@@ -1057,7 +1058,7 @@ fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
 
 /// Maps a failed `git worktree add`. The pre-checks catch the usual causes;
 /// this covers a race with another process creating the branch or checking it out.
-fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitError {
+pub(crate) fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitError {
     // A racer that made the branch first fails us one of two ways, by how close the race was.
     let locked = format!(
         "cannot lock ref 'refs/heads/{}': reference already exists",
