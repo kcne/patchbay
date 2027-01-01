@@ -692,13 +692,13 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        let store = self.store.read(cx);
-        let on = store.filter;
-        let count = |filter| {
-            tree(patches, asks, &store.tree, filter)
+        let on = self.store.read(cx).filter;
+        // Counted without building a tree: this runs on every frame.
+        let count = |filter: Filter| {
+            patches
                 .iter()
-                .map(|repo| repo.patches.len())
-                .sum::<usize>()
+                .filter(|patch| filter.lists(patch, asks))
+                .count()
         };
         let counted = [
             Filter::All,
