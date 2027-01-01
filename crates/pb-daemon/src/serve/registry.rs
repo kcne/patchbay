@@ -2873,4 +2873,116 @@ mod tests {
         let ids: Vec<_> = view.steps.iter().map(|step| step.id.as_str()).collect();
         assert_eq!(ids, ["session"]);
     }
+
+    /// A listed patch whose log can't be read, for which no actor lasts.
+    fn unreadable(data: &Path, patch: PatchId) -> Found {
+        let log = PatchLog::create(data, patch).expect("log");
+        fs::write(log.path(), "no event\n").expect("garbage");
+        Found {
+            summary: PatchSummary {
+                id: patch,
+                name: "check".to_string(),
+                brief: String::new(),
+                repo: String::new(),
+                workdir: String::new(),
+                branch: String::new(),
+                title: None,
+                step: None,
+                run_state: None,
+                open_asks: 0,
+                status: PatchStatus::Running,
+                stuck: Some(Stuck {
+                    error: "unreadable".to_string(),
+                }),
+                status_since: jiff::Timestamp::UNIX_EPOCH,
+                remote_url: None,
+            },
+            asks: Vec::new(),
+            shape: Shape::default(),
+            workdir: None,
+            base: None,
+            carry: false,
+            landed: false,
+            unreadable_closed: None,
+        }
+    }
+
+    /// The notes that wait for `patch`'s Conductor.
+    fn waiting_notes(data: &Path, patch: PatchId) -> Vec<String> {
+        let folder = data.join("patches").join(patch.to_string());
+        Queue::in_folder(&folder.join("conductor")).read().pending
+    }
+
+    /// A child finishes while its parent is being paused and the daemon stops:
+    /// the note waits for the parent's actor, and a clean stop loses none.
+    #[test]
+    #[ignore = "qa: a clean stop drops a child's note deferred behind a pausing parent"]
+    fn qa_a_childs_note_deferred_when_the_daemon_stops_is_kept() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, received) = mpsc::unbounded_channel();
+        let parent = PatchId::from_uuid(Uuid::new_v4());
+        let note = "[patchbay] patch 1 (docs) finished".to_string();
+        runtime().block_on(async {
+            let tools = bare(
+                data.path(),
+                inbox.clone(),
+                Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
+            )
+            .tools;
+            let (reply, _replied) = oneshot::channel();
+            let (done, stopped) = oneshot::channel();
+            // All there before the registry looks, so the pausing actor's end
+            // comes after the stop.
+            for message in [
+                Inbox::Pause(parent, By::Person, reply),
+                Inbox::ParentNote(parent, note.clone()),
+                Inbox::Shutdown(done),
+            ] {
+                assert!(inbox.send(message).is_ok());
+            }
+
+            keep(
+                vec![unreadable(data.path(), parent)],
+                HashMap::new(),
+                received,
+                tools,
+                Awake::new(None),
+            )
+            .await;
+            stopped.await.expect("stopped");
+        });
+
+        assert_eq!(waiting_notes(data.path(), parent), [note]);
+    }
+
+    /// The parent's actor can't start, say after a resume of a stuck patch: a
+    /// note it was sent meanwhile waits for the Conductor of the next one.
+    #[test]
+    #[ignore = "qa: a child's note sent to a parent's actor that fails is dropped"]
+    fn qa_a_childs_note_sent_to_an_actor_that_cant_start_is_kept() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let parent = PatchId::from_uuid(Uuid::new_v4());
+        let note = "[patchbay] patch 1 (docs) finished".to_string();
+        drop(unreadable(data.path(), parent));
+        runtime().block_on(async {
+            let registry = bare(
+                data.path(),
+                inbox,
+                Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
+            );
+            let tools = registry.tools.clone();
+            let (commands, received) = mpsc::unbounded_channel();
+            assert!(commands.send(Command::Note(note.clone())).is_ok());
+            let wake = commands.downgrade();
+
+            let ran = tokio::task::spawn_blocking(move || {
+                actor::run(parent, &tools, Ending::new(), received, wake, (None, false))
+            });
+
+            assert!(ran.await.expect("no panic").is_none());
+        });
+
+        assert_eq!(waiting_notes(data.path(), parent), [note]);
+    }
 }
