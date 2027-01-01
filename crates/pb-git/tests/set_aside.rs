@@ -7,9 +7,13 @@ use std::process::Command;
 use std::sync::Barrier;
 use std::time::{Duration, SystemTime};
 
-use pb_core::Branch;
-use pb_git::{FakeGit, Git, GitCli, GitError, Worktree};
+use pb_core::{Branch, PatchId, RunKey};
+use pb_git::{
+    FakeGit, Git, GitCli, GitError, RestorePointName, RestorePoints, RestoreRepo, RunBoundary,
+    Worktree,
+};
 use tempfile::TempDir;
+use uuid::Uuid;
 
 /// Helpers fail with a message; the tests unwrap it.
 type Setup<T> = Result<T, Box<dyn std::error::Error>>;
@@ -740,4 +744,139 @@ fn finishing_a_take_gives_the_tip_the_branch_has_now() {
 
     let tip = git(&s.repo, &["rev-parse", "feature"]).unwrap();
     assert_eq!(taken.base.as_str(), tip);
+}
+
+#[test]
+fn a_repeat_removes_the_claim_its_first_call_was_killed_before_removing() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    // It undid a cut-short take for its branch, and was killed before its last step.
+    let base = git(&s.repo, &["rev-parse", "HEAD"]).unwrap();
+    let taking = s.admin_file("patchbay-taking").unwrap();
+    fs::write(&taking, format!("pb/one\n{base}\n")).unwrap();
+
+    s.set_aside(&[]).unwrap();
+
+    assert!(!taking.exists());
+    s.take("pb/two").unwrap();
+}
+
+#[test]
+fn a_repeat_refuses_a_worktree_another_branch_has_claimed() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    let base = git(&s.repo, &["rev-parse", "HEAD"]).unwrap();
+    let taking = s.admin_file("patchbay-taking").unwrap();
+    fs::write(&taking, format!("pb/two\n{base}\n")).unwrap();
+
+    let err = s.set_aside(&[]).unwrap_err();
+
+    assert!(matches!(err, GitError::NotTheWorktree { .. }), "{err:?}");
+    assert!(taking.exists());
+    s.take("pb/two").unwrap();
+}
+
+#[test]
+fn a_repeat_leaves_what_the_first_call_kept() {
+    let s = Setting::new().unwrap();
+    write(&s.at, "target/app", "x").unwrap();
+    s.set_aside(&["target"]).unwrap();
+
+    s.set_aside(&[]).unwrap();
+
+    assert!(s.exists("target/app"));
+}
+
+/// The files a restore point of `workdir` holds.
+fn restore_point(s: &Setting, workdir: &Path) -> Setup<String> {
+    let points = RestoreRepo::open(workdir, &s.repo.with_file_name("private"))?;
+    let point = points.take(&RestorePointName {
+        patch: PatchId::from_uuid(Uuid::from_u128(1)),
+        run: "p1/impl#1".parse::<RunKey>()?,
+        at: RunBoundary::Start,
+    })?;
+    git(&s.repo, &["ls-tree", "-r", point.as_str()])
+}
+
+#[test]
+fn restore_points_after_a_take_start_from_the_new_branch() {
+    for (folder, killed) in [("", false), ("sub", false), ("", true)] {
+        let s = Setting::new().unwrap();
+        commit(&s.repo, "sub/f", "x").unwrap();
+        git(&s.at, &["merge", "-q", "main"]).unwrap();
+        restore_point(&s, &s.at.join(folder)).unwrap();
+        let index = fs::read_dir(s.admin_file("").unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .find(|name| name.starts_with("patchbay-index"))
+            .unwrap();
+        if killed {
+            // The finished patch's last restore point, half way.
+            fs::write(s.admin_file(&format!("{index}.lock")).unwrap(), "").unwrap();
+        }
+        s.set_aside(&[]).unwrap();
+        // Tracked, though `.gitignore` matches it.
+        git(&s.repo, &["checkout", "-q", "main"]).unwrap();
+        write(&s.repo, "sub/tracked.log", "x").unwrap();
+        git(&s.repo, &["add", "-f", "sub/tracked.log"]).unwrap();
+        git(&s.repo, &["commit", "-q", "-m", "log"]).unwrap();
+
+        s.take("pb/two").unwrap();
+
+        let fresh = s.repo.with_file_name("fresh");
+        GitCli
+            .create_worktree(&s.repo, &Branch::new("pb/fresh"), &fresh)
+            .unwrap();
+        let new = restore_point(&s, &fresh.join(folder)).unwrap();
+        assert!(new.contains("tracked.log"), "{new}");
+        assert_eq!(restore_point(&s, &s.at.join(folder)).unwrap(), new);
+    }
+}
+
+const CRLF: &str = "same.txt text eol=crlf\n";
+
+#[test]
+fn new_gitattributes_reach_a_take_that_was_cut_short() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    commit(&s.repo, ".gitattributes", CRLF).unwrap();
+    s.cut_take_short("pb/two").unwrap();
+    git(&s.repo, &["branch", "pb/two"]).unwrap();
+    git(&s.at, &["symbolic-ref", "HEAD", "refs/heads/pb/two"]).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    let text = fs::read_to_string(s.at.join("same.txt")).unwrap();
+    assert_eq!(text, "same\r\n");
+}
+
+#[test]
+fn the_gitattributes_of_a_failed_take_do_not_stay() {
+    let s = Setting::new().unwrap();
+    s.set_aside(&[]).unwrap();
+    commit(&s.repo, ".gitattributes", CRLF).unwrap();
+    let hook = s.hook("#!/bin/sh\nexit 1\n").unwrap();
+    s.take("pb/two").unwrap_err();
+    fs::remove_file(hook).unwrap();
+    git(&s.repo, &["rm", "-q", ".gitattributes"]).unwrap();
+    git(&s.repo, &["commit", "-q", "-m", "no attributes"]).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    assert_eq!(fs::read_to_string(s.at.join("same.txt")).unwrap(), "same\n");
+}
+
+#[test]
+fn a_tracked_file_the_new_branch_lacks_goes_also_when_the_gitattributes_changed() {
+    let s = Setting::new().unwrap();
+    // Ignored, so once untracked only its being tracked before tells it apart.
+    write(&s.at, "target/old", "x").unwrap();
+    git(&s.at, &["add", "-f", "target/old"]).unwrap();
+    git(&s.at, &["commit", "-q", "-m", "old"]).unwrap();
+    s.set_aside(&["target"]).unwrap();
+    commit(&s.repo, ".gitattributes", CRLF).unwrap();
+
+    s.take("pb/two").unwrap();
+
+    assert!(!s.exists("target/old"));
 }

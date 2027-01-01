@@ -504,17 +504,25 @@ fn qa_taking_killed_at_any_git_call_is_finished_by_a_repeat() {
     kill_at_every_git_call("take").unwrap();
 }
 
-fn kill_at_every_git_call(op: &str) -> Setup<()> {
+/// A folder with a `git` that runs `body`, where the real one is the next on `PATH`.
+fn git_that(body: &str) -> Setup<TempDir> {
     let tools = TempDir::new()?;
     let wrapper = tools.path().join("git");
     fs::write(
         &wrapper,
-        "#!/bin/sh\nPATH=$QA_REAL_PATH\necho x >> \"$QA_COUNT\"\n\
-         n=$(($(wc -l < \"$QA_COUNT\")))\n\
-         if [ $n = $QA_NTH ]; then\n  git \"$@\"\n  kill -9 $PPID\n  exit 1\nfi\n\
-         exec git \"$@\"\n",
+        format!("#!/bin/sh\nPATH=$QA_REAL_PATH\n{body}\nexec git \"$@\"\n"),
     )?;
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755))?;
+    Ok(tools)
+}
+
+/// Kills its caller right after the `QA_NTH` call.
+const KILLS: &str = "echo x >> \"$QA_COUNT\"\n\
+    n=$(($(wc -l < \"$QA_COUNT\")))\n\
+    if [ $n = $QA_NTH ]; then\n  git \"$@\"\n  kill -9 $PPID\n  exit 1\nfi";
+
+fn kill_at_every_git_call(op: &str) -> Setup<()> {
+    let tools = git_that(KILLS)?;
 
     let s = Setting::new()?;
     write(&s.at, "target/app", "x")?;
@@ -607,7 +615,6 @@ fn qa_the_fake_treats_a_kept_branch_as_git_does() {
 }
 
 #[test]
-#[ignore = "qa: a kept path in a self-ignoring folder makes the worktree untakeable"]
 fn qa_a_kept_path_in_a_folder_that_ignores_itself_leaves_a_takeable_worktree() {
     let s = Setting::new().unwrap();
     // As a Python venv, ruff and pytest do: the folder's own `.gitignore` hides it.
@@ -655,7 +662,6 @@ fn qa_a_file_the_new_branch_tracks_replaces_a_kept_folder_and_the_other_way_roun
 }
 
 #[test]
-#[ignore = "qa: changed .gitattributes don't reach files with the same blob"]
 fn qa_new_gitattributes_apply_to_files_whose_blob_did_not_change() {
     let s = Setting::new().unwrap();
     s.set_aside("pb/one", &[]).unwrap();
@@ -671,7 +677,6 @@ const SPY: &str = "#!/bin/sh\n\
     { echo \"$(pwd) $*\"; env | grep '^GIT_' | grep -v '^GIT_EXEC_PATH' | sort; } >> \"$SPY\"\n";
 
 #[test]
-#[ignore = "qa: the hook gets a GIT_DIR on a take that worktree add doesn't set"]
 fn qa_the_hook_sees_on_a_take_what_it_sees_in_a_new_worktree() {
     let s = Setting::new().unwrap();
     s.set_aside("pb/one", &[]).unwrap();
@@ -694,7 +699,6 @@ fn qa_the_hook_sees_on_a_take_what_it_sees_in_a_new_worktree() {
 }
 
 #[test]
-#[ignore = "qa: a post-checkout hook from the config runs twice on a take"]
 fn qa_a_hook_from_the_config_runs_once_on_a_take() {
     let s = Setting::new().unwrap();
     let log = s.root.join("spy");
@@ -716,10 +720,15 @@ fn qa_a_hook_from_the_config_runs_once_on_a_take() {
 
     s.take("pb/two").unwrap();
 
+    // Its folder and arguments; `git hook run` also sets `GIT_` variables for such a hook.
+    let runs = |log: &str| -> Vec<String> {
+        let lines = log.lines().filter(|line| !line.starts_with("GIT_"));
+        lines.map(str::to_owned).collect()
+    };
     let taken = fs::read_to_string(&log).unwrap();
     assert_eq!(
-        taken,
-        new.replace(fresh.to_str().unwrap(), s.at.to_str().unwrap())
+        runs(&taken),
+        runs(&new.replace(fresh.to_str().unwrap(), s.at.to_str().unwrap()))
     );
 }
 
@@ -841,7 +850,6 @@ fn qa_a_submodule_can_be_checked_out_again_after_a_take() {
 }
 
 #[test]
-#[ignore = "qa: a kept path in a submodule leaves the old submodule commit as a change"]
 fn qa_a_kept_path_in_a_submodule_does_not_leave_its_commit_as_a_change() {
     let s = Setting::new().unwrap();
     let lib = with_submodule(&s).unwrap();
@@ -918,7 +926,6 @@ fn calls_that_lose_a_taken_worktree(outer: &str, inner: &str) -> Setup<Vec<usize
 }
 
 #[test]
-#[ignore = "qa: a repeated set-aside pulls a worktree taken meanwhile off its branch"]
 fn qa_a_take_during_a_repeated_set_aside_keeps_its_worktree() {
     let lost = calls_that_lose_a_taken_worktree("set_aside", "take").unwrap();
     assert!(lost.is_empty(), "off its branch after git calls {lost:?}");
@@ -999,4 +1006,82 @@ fn qa_a_finished_take_whose_hook_fails_can_be_repeated_or_set_aside() {
     assert!(!s.has_branch("pb/two"));
     s.take("pb/two").unwrap();
     s.assert_like_new("pb/two").unwrap();
+}
+
+#[test]
+fn a_set_aside_killed_before_it_detached_head_does_not_cost_later_edits() {
+    let tools = git_that(KILLS).unwrap();
+    let mut on_branch = 0;
+    for nth in 1..100 {
+        let s = Setting::new().unwrap();
+        let lived = run_killed(&s, tools.path(), "set_aside", nth).unwrap();
+        if lived || !try_git(&s.at, &["symbolic-ref", "HEAD"]).unwrap().0 {
+            break;
+        }
+        on_branch += 1;
+        // The patch goes on instead, and detaches HEAD, as a rebase does.
+        git(&s.at, &["checkout", "-q", "--detach"]).unwrap();
+        write(&s.at, "same.txt", "mine\n").unwrap();
+
+        let err = s.set_aside("pb/one", &[]).unwrap_err();
+
+        assert!(
+            matches!(err, GitError::Unfinished { .. }),
+            "call {nth}: {err:?}"
+        );
+        let text = fs::read_to_string(s.at.join("same.txt")).unwrap();
+        assert_eq!(text, "mine\n", "call {nth}");
+    }
+    assert!(on_branch > 5, "only {on_branch} kills before it detached");
+}
+
+#[test]
+fn a_second_take_for_the_same_branch_does_not_finish_one_that_still_runs() {
+    for nth in 1..100 {
+        let s = Setting::new().unwrap();
+        s.set_aside("pb/one", &[]).unwrap();
+        let log = s.root.join("hook-runs");
+        s.hook(&format!("#!/bin/sh\necho x >> '{}'\n", log.display()))
+            .unwrap();
+
+        let (outer, inner) = run_within(&s, "take", "take", nth).unwrap();
+
+        let Some(inner) = inner else {
+            assert!(nth > 5, "a take made only {nth} git calls");
+            return;
+        };
+        assert!(outer || inner, "call {nth}");
+        let runs = fs::read_to_string(&log).unwrap();
+        assert_eq!(runs, "x\n", "call {nth}: set up more than once");
+        s.assert_like_new("pb/two").unwrap();
+    }
+    panic!("never ran to its end");
+}
+
+#[test]
+fn setting_aside_a_take_that_still_runs_leaves_it_alone() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    cut_take_short(&s, "pb/two").unwrap();
+    let claim = fs::File::open(s.admin("patchbay-taking").unwrap()).unwrap();
+    claim.try_lock().unwrap();
+
+    let err = s.set_aside("pb/two", &[]).unwrap_err();
+
+    assert!(matches!(err, GitError::NotTheWorktree { .. }), "{err:?}");
+    drop(claim);
+    s.set_aside("pb/two", &[]).unwrap();
+}
+
+#[test]
+fn the_hook_file_runs_with_a_git_that_has_no_hook_command() {
+    let s = Setting::new().unwrap();
+    s.set_aside("pb/one", &[]).unwrap();
+    s.hook("#!/bin/sh\necho x > made.log\n").unwrap();
+    let tools = git_that("case \" $* \" in *\" hook run \"*) exit 1 ;; esac").unwrap();
+
+    let lived = run_killed(&s, tools.path(), "take", 0).unwrap();
+
+    assert!(lived);
+    assert!(s.at.join("made.log").exists());
 }
