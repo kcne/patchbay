@@ -25,8 +25,24 @@ pub struct ApiError {
 
 /// What `payload`, a `StopFailure` hook's, says happened. A code Patchbay
 /// doesn't know may pass, so it is retried.
-pub fn api_error(_payload: &Value) -> ApiError {
-    todo!()
+pub fn api_error(payload: &Value) -> ApiError {
+    let code = payload["error"].as_str().unwrap_or("unknown");
+    let recovery = match code {
+        "rate_limit" => Recovery::Limit,
+        "authentication_failed"
+        | "oauth_org_not_allowed"
+        | "account_on_hold"
+        | "billing_error"
+        | "invalid_request"
+        | "model_not_found"
+        | "cloud_credential_error" => Recovery::Person,
+        _ => Recovery::Retry,
+    };
+    let said = match payload["last_assistant_message"].as_str() {
+        Some(line) => format!("{code}: {line}"),
+        None => code.to_string(),
+    };
+    ApiError { recovery, said }
 }
 
 #[cfg(test)]

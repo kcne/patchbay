@@ -43,6 +43,12 @@ pub fn settings(input: &RunSettings<'_>) -> Value {
                 "type": "command",
                 "command": format!("{pb} hook stop"),
             }]}],
+            // An API error ends a turn with this and no `Stop`. No matcher:
+            // every error is told.
+            "StopFailure": [{"hooks": [{
+                "type": "command",
+                "command": format!("{pb} hook stop-failure"),
+            }]}],
         });
         if input.mode == StepMode::Interactive {
             // A message Claude took: review comments typed into the terminal,

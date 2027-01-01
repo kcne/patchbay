@@ -4,7 +4,10 @@
 
 use std::time::{Duration, Instant};
 
+use pb_harness::claude_code::{Recovery, api_error};
 use pb_proto::RunHookParams;
+
+use super::sent::{Due, SentComments};
 
 /// What the daemon types into a session an API error cut off.
 pub(super) const CONTINUE: &str = "continue";
@@ -16,6 +19,18 @@ pub(super) const WAITS: [Duration; 3] = [
     Duration::from_secs(60),
     Duration::from_secs(300),
 ];
+
+/// [`WAITS`], or the comma-separated milliseconds of `PATCHBAY_RETRY_WAITS_MS`
+/// (tests make delays short).
+pub(super) fn waits() -> Vec<Duration> {
+    let told = std::env::var("PATCHBAY_RETRY_WAITS_MS").ok();
+    told.and_then(|text| {
+        text.split(',')
+            .map(|ms| ms.parse().map(Duration::from_millis).ok())
+            .collect()
+    })
+    .unwrap_or_else(|| WAITS.to_vec())
+}
 
 /// Why a run's terminal ends on an API error.
 #[derive(Debug, PartialEq, Eq)]
@@ -41,26 +56,95 @@ pub(super) enum Step {
 #[derive(Debug)]
 pub(super) struct Retry {
     waits: Vec<Duration>,
+    /// API errors since the last turn that finished.
+    failed: usize,
+    state: State,
+}
+
+#[derive(Debug, Default)]
+enum State {
+    /// Nothing to send.
+    #[default]
+    Idle,
+    /// `continue` goes at `until`, for the error `said`.
+    Waiting { until: Instant, said: String },
+    /// `continue` is typed and waits for its `UserPromptSubmit`.
+    Sent { sent: SentComments, said: String },
 }
 
 impl Retry {
     pub(super) fn new(waits: Vec<Duration>) -> Self {
-        Self { waits }
+        Self {
+            waits,
+            failed: 0,
+            state: State::Idle,
+        }
     }
 
     /// Takes what a hook tells at `now`.
-    pub(super) fn hear(&mut self, _hook: &RunHookParams, _now: Instant) -> Option<GiveUp> {
-        todo!()
+    pub(super) fn hear(&mut self, hook: &RunHookParams, now: Instant) -> Option<GiveUp> {
+        match hook.event.as_str() {
+            "stop" => {
+                self.failed = 0;
+                self.state = State::Idle;
+            }
+            // A turn began, ours or not: the session goes on.
+            "user-prompt-submit" => self.state = State::Idle,
+            "stop-failure" => return self.fail(hook, now),
+            _ => {}
+        }
+        None
+    }
+
+    fn fail(&mut self, hook: &RunHookParams, now: Instant) -> Option<GiveUp> {
+        let error = api_error(&hook.payload);
+        self.state = State::Idle;
+        let on = format!("its turn ended on an API error ({})", error.said);
+        match error.recovery {
+            Recovery::Limit => return Some(GiveUp::Limit),
+            Recovery::Retry => {}
+            _ => return Some(GiveUp::Ask(on)),
+        }
+        let Some(wait) = self.waits.get(self.failed) else {
+            let tries = self.waits.len();
+            return Some(GiveUp::Ask(format!(
+                "{on}, and `{CONTINUE}` didn't get past it in {tries} tries"
+            )));
+        };
+        self.failed += 1;
+        self.state = State::Waiting {
+            until: now + *wait,
+            said: error.said,
+        };
+        None
     }
 
     /// Nothing more is sent for the last failure: a person typed or interrupted.
     pub(super) fn cancel(&mut self) {
-        todo!()
+        self.state = State::Idle;
     }
 
     /// What is due at `now`, for a `continue` that gets `within` to be taken.
-    pub(super) fn due(&mut self, _now: Instant, _within: Duration) -> Step {
-        todo!()
+    pub(super) fn due(&mut self, now: Instant, within: Duration) -> Step {
+        match &mut self.state {
+            State::Waiting { until, said } if now >= *until => {
+                let said = std::mem::take(said);
+                let sent = SentComments::typed(CONTINUE, now);
+                self.state = State::Sent { sent, said };
+                Step::Type
+            }
+            State::Sent { sent, said } => match sent.due(now, within) {
+                Due::Enter => Step::Enter,
+                Due::GiveUp => {
+                    let why =
+                        format!("claude didn't take `{CONTINUE}` after an API error ({said})");
+                    self.state = State::Idle;
+                    Step::GiveUp(GiveUp::Ask(why))
+                }
+                Due::Nothing => Step::Nothing,
+            },
+            _ => Step::Nothing,
+        }
     }
 }
 

@@ -1355,7 +1355,7 @@ fn limit_reached(terminal: TerminalId) -> PatchCommand {
     PatchCommand::LimitReached {
         key: key("impl", 1),
         terminal,
-        resets_at: at(1000),
+        resets_at: Some(at(1000)),
         restore_point: Some(restore_point()),
         ask: ask_id(),
         now: at(5),
@@ -1364,7 +1364,7 @@ fn limit_reached(terminal: TerminalId) -> PatchCommand {
 
 fn limit_ask() -> PatchEvent {
     let why = Why::Limit {
-        resets_at: at(1000),
+        resets_at: Some(at(1000)),
     };
     let text = format!("run `{}` hit a usage limit", key("impl", 1));
     ask_about("impl", 1, why, &text, 5)

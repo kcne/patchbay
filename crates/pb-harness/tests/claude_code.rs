@@ -910,6 +910,10 @@ fn settings_hold_the_stop_and_permission_hooks() {
                 "type": "command",
                 "command": "/opt/patchbay/patchbay hook stop",
             }]}],
+            "StopFailure": [{"hooks": [{
+                "type": "command",
+                "command": "/opt/patchbay/patchbay hook stop-failure",
+            }]}],
         })
     );
 }

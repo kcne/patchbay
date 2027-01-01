@@ -50,6 +50,7 @@ mod typed;
 
 pub(crate) use conductor::{Conductor, ConductorTools, Escapes, close_conductor, type_in};
 mod retry;
+use retry::{CONTINUE, GiveUp, Retry, Step};
 use sent::{Due, SentComments};
 pub(crate) use typed::Typed;
 
@@ -69,6 +70,8 @@ pub(crate) struct TerminalClaude<'a> {
     taken_within: Duration,
     /// Where clients' typing is noted.
     typed: Typed,
+    /// The waits before each `continue` after an API error.
+    retry_waits: Vec<Duration>,
 }
 
 impl<'a> TerminalClaude<'a> {
@@ -88,6 +91,7 @@ impl<'a> TerminalClaude<'a> {
             home: None,
             taken_within: delay("PATCHBAY_TAKEN_WITHIN_MS", conductor::TAKEN_WITHIN),
             typed: Typed::default(),
+            retry_waits: retry::waits(),
         }
     }
 
@@ -608,6 +612,9 @@ impl TerminalClaude<'_> {
         // Before the terminal is there to type into; until the run ends.
         let watched = self.typed.watch(terminal);
         let mut sent_comments: Option<SentComments> = None;
+        let mut retry = Retry::new(self.retry_waits.clone());
+        // Set once an API error is the person's: the terminal ends.
+        let mut gave_up: Option<GiveUp> = None;
         self.ending.spawning();
         let mut subscription = match self.host.spawn(terminal, terminal_spec) {
             Ok(subscription) => subscription,
@@ -656,6 +663,18 @@ impl TerminalClaude<'_> {
                         // What a person types from here on is theirs to finish.
                         watched.forget();
                     }
+                    if call.params.event == "stop-failure" {
+                        // What an earlier stop passed has gone on since.
+                        gate.judge_stop(false);
+                        // Only typing from here on keeps `continue` away.
+                        watched.forget();
+                    }
+                    if let Some(why) = retry.hear(&call.params, Instant::now()) {
+                        if why == GiveUp::Limit {
+                            on(AgentSignal::LimitReached);
+                        }
+                        gave_up.get_or_insert(why);
+                    }
                     pass_hook(call, &mut sent_comments, on);
                 }
             }
@@ -669,12 +688,14 @@ impl TerminalClaude<'_> {
             if interrupt.take() {
                 let sent = self.host.write(&terminal, &[ESC]);
                 on(AgentSignal::InterruptSent(sent.map_err(not_sent)));
+                retry.cancel();
                 if let Some(comments) = &mut sent_comments {
                     comments.interrupted(Instant::now());
                 }
             }
             if let Some(message) = typing.take() {
                 watched.forget();
+                retry.cancel();
                 match type_in(self.host, terminal, &message) {
                     Ok(()) => sent_comments = Some(SentComments::typed(&message, Instant::now())),
                     Err(error) => on(AgentSignal::Typed(Err(error.to_string()))),
@@ -695,6 +716,28 @@ impl TerminalClaude<'_> {
                         on(AgentSignal::Typed(Err(why)));
                     }
                     Due::Nothing => {}
+                }
+            }
+            if watched.typed() {
+                retry.cancel();
+            }
+            if !killed && !self.ending.asked() {
+                match retry.due(Instant::now(), self.taken_within) {
+                    // One that ended is heard of next.
+                    Step::Type => {
+                        if let Err(error) = type_in(self.host, terminal, CONTINUE) {
+                            on(AgentSignal::Warned(format!(
+                                "`{CONTINUE}` not sent: {error}"
+                            )));
+                        }
+                    }
+                    Step::Enter => {
+                        let _ = self.host.write(&terminal, b"\r");
+                    }
+                    Step::GiveUp(why) => {
+                        gave_up.get_or_insert(why);
+                    }
+                    Step::Nothing => {}
                 }
             }
             if watched.typed() {
@@ -727,7 +770,8 @@ impl TerminalClaude<'_> {
                     gate.pass();
                 }
             }
-            if (self.ending.asked() || gate.passed() || took_no_turn) && !killed {
+            let ends = self.ending.asked() || gate.passed() || took_no_turn || gave_up.is_some();
+            if ends && !killed {
                 killed = true;
                 // A terminal that already ended is the goal.
                 let _ = self.host.kill(&terminal);
@@ -775,6 +819,12 @@ impl TerminalClaude<'_> {
             reply: told.reply.take(),
         }));
         let stopped = self.ending.ended();
+        if !stopped && let Some(why) = gave_up {
+            return ShellEnd::Unread(match why {
+                GiveUp::Limit => "it hit a usage limit".to_string(),
+                GiveUp::Ask(why) => why,
+            });
+        }
         if !stopped && gate.passed() {
             // The carry ended the terminal: its Stop passed the handoff gate,
             // a review's answer ended the run, or the review's comments

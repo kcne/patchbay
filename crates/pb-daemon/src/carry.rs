@@ -125,7 +125,10 @@ pub(crate) fn why_text(why: &Why) -> String {
         Why::Ended(outcome) => format!("ended({outcome})"),
         Why::Cap => "cap".to_string(),
         Why::Exited => "exited".to_string(),
-        Why::Limit { resets_at } => format!("limit, resets {resets_at}"),
+        Why::Limit {
+            resets_at: Some(at),
+        } => format!("limit, resets {at}"),
+        Why::Limit { resets_at: None } => "limit".to_string(),
         Why::NoReport => "no report".to_string(),
         Why::Failed(want) => format!("failed({want})"),
         Why::Reopened => "reopened".to_string(),
@@ -275,6 +278,8 @@ pub(crate) enum AgentSignal {
     Spawned,
     /// A `stream-json` line Patchbay uses.
     Stream(Signal),
+    /// A terminal run's turn hit a usage limit, which told no reset time.
+    LimitReached,
     /// What the terminal showed, newline included: Claude's text, a tool
     /// call's line, a line of stderr; or a terminal's raw bytes.
     Shown(Vec<u8>),

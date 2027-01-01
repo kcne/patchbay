@@ -144,7 +144,8 @@ impl CarriedPatch {
         }
         let mut spawned = false;
         let mut failure: Option<anyhow::Error> = None;
-        let mut limit: Option<Timestamp> = None;
+        // Whether the run hit a usage limit, and its reset time if told.
+        let mut limit: Option<Option<Timestamp>> = None;
         let clock = world.clock;
         let events = &mut *world.events;
         let recordings = world.recordings;
@@ -452,7 +453,11 @@ impl CarriedPatch {
                     }
                 }
                 AgentSignal::Stream(Signal::LimitReached { resets_at }) => {
-                    limit = Some(resets_at);
+                    limit = Some(Some(resets_at));
+                    return;
+                }
+                AgentSignal::LimitReached => {
+                    limit = Some(None);
                     return;
                 }
                 _ => return,
