@@ -18515,3 +18515,121 @@ fn a_childs_finished_note_names_the_run_whose_handoff_it_quotes() {
         "{notes}"
     );
 }
+
+/// What a patch keeps of its notes.
+fn kept_notes(fixture: &Fixture, patch: &str) -> (PathBuf, Value) {
+    let folder = fixture.home.join("patches").join(patch);
+    let file = folder.join("conductor").join("notes.json");
+    let text = or_panic(fs::read_to_string(&file), "notes.json");
+    let kept = or_panic(serde_json::from_str(&text), "its JSON");
+    (file, kept)
+}
+
+/// A message sent from the app is the person's as much as one typed into the
+/// terminal, and nothing of the hold stays behind for a later Conductor.
+#[test]
+fn qa_a_message_sent_from_the_app_lifts_a_childs_hold() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = or_panic(
+        client.start(fixture.start_session("plan it")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &parent, 1);
+    let mut conductor = fixture.as_conductor(&parent);
+    let params = fixture.start_params(&conducted("milestones = []\n", "true"), "one part");
+    let child = or_panic(conductor.start(params), "the child");
+    fixture.notes_with(&about(&child));
+    settle();
+    assert!(held_from_interrupting(&mut conductor, &parent));
+    assert_eq!(kept_notes(&fixture, &parent).1["held_by_child"], true);
+
+    or_panic(client.follow_up(&parent, None, "now the docs"), "follow_up");
+
+    wait_for_runs_done(&fixture, &mut client, &parent, 2);
+    assert!(!held_from_interrupting(&mut conductor, &parent));
+    let (_, kept) = kept_notes(&fixture, &parent);
+    assert!(kept.get("held_by_child").is_none(), "{kept}");
+}
+
+/// What Claude Code submits by itself is not the person, for a child's hold on
+/// a prompted Conductor too, and a restart after it changes nothing.
+#[test]
+fn qa_a_prompt_nobody_typed_leaves_a_childs_hold_over_a_restart() {
+    let (fixture, daemon, client, parent, child) = parent_of("prompt = \"closely\"\n", "true");
+    fixture.notes_with(&about(&child));
+    settle();
+    let mut conductor = fixture.as_conductor(&parent);
+    for prompt in [
+        "Your claude.ai usage limit has reset. Go on.",
+        "<task-notification> the tests passed",
+    ] {
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": prompt}),
+        );
+        assert!(
+            held_from_interrupting(&mut conductor, &parent),
+            "{prompt:?}"
+        );
+    }
+    let token = fixture.root.join("calls").join(format!("token-{parent}"));
+    drop((client, conductor, daemon));
+    or_panic(fs::remove_file(token), "forget the token");
+
+    let _daemon = fixture.serve();
+
+    let mut conductor = fixture.as_conductor(&parent);
+    assert!(held_from_interrupting(&mut conductor, &parent));
+}
+
+/// One wake tells of a milestone of the parent's own first and of a child
+/// second, and its turn comes after the person's: its prompt is known by the
+/// first line, and the child's note still holds.
+#[test]
+fn qa_a_late_wake_that_begins_with_an_own_milestone_holds_for_the_child_in_it() {
+    let release = tempfile::tempdir().expect("a folder");
+    let release = release.path().join("release");
+    let (fixture, _daemon, mut client, parent, child) =
+        parent_of("prompt = \"closely\"\n", &until(&release));
+    let token = fixture.root.join("calls").join(format!("token-{parent}"));
+    or_panic(client.pause(&parent), "patch.pause");
+    or_panic(fs::remove_file(token), "forget the token");
+    or_panic(fs::write(&release, ""), "release");
+    let (file, mut kept) = eventually("the child's note is kept", || {
+        let file = fixture
+            .home
+            .join("patches")
+            .join(&parent)
+            .join("conductor")
+            .join("notes.json");
+        let kept: Value = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
+        (!kept["pending"].as_array()?.is_empty()).then_some((file, kept))
+    });
+    let own = "[patchbay] phase 1 finished";
+    or_panic(kept["pending"].as_array_mut().ok_or("no list"), "pending").insert(0, own.into());
+    or_panic(fs::write(file, kept.to_string()), "an own note before it");
+    fixture.flag("mute", true);
+    or_panic(client.resume(&parent), "patch.resume");
+    let note = fixture.notes_with(&about(&child));
+    assert!(note.starts_with(own), "{note}");
+    let mut conductor = fixture.as_conductor(&parent);
+
+    type_into_conductor(&fixture, &mut client, &parent, "what is next?");
+    eventually("the person's turn lifts the hold", || {
+        (!held_from_interrupting(&mut conductor, &parent)).then_some(())
+    });
+    settle();
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": format!("<task-notification> {own}")}),
+    );
+
+    assert!(held_from_interrupting(&mut conductor, &parent));
+    assert_eq!(kept_notes(&fixture, &parent).1["held_by_child"], true);
+}

@@ -2999,4 +2999,61 @@ mod tests {
 
         assert_eq!(waiting_notes(data.path(), parent), [note]);
     }
+
+    /// Notes left at a stop keep their order, those deferred before those
+    /// unread, beside what the file held; a closed or forgotten parent gets none.
+    #[test]
+    fn qa_notes_left_at_a_stop_are_kept_in_order_and_only_for_open_parents() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, received) = mpsc::unbounded_channel();
+        let [parent, closed, forgotten] = [(); 3].map(|()| PatchId::from_uuid(Uuid::new_v4()));
+        let note = |n: u32| format!("[patchbay] patch {n} (docs) finished");
+        Queue::of_patch(data.path(), parent).update(|kept| {
+            kept.pending.push(note(0));
+            kept.held_by_child = true;
+        });
+        runtime().block_on(async {
+            let tools = bare(
+                data.path(),
+                inbox.clone(),
+                Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
+            )
+            .tools;
+            let (reply, _replied) = oneshot::channel();
+            let (done, stopped) = oneshot::channel();
+            for message in [
+                Inbox::Pause(parent, By::Person, reply),
+                Inbox::ParentNote(parent, note(1)),
+                Inbox::ParentNote(closed, note(7)),
+                Inbox::ParentNote(parent, note(2)),
+                Inbox::Shutdown(done),
+                Inbox::ParentNote(parent, note(3)),
+                Inbox::ParentNote(closed, note(8)),
+                Inbox::ParentNote(forgotten, note(9)),
+            ] {
+                assert!(inbox.send(message).is_ok());
+            }
+            let mut ended = unreadable(data.path(), closed);
+            ended.summary.status = PatchStatus::Closed;
+
+            keep(
+                vec![unreadable(data.path(), parent), ended],
+                HashMap::new(),
+                received,
+                tools,
+                Awake::new(None),
+            )
+            .await;
+            stopped.await.expect("stopped");
+        });
+
+        assert_eq!(
+            waiting_notes(data.path(), parent),
+            [note(0), note(1), note(2), note(3)]
+        );
+        assert!(Queue::of_patch(data.path(), parent).read().held_by_child);
+        assert!(waiting_notes(data.path(), closed).is_empty());
+        let folder = data.path().join("patches").join(forgotten.to_string());
+        assert!(!folder.exists(), "a forgotten patch's folder came back");
+    }
 }
