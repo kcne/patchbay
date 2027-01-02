@@ -10,12 +10,12 @@ use gpui::{
 };
 use pb_proto::{PatchSummary, PatchView};
 
-use crate::layout::{Kind, Scope};
+use crate::layout::Kind;
 use crate::menus::menu_state;
 use crate::patches::{DRAWN, ListRow, PatchRow};
 use crate::shell::Shell;
-use crate::store::Heard;
 use crate::store::tests::{ask_with, patch};
+use crate::store::{Heard, Store};
 use crate::tree::{Now, RowState};
 
 type Cx<'a> = &'a mut VisualTestContext;
@@ -599,6 +599,12 @@ fn a_running_patch_row_is_animated_and_others_are_not(cx: &mut TestAppContext) {
     assert_eq!(animated, [RowState::Running]);
 }
 
+/// The rows of a list of every patch.
+fn all_rows(store: &Store) -> Vec<ListRow> {
+    let asks: Vec<_> = store.queue(None).into_iter().cloned().collect();
+    super::rows(store, &store.patches, &asks)
+}
+
 /// `n` running patches of one repo, patch-1 first.
 fn running(n: u8) -> Vec<PatchSummary> {
     (1..=n).map(|n| patch(n, "running")).collect()
@@ -681,7 +687,7 @@ fn the_patch_list_view_model_matches_its_snapshot(cx: &mut TestAppContext) {
 
     let rows = cx.update(|_, cx| {
         let store = shell.read(cx).store.read(cx);
-        super::rows(store, &Scope::All { repo: None })
+        all_rows(store)
     });
 
     insta::assert_debug_snapshot!(rows);
@@ -713,7 +719,7 @@ fn every_row_is_as_tall_as_its_slot_in_the_list(cx: &mut TestAppContext) {
 
     let slots: Vec<(String, f32)> = cx.update(|_, cx| {
         let store = shell.read(cx).store.read(cx);
-        super::rows(store, &Scope::All { repo: None })
+        all_rows(store)
             .iter()
             .map(|row| match row {
                 ListRow::Repo(_) => ("repo-alpha".to_string(), row.height()),

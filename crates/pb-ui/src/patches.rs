@@ -67,6 +67,14 @@ impl ListRow {
     fn height(&self) -> f32 {
         match self {
             Self::Repo(_) => pb_theme::SIZE_ROW,
+            // A patch the daemon can't read has an empty second line.
+            Self::Patch {
+                patch,
+                now: Now::Nothing,
+                ..
+            } if patch.branch.is_empty() && patch.workdir.is_empty() => {
+                2.0 * SPACE_1 + pb_theme::BODY_STRONG.line_height
+            }
             Self::Patch { patch, .. } => {
                 let lines = pb_theme::BODY_STRONG.line_height + pb_theme::MONO_XS.line_height;
                 // The `dir` chip's border makes the second line taller.
@@ -128,23 +136,20 @@ fn scoped(store: &Store, scope: &Scope) -> Vec<PatchSummary> {
     patches
 }
 
-/// The rows a patch list of `scope` shows, top to bottom.
-pub(crate) fn rows(store: &Store, scope: &Scope) -> Vec<ListRow> {
-    let patches = scoped(store, scope);
-    let asks: Vec<AskView> = store.queue(None).into_iter().cloned().collect();
+/// The rows a list of `patches` shows, top to bottom. `asks` are all the open ones.
+pub(crate) fn rows(store: &Store, patches: &[PatchSummary], asks: &[AskView]) -> Vec<ListRow> {
     let mut rows = Vec::new();
-    for repo in tree(&patches, &asks, &store.tree, store.filter) {
+    for repo in tree(patches, asks, &store.tree, store.filter) {
         rows.push(ListRow::Repo(RepoHead::from(&repo)));
         if repo.collapsed {
             continue;
         }
         rows.extend(repo.patches.iter().map(|node| {
             let id = node.patch.id;
-            let asks: Vec<AskView> = store.queue(Some(id)).into_iter().cloned().collect();
             ListRow::Patch {
                 patch: Box::new(node.patch.clone()),
                 state: node.state,
-                now: now(node.patch, &asks, store.view(id)),
+                now: now(node.patch, asks, store.view(id)),
                 pinned: node.pinned,
                 picked: store.pick == Some(id),
             }
@@ -820,7 +825,7 @@ impl Shell {
         let pick = store.pick;
         let patches = scoped(store, scope);
         let asks: Vec<AskView> = store.queue(None).into_iter().cloned().collect();
-        let rows = Rc::new(rows(store, scope));
+        let rows = Rc::new(rows(store, &patches, &asks));
         let heights = rows
             .iter()
             .map(|row| size(px(0.0), px(row.height())))
