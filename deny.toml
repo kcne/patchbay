@@ -25,6 +25,7 @@ exceptions = [
     { allow = ["0BSD"], crate = "enum-iterator" },
     { allow = ["0BSD"], crate = "enum-iterator-derive" },
     { allow = ["bzip2-1.0.6"], crate = "libbz2-rs-sys" },
+    { allow = ["BSL-1.0"], crate = "xxhash-rust" },
 ]
 
 [licenses.private]

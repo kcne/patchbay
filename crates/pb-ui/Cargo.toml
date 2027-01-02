@@ -19,6 +19,11 @@ path = "src/main.rs"
 name = "gallery"
 path = "src/bin/gallery.rs"
 
+[features]
+# `gallery --shots` and `--bench`: windows drawn off-screen, which takes GPUI's
+# `test-support`. The app is built without it.
+offscreen = ["gpui/test-support", "gpui-platform/test-support", "dep:image"]
+
 [dependencies]
 pb-proto.workspace = true
 pb-client.workspace = true
@@ -38,14 +43,15 @@ thiserror.workspace = true
 [target.'cfg(target_os = "macos")'.dependencies]
 # runtime_shaders: shaders compile when the app starts, so building needs no full Xcode.
 # font-kit: without it gpui_macos renders no text.
-gpui-platform = { workspace = true, features = ["font-kit", "runtime_shaders", "test-support"] }
-# test-support (here and on gpui-platform): `HeadlessAppContext` and
-# `current_headless_renderer` draw the gallery's shots off-screen at a fixed scale.
-gpui = { workspace = true, features = ["test-support"] }
-image.workspace = true
+gpui-platform = { workspace = true, features = ["font-kit", "runtime_shaders"] }
+objc2-app-kit.workspace = true
+image = { workspace = true, optional = true }
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
+# The tests run `gallery --shots`, so they build it with the feature on.
+pb-ui = { path = ".", features = ["offscreen"] }
+image.workspace = true
 insta.workspace = true
 tempfile.workspace = true
 

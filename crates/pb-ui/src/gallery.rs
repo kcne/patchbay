@@ -20,7 +20,7 @@ use crate::conductor::ConductorRow;
 use crate::graph::page_graph;
 use crate::layer::AskLayer;
 use crate::page::WorkflowGraph;
-use crate::patches::{PatchRow, indented, repo_row};
+use crate::patches::{PatchRow, RepoHead, indented, repo_row};
 use crate::rail::{AskRail, Form};
 use crate::sheet::{Choice, Sheet};
 use crate::shell::Shell;
@@ -291,6 +291,7 @@ impl std::str::FromStr for EntryName {
     }
 }
 
+#[cfg(feature = "offscreen")]
 /// The entries and states `--shots` draws for `names`: every state of a bare
 /// `entry`, one for `entry/state`, and all of them when none is named.
 /// Any wrong name fails the lot, so no run draws half of what was asked.
@@ -318,6 +319,7 @@ pub(crate) fn shot_names(names: &[String]) -> Result<Vec<EntryName>, UnknownEntr
     Ok(shots)
 }
 
+#[cfg(feature = "offscreen")]
 impl EntryName {
     pub(crate) fn slug(&self) -> &'static str {
         self.slug
@@ -1275,7 +1277,7 @@ fn patch_tree_specimen(s: &Specimen<'_>, _: &mut Window, _: &mut App) -> AnyElem
         .child(ConductorRow::new().theme(theme.clone()))
         .child(ConductorRow::new().picked(true).theme(theme.clone()));
     for repo in tree(&all, &[], &state, Filter::All) {
-        list = list.child(repo_row(theme, &repo));
+        list = list.child(repo_row(theme, &RepoHead::from(&repo)));
         if !repo.collapsed {
             let shown = rows.iter().cloned().map(|row| sample_row(theme, row));
             list = list.child(indented(theme).children(shown));

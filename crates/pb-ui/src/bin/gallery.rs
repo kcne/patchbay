@@ -1,6 +1,7 @@
 //! The component gallery: one component at a time, its states as tabs, in dark,
 //! light or both themes. `gallery rail/next` opens on that entry and state.
 //! `gallery --shots [entry[/state]...] [--out dir] [--height px]` draws entries to PNG instead.
+//! `gallery --bench [rows...]` times a spinner tick instead.
 
 #[cfg(target_os = "macos")]
 fn main() {
@@ -9,8 +10,16 @@ fn main() {
     use pb_ui::{skin, window};
 
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.first().map(String::as_str) == Some("--shots") {
-        return shots(&args[1..]);
+    match args.first().map(String::as_str) {
+        Some("--shots" | "--bench") if cfg!(not(feature = "offscreen")) => {
+            eprintln!("build the gallery with --features offscreen, as `just shots` does");
+            std::process::exit(1);
+        }
+        #[cfg(feature = "offscreen")]
+        Some("--shots") => return shots(&args[1..]),
+        #[cfg(feature = "offscreen")]
+        Some("--bench") => return bench(&args[1..]),
+        _ => {}
     }
     // An unknown name stops here, so a screenshot script never captures the wrong thing.
     let named = match std::env::args()
@@ -37,17 +46,53 @@ fn main() {
                     window.focus(&gallery.focus_handle(cx), cx);
                     gallery
                 });
-            if let Err(error) = opened {
-                eprintln!("the gallery window did not open: {error}");
-                cx.quit();
-                return;
-            }
-            cx.activate(true);
+            cx.spawn(async move |cx| {
+                let opened = opened.await;
+                cx.update(|cx| match opened {
+                    Ok(_) => cx.activate(true),
+                    Err(error) => {
+                        eprintln!("the gallery window did not open: {error}");
+                        cx.quit();
+                    }
+                });
+            })
+            .detach();
         });
 }
 
+/// `--bench [rows...]`: print how long a spinner tick takes to draw, then exit.
+#[cfg(all(target_os = "macos", feature = "offscreen"))]
+fn bench(args: &[String]) {
+    let mut rows: Vec<u32> = match args.iter().map(|rows| rows.parse()).collect() {
+        Ok(rows) => rows,
+        Err(_) => {
+            eprintln!("--bench takes numbers of patch rows");
+            std::process::exit(1);
+        }
+    };
+    if rows.is_empty() {
+        rows = vec![12, 100];
+    }
+    let build = if cfg!(debug_assertions) {
+        "dev"
+    } else {
+        "release"
+    };
+    println!("| Patch rows | Spinner tick ({build}) |");
+    println!("|---|---|");
+    for rows in rows {
+        match pb_ui::bench::spinner_tick(rows) {
+            Ok(time) => println!("| {rows} | {:.1} ms |", time.as_secs_f64() * 1000.0),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
 /// `--shots`: draw the named entries (all if none) in both themes, then exit.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "offscreen"))]
 fn shots(args: &[String]) {
     let mut names = Vec::new();
     let mut out = std::path::PathBuf::from("target/shots");
@@ -93,7 +138,7 @@ fn shots(args: &[String]) {
 
 /// What to say about a shot whose entry is `entry` pixels tall, cut off at `height`.
 /// It suggests a taller `--height` only when one can be drawn.
-#[cfg(target_os = "macos")]
+#[cfg(all(target_os = "macos", feature = "offscreen"))]
 fn cut_off_warning(shot: &std::path::Path, entry: f32, height: f32) -> String {
     use pb_ui::shots::MAX_SHOT_HEIGHT;
     let fix = if entry.ceil() <= MAX_SHOT_HEIGHT {
@@ -107,7 +152,7 @@ fn cut_off_warning(shot: &std::path::Path, entry: f32, height: f32) -> String {
     )
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(all(test, target_os = "macos", feature = "offscreen"))]
 mod tests {
     use super::cut_off_warning;
     use std::path::Path;

@@ -1,13 +1,17 @@
 //! The Patches widget: a tree, Repo → Patch, with filters (D55).
 
+use std::rc::Rc;
 use std::time::Duration;
 
+use gpui::ScrollStrategy;
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     Animation, AnimationExt as _, AnyElement, App, AppContext as _, Context, Div, ElementId,
     InteractiveElement, IntoElement, ParentElement, Render, RenderOnce, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, px, relative, svg,
+    StatefulInteractiveElement, Styled, Transformation, Window, div, percentage, px, relative,
+    size, svg,
 };
+use gpui_component::{VirtualListScrollHandle, v_virtual_list};
 use pb_proto::{AskView, PatchId, PatchStatus, PatchSummary};
 use pb_theme::{SPACE_1, SPACE_2, SPACE_3, Theme};
 
@@ -16,10 +20,150 @@ use crate::layout::Scope;
 use crate::menus::SearchPatches;
 use crate::shell::Shell;
 use crate::skin::{tokens, typeset};
-use crate::tree::{Filter, Now, PatchNode, RepoNode, RowState, now, repo_name, title, tree};
+use crate::store::Store;
+use crate::tree::{Filter, Now, RepoNode, RowState, now, repo_name, title, tree};
 
 #[cfg(test)]
 mod tests;
+
+/// One row of the patch list: a repo, or a patch under it.
+#[derive(Debug, Clone)]
+pub(crate) enum ListRow {
+    Repo(RepoHead),
+    Patch {
+        patch: Box<PatchSummary>,
+        state: RowState,
+        now: Now,
+        pinned: bool,
+        picked: bool,
+    },
+}
+
+/// What a repo's own row says.
+#[derive(Debug, Clone)]
+pub(crate) struct RepoHead {
+    pub(crate) path: String,
+    pub(crate) pinned: bool,
+    pub(crate) collapsed: bool,
+    pub(crate) counts: Vec<(RowState, usize)>,
+    /// How many patches the filter lists under it, shown while collapsed.
+    pub(crate) listed: usize,
+}
+
+impl From<&RepoNode<'_>> for RepoHead {
+    fn from(repo: &RepoNode<'_>) -> Self {
+        Self {
+            path: repo.path.to_string(),
+            pinned: repo.pinned,
+            collapsed: repo.collapsed,
+            counts: repo.counts.clone(),
+            listed: repo.patches.len(),
+        }
+    }
+}
+
+impl ListRow {
+    /// The row's height: the list places every row without drawing it.
+    fn height(&self) -> f32 {
+        match self {
+            Self::Repo(_) => pb_theme::SIZE_ROW,
+            // A patch the daemon can't read has an empty second line.
+            Self::Patch {
+                patch,
+                now: Now::Nothing,
+                ..
+            } if patch.branch.is_empty() && patch.workdir.is_empty() => {
+                2.0 * SPACE_1 + pb_theme::BODY_STRONG.line_height
+            }
+            Self::Patch { patch, .. } => {
+                let lines = pb_theme::BODY_STRONG.line_height + pb_theme::MONO_XS.line_height;
+                // The `dir` chip's border makes the second line taller.
+                let chip = if patch.branch.is_empty() && !patch.workdir.is_empty() {
+                    2.0
+                } else {
+                    0.0
+                };
+                2.0 * SPACE_1 + lines + chip
+            }
+        }
+    }
+}
+
+/// Where one patch list is scrolled, and the pick it last scrolled to.
+pub(crate) struct ListScroll {
+    handle: VirtualListScrollHandle,
+    revealed: Option<PatchId>,
+}
+
+impl Default for ListScroll {
+    fn default() -> Self {
+        Self {
+            handle: VirtualListScrollHandle::new(),
+            revealed: None,
+        }
+    }
+}
+
+impl ListScroll {
+    /// Brings a newly picked patch into view, once: after that the person
+    /// scrolls where they like.
+    fn reveal(&mut self, pick: Option<PatchId>, rows: &[ListRow]) {
+        if pick == self.revealed {
+            return;
+        }
+        let row = rows
+            .iter()
+            .position(|row| matches!(row, ListRow::Patch { patch, .. } if Some(patch.id) == pick));
+        if let Some(row) = row {
+            // `Top` moves only as far as it takes to show the row.
+            self.handle.scroll_to_item(row, ScrollStrategy::Top);
+        }
+        // A pick with no row yet is looked for again.
+        if row.is_some() || pick.is_none() {
+            self.revealed = pick;
+        }
+    }
+}
+
+/// The patches a widget of `scope` is about.
+fn scoped(store: &Store, scope: &Scope) -> Vec<PatchSummary> {
+    let mut patches = store.patches.clone();
+    patches.retain(|patch| match scope {
+        Scope::Selected => Some(patch.id) == store.pick,
+        Scope::All { repo } => repo.as_ref().is_none_or(|repo| patch.repo == *repo),
+        Scope::Pinned { patch: pinned } => patch.id == *pinned,
+    });
+    patches
+}
+
+/// The rows a list of `patches` shows, top to bottom. `asks` are all the open ones.
+pub(crate) fn rows(store: &Store, patches: &[PatchSummary], asks: &[AskView]) -> Vec<ListRow> {
+    let mut rows = Vec::new();
+    for repo in tree(patches, asks, &store.tree, store.filter) {
+        rows.push(ListRow::Repo(RepoHead::from(&repo)));
+        if repo.collapsed {
+            continue;
+        }
+        rows.extend(repo.patches.iter().map(|node| {
+            let id = node.patch.id;
+            ListRow::Patch {
+                patch: Box::new(node.patch.clone()),
+                state: node.state,
+                now: now(node.patch, asks, store.view(id)),
+                pinned: node.pinned,
+                picked: store.pick == Some(id),
+            }
+        }));
+    }
+    rows
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The patches whose rows were drawn on this test's thread.
+    pub(crate) static DRAWN: std::cell::RefCell<std::collections::HashSet<PatchId>> =
+        std::cell::RefCell::default();
+}
 
 type Click = Box<dyn Fn(&mut Window, &mut App)>;
 
@@ -144,6 +288,7 @@ fn second_line(theme: &Theme, patch: &PatchSummary, now: &Now) -> Div {
     };
     let line = typeset(div(), pb_theme::MONO_XS)
         .flex()
+        .w_full()
         .items_center()
         .gap(px(SPACE_1))
         .text_color(theme.text_3)
@@ -270,6 +415,8 @@ impl PatchRow {
 
 impl RenderOnce for PatchRow {
     fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        #[cfg(test)]
+        DRAWN.with_borrow_mut(|drawn| drawn.insert(self.patch.id));
         let theme = self.theme.unwrap_or_else(|| tokens(cx));
         // A patch that wants the person lights its own row.
         let background = match self.state {
@@ -371,8 +518,8 @@ impl Render for DraggedRepo {
 }
 
 /// A repo's row: folder, name, and how many of its patches are in each state.
-pub(crate) fn repo_row(theme: &Theme, repo: &RepoNode<'_>) -> Stateful<Div> {
-    let name = repo_name(repo.path).to_string();
+pub(crate) fn repo_row(theme: &Theme, repo: &RepoHead) -> Stateful<Div> {
+    let name = repo_name(&repo.path).to_string();
     let hover = theme.bg_hover;
     let selector = format!("repo-{name}");
     let chevron = if repo.collapsed {
@@ -394,8 +541,8 @@ pub(crate) fn repo_row(theme: &Theme, repo: &RepoNode<'_>) -> Stateful<Div> {
     });
     let counts: Vec<_> = counts.collect();
     div()
-        .id(ElementId::Name(repo.path.to_string().into()))
-        .group(SharedString::from(repo.path.to_string()))
+        .id(ElementId::Name(repo.path.clone().into()))
+        .group(SharedString::from(repo.path.clone()))
         .debug_selector(|| selector)
         .h(px(pb_theme::SIZE_ROW))
         .px(px(SPACE_1))
@@ -418,7 +565,7 @@ pub(crate) fn repo_row(theme: &Theme, repo: &RepoNode<'_>) -> Stateful<Div> {
                 typeset(div(), pb_theme::MONO_XS)
                     .flex_none()
                     .text_color(theme.text_3)
-                    .child(repo.patches.len().to_string()),
+                    .child(repo.listed.to_string()),
             )
         })
         .child(div().flex_1())
@@ -550,13 +697,13 @@ impl Shell {
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Div {
-        let store = self.store.read(cx);
-        let on = store.filter;
-        let count = |filter| {
-            tree(patches, asks, &store.tree, filter)
+        let on = self.store.read(cx).filter;
+        // Counted without building a tree: this runs on every frame.
+        let count = |filter: Filter| {
+            patches
                 .iter()
-                .map(|repo| repo.patches.len())
-                .sum::<usize>()
+                .filter(|patch| filter.lists(patch, asks))
+                .count()
         };
         let counted = [
             Filter::All,
@@ -585,11 +732,11 @@ impl Shell {
 
     fn repo_entry(
         &self,
-        repo: &RepoNode<'_>,
+        repo: &RepoHead,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> Stateful<Div> {
-        let path = repo.path.to_string();
+        let path = repo.path.clone();
         let pin = {
             let (shell, path) = (cx.weak_entity(), path.clone());
             let click: Click = Box::new(move |_, cx| {
@@ -599,8 +746,8 @@ impl Shell {
             });
             pin_button(
                 theme,
-                SharedString::from(repo.path.to_string()),
-                format!("pin-repo-{}", repo_name(repo.path)),
+                SharedString::from(repo.path.clone()),
+                format!("pin-repo-{}", repo_name(&repo.path)),
                 repo.pinned,
                 Some(click),
             )
@@ -622,76 +769,86 @@ impl Shell {
             }))
     }
 
-    fn patch_entry(
+    fn list_row(
         &self,
-        node: &PatchNode<'_>,
+        row: &ListRow,
         at: i64,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
-    ) -> PatchRow {
-        let store = self.store.read(cx);
-        let id = node.patch.id;
-        let asks: Vec<AskView> = store.queue(Some(id)).into_iter().cloned().collect();
-        let now = now(node.patch, &asks, store.view(id));
-        let picked = store.pick == Some(id);
-        let shell = cx.weak_entity();
-        let pinning = shell.clone();
-        PatchRow::new(node.patch, node.state, now, at)
-            .pinned(node.pinned)
-            .picked(picked)
-            .on_click(move |window, cx| {
-                let _ = shell.update(cx, |shell, cx| {
-                    // The arrows move the pick again, even after ⌘← gave them to the card.
-                    window.focus(&shell.focus, cx);
-                    shell.pick(id, cx);
-                });
-            })
-            .on_pin(move |_, cx| {
-                let _ = pinning.update(cx, |shell, cx| {
-                    shell.change_tree(cx, |tree| tree.pin_patch(id));
-                });
-            })
-            .theme(theme.clone())
+    ) -> AnyElement {
+        match row {
+            ListRow::Repo(repo) => self.repo_entry(repo, theme, cx).w_full().into_any_element(),
+            ListRow::Patch {
+                patch,
+                state,
+                now,
+                pinned,
+                picked,
+            } => {
+                let id = patch.id;
+                let shell = cx.weak_entity();
+                let pinning = shell.clone();
+                let row = PatchRow::new(patch, *state, now.clone(), at)
+                    .pinned(*pinned)
+                    .picked(*picked)
+                    .on_click(move |window, cx| {
+                        let _ = shell.update(cx, |shell, cx| {
+                            // The arrows move the pick again, even after ⌘← gave them to the card.
+                            window.focus(&shell.focus, cx);
+                            shell.pick(id, cx);
+                        });
+                    })
+                    .on_pin(move |_, cx| {
+                        let _ = pinning.update(cx, |shell, cx| {
+                            shell.change_tree(cx, |tree| tree.pin_patch(id));
+                        });
+                    })
+                    .theme(theme.clone());
+                // The guide's margin needs a parent: a list's item is laid out on its own.
+                div()
+                    .w_full()
+                    .child(indented(theme).child(row))
+                    .into_any_element()
+            }
+        }
     }
 
-    /// The Patches widget: filters, the Home row and the tree.
+    /// The Patches widget `widget`: filters, the Home row and the tree.
     pub(crate) fn patch_list(
-        &self,
+        &mut self,
+        widget: &str,
         scope: &Scope,
         theme: &Theme,
         cx: &mut Context<'_, Self>,
     ) -> AnyElement {
         let store = self.store.read(cx);
         let pick = store.pick;
-        let mut patches = store.patches.clone();
-        patches.retain(|patch| match scope {
-            Scope::Selected => Some(patch.id) == pick,
-            Scope::All { repo } => repo.as_ref().is_none_or(|repo| patch.repo == *repo),
-            Scope::Pinned { patch: pinned } => patch.id == *pinned,
-        });
+        let patches = scoped(store, scope);
         let asks: Vec<AskView> = store.queue(None).into_iter().cloned().collect();
-        let (state, filter) = (store.tree.clone(), store.filter);
-        let repos = tree(&patches, &asks, &state, filter);
+        let rows = Rc::new(rows(store, &patches, &asks));
+        let heights = rows
+            .iter()
+            .map(|row| size(px(0.0), px(row.height())))
+            .collect();
         let at = jiff::Timestamp::now().as_second();
-        let mut list = div()
-            .id("patch-list")
-            .flex_1()
-            .min_h(px(0.0))
-            .overflow_y_scroll()
-            .px(px(SPACE_1))
-            .pb(px(SPACE_2));
-        for repo in &repos {
-            list = list.child(self.repo_entry(repo, theme, cx));
-            if repo.collapsed {
-                continue;
-            }
-            let rows: Vec<PatchRow> = repo
-                .patches
-                .iter()
-                .map(|node| self.patch_entry(node, at, theme, cx))
-                .collect();
-            list = list.child(indented(theme).children(rows));
-        }
+        let scroll = self.lists.entry(widget.to_string()).or_default();
+        scroll.reveal(pick, &rows);
+        let handle = scroll.handle.clone();
+        let row_theme = theme.clone();
+        let list = v_virtual_list(
+            cx.entity(),
+            "patch-list",
+            Rc::new(heights),
+            move |shell, shown, _, cx| {
+                shown
+                    .filter_map(|row| rows.get(row))
+                    .map(|row| shell.list_row(row, at, &row_theme, cx))
+                    .collect()
+            },
+        )
+        .track_scroll(&handle)
+        .px(px(SPACE_1))
+        .pb(px(SPACE_2));
         // The filters and the Home row stay put above the tree as it scrolls.
         div()
             .size_full()
@@ -701,7 +858,7 @@ impl Shell {
             .child(self.conductor_row(theme, cx))
             .child(self.filter_bar(&patches, &asks, theme, cx))
             .child(self.home_row(theme, cx))
-            .child(list)
+            .child(div().flex_1().min_h(px(0.0)).child(list))
             .into_any_element()
     }
 

@@ -12,8 +12,8 @@ use gpui::{
     EntityInputHandler, FocusHandle, Focusable, Font, FontStyle, FontWeight, Hsla,
     InteractiveElement as _, IntoElement, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, Pixels, Render, RenderOnce, ScrollDelta, ScrollWheelEvent, SharedString,
-    Size, Styled, Subscription, Task, TextAlign, TextRun, UTF16Selection,
+    ParentElement as _, Pixels, Render, RenderOnce, ScrollDelta, ScrollEvent, SharedString, Size,
+    Styled, Subscription, Task, TextAlign, TextRun, UTF16Selection,
     UnderlineStyle as TextUnderline, Window, canvas, div, fill, font, outline, point, px, size,
 };
 
@@ -690,7 +690,7 @@ impl TerminalPane {
 
     fn scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<'_, Self>,
     ) {
@@ -1042,7 +1042,7 @@ impl Render for TerminalPane {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::mouse_up))
             .on_mouse_up_out(MouseButton::Right, cx.listener(Self::mouse_up))
-            .on_scroll_wheel(cx.listener(Self::scroll_wheel))
+            .on_scroll(cx.listener(Self::scroll_wheel))
             .on_key_down(cx.listener(Self::key_down))
             .on_key_up(cx.listener(Self::key_up))
             .on_modifiers_changed(cx.listener(|this, event: &ModifiersChangedEvent, _, cx| {

@@ -28,7 +28,7 @@ D21–D25 came from the 5 Oct 2026 review; D26–D31 from the planning session t
 
 | # | Decision | Why |
 | --- | --- | --- |
-| D1 | GPUI via **gpui-component 0.7.1**, which pins `gpui-pre =0.3.8`. Pin exact versions; upgrade deliberately. | GPU text at terminal density; dock, virtual tables, editor included. Webviews fall short on terminal input and IME. |
+| D1 | GPUI via **gpui-component 1.2.0** on the official `gpui =0.3.0`. Pin exact versions; upgrade deliberately. Dependencies are optimised in dev builds too, so `just ui` draws within a frame. | GPU text at terminal density; dock, virtual tables, editor included. Webviews fall short on terminal input and IME. |
 | D2 | **The app is macOS only** for v1, then Linux, then Windows. **The daemon and the CLI build and run on Linux** from M0 (D48). | Focus; cloud hosts run Linux |
 | D3 | Terminal: **libghostty-vt 1.1.0** (libghostty-rs, a prebuilt library so no build needs Zig) + **portable-pty 0.9**. `pb-term` runs on it: Ghostty's key and mouse encoders, except where xterm's bytes differ with no keyboard protocol asked for | Stable C interface, maintained with Ghostty, with its own key and mouse encoders; changed on 2026-12-28 from alacritty\_terminal (#349) on the owner's call |
 | D4 | **App + daemon** (`patchbayd`) + **CLI** (`patchbay`). The daemon starts on first use. | Agents outlive the window; CLI for free; remote daemon later |
@@ -787,7 +787,7 @@ Each has the issue that settles it.
 ## References
 
 - [Claude Code hooks](https://code.claude.com/docs/en/hooks) · [Claude Code statusline](https://code.claude.com/docs/en/statusline)
-- [gpui-component (crates.io)](https://crates.io/crates/gpui-component) · [gpui-component (GitHub)](https://github.com/gpui-ce/gpui-component)
+- [gpui-component (crates.io)](https://crates.io/crates/gpui-component) · [gpui-component (GitHub)](https://github.com/longbridge/gpui-kit)
 - [Paneflow: a native terminal for AI coding agents in Rust/GPUI](https://dev.to/arthurj-dev/building-a-native-terminal-for-ai-coding-agents-in-rust-gpui-2bg4)
 - [Vibe Kanban architecture](https://deepwiki.com/BloopAI/vibe-kanban)
 - [Zed extensions (WASM/WIT)](https://zed.dev/blog/zed-decoded-extensions)

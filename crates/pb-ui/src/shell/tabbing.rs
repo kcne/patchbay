@@ -398,7 +398,7 @@ impl Shell {
     }
 
     /// Ghostty needs only the patch's workdir, so no page has to be in front.
-    pub(super) fn ghostty_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
+    pub(crate) fn ghostty_here(&mut self, window: &mut Window, cx: &mut Context<'_, Self>) {
         if !self.is_covered() && !self.composing && !self.review_in_front(cx) {
             let key = self.keyed_page(window, cx);
             self.open_in_ghostty(&key, cx);

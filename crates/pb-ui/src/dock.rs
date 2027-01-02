@@ -449,6 +449,7 @@ impl Shell {
             cx.notify();
         });
         self.dock.panels.clear();
+        self.lists.clear();
         let dropped: Vec<String> = self.dock.rails.drain().map(|(id, _)| id).collect();
         for id in &dropped {
             self.let_go(id, cx);
@@ -787,6 +788,8 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.dock.widgets.retain(|widget| widget.id != id);
+        // The id can be given out again: the next list starts at its top.
+        self.lists.remove(id);
         if self.dock.rails.remove(id).is_some() {
             self.let_go(id, cx);
         }
@@ -999,7 +1002,10 @@ impl Shell {
         };
         let (ground, content) = match widget.kind {
             Kind::Handoffs => (theme.bg_panel, self.handoff_list(id, &theme, cx)),
-            Kind::Patches => (theme.bg_panel, self.patch_list(&widget.scope, &theme, cx)),
+            Kind::Patches => (
+                theme.bg_panel,
+                self.patch_list(id, &widget.scope, &theme, cx),
+            ),
             Kind::PatchPage => {
                 let main = self.dock.main_page().is_some_and(|main| main.id == id);
                 let page = if main {

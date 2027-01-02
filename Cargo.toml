@@ -5,9 +5,8 @@ members = ["crates/*", "tools/*"]
 [workspace.package]
 version = "0.0.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.101"
 license = "Apache-2.0 OR MIT"
-repository = "https://github.com/kcne/patchbay"
 publish = false
 
 [workspace.dependencies]
@@ -25,12 +24,14 @@ pb-client = { path = "crates/pb-client" }
 pb-tui = { path = "crates/pb-tui" }
 
 # External pins. Upgrade deliberately (D1, D3).
-gpui-component = "=0.7.1"
-# The gpui that gpui-component 0.7.1 pins (D1).
-gpui = { package = "gpui-pre", version = "=0.3.8" }
+gpui-component = "=1.2.0"
+# The gpui that gpui-component 1.2.0 pins (D1).
+gpui = "=0.3.0"
 # Its platform layer: `gpui_platform::application()` opens real windows (macOS only in pb-ui).
-gpui-platform = { package = "gpui-pre-platform", version = "=0.3.8" }
+gpui-platform = { package = "gpui_platform", version = "=0.3.0" }
 ttf-parser = "0.25"
+# macOS's Reduce Motion setting (pb-ui); gpui_platform_macos already builds it.
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSAccessibility", "NSWorkspace"] }
 # libghostty-rs at a commit for Ghostty's vt-1.1.0; `just vt` fetches the library it links (D3).
 # `kitty-graphics` only brings the setting that turns images off.
 libghostty-vt = { git = "https://github.com/Uzaaft/libghostty-rs", rev = "d02969b987f5bb413bff1a08e42c5ad70af4acf8", default-features = false, features = ["kitty-graphics"] }
@@ -79,3 +80,9 @@ rust_2018_idioms = { level = "warn", priority = -1 }
 [workspace.lints.clippy]
 unwrap_used = "deny"
 expect_used = "deny"
+
+# Dependencies optimised in dev builds too: unoptimised GPUI, taffy and text
+# shaping miss the spinner's frame budget in `just ui` (#548). Our own crates
+# stay unoptimised, so a rebuild after an edit is as quick as before.
+[profile.dev.package."*"]
+opt-level = 3

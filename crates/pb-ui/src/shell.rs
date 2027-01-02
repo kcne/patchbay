@@ -24,6 +24,7 @@ use crate::handoffs::Opened;
 use crate::layer::{AskLayer, LayerEvent};
 use crate::layout::Kind;
 use crate::menus::{self, MenuState, menu_state};
+use crate::patches::ListScroll;
 use crate::rail::{AskRail, RailEvent, answer};
 use crate::review::{ReviewCall, ReviewEvent, ReviewPage};
 use crate::search::{SearchEvent, SearchLayer};
@@ -194,6 +195,10 @@ pub struct Shell {
     pub(crate) focus_next: Option<(PageKey, TerminalId)>,
     /// Opens Ghostty in a workdir; false when it can't.
     pub(crate) ghostty: std::sync::Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    /// Each patch list's scroll, by its widget's id.
+    pub(crate) lists: HashMap<String, ListScroll>,
+    /// Whether Reduce Motion is on now; none where nothing follows it.
+    motion: Option<Box<dyn Fn() -> bool>>,
 }
 
 impl Shell {
@@ -215,6 +220,7 @@ impl Shell {
         shell.reviews = Some(reviews);
         shell.commands = Some(commands);
         shell.menu_bar = true;
+        shell.follow_motion(window, cx, crate::motion::system);
         // Follow macOS when it switches between dark and light.
         cx.observe_window_appearance(window, |shell, window, cx| shell.paint(window, cx))
             .detach();
@@ -463,11 +469,35 @@ impl Shell {
             handoff: None,
             handoff_focus: cx.focus_handle(),
             ghostty: std::sync::Arc::new(open_ghostty),
+            lists: HashMap::new(),
+            motion: None,
         };
         let rail = shell.rail.clone();
         shell.hear_rail(&rail, cx);
         shell.load_layout(window, cx);
         shell
+    }
+
+    /// Stills the window's animations while `reads` says Reduce Motion is on.
+    pub(crate) fn follow_motion(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<'_, Self>,
+        reads: impl Fn() -> bool + 'static,
+    ) {
+        self.motion = Some(Box::new(reads));
+        self.heed_motion(cx);
+        // Nothing may be drawn while all is still, so turning it off is seen here.
+        cx.observe_window_activation(window, |shell, _, cx| shell.heed_motion(cx))
+            .detach();
+    }
+
+    /// Applies what the setting says now. Each frame asks: whatever moves draws
+    /// frames, so it stops within one of them.
+    fn heed_motion(&self, cx: &mut Context<'_, Self>) {
+        if let Some(reads) = &self.motion {
+            cx.set_reduce_motion(reads());
+        }
     }
 
     /// Takes what a rail card asks of the shell.
@@ -1728,6 +1758,7 @@ impl Render for Shell {
                 shell.turn_cards(patch, window, cx);
             });
         }
+        self.heed_motion(cx);
         self.say_refusals(cx);
         let ready = |(_, _, asks): &(_, _, bool)| !asks || !self.is_covered();
         if let Some((call, why, unfinished)) = self
@@ -2072,7 +2103,7 @@ mod tests {
             .debug_bounds("widget-patches")
             .expect("the list is drawn");
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: list.center(),
             delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(-600.0))),
             ..Default::default()

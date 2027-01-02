@@ -178,7 +178,7 @@ impl RowState {
 }
 
 impl Filter {
-    fn lists(self, patch: &PatchSummary, asks: &[AskView]) -> bool {
+    pub(crate) fn lists(self, patch: &PatchSummary, asks: &[AskView]) -> bool {
         let state = RowState::of(patch, asks);
         if state == RowState::Closed {
             return self == Filter::History;
