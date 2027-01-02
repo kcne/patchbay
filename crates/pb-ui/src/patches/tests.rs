@@ -10,9 +10,9 @@ use gpui::{
 };
 use pb_proto::{PatchSummary, PatchView};
 
-use crate::layout::Scope;
+use crate::layout::{Kind, Scope};
 use crate::menus::menu_state;
-use crate::patches::{DRAWN, PatchRow};
+use crate::patches::{DRAWN, ListRow, PatchRow};
 use crate::shell::Shell;
 use crate::store::Heard;
 use crate::store::tests::{ask_with, patch};
@@ -685,4 +685,108 @@ fn the_patch_list_view_model_matches_its_snapshot(cx: &mut TestAppContext) {
     });
 
     insta::assert_debug_snapshot!(rows);
+}
+
+#[gpui::test]
+fn every_row_is_as_tall_as_its_slot_in_the_list(cx: &mut TestAppContext) {
+    let named = |n: u8, name: &str, branch: &str, workdir: &str| {
+        let mut patch = row(n, "waiting", "alpha", n);
+        patch.name = name.into();
+        patch.branch = branch.into();
+        patch.workdir = workdir.into();
+        patch
+    };
+    let patches = vec![
+        named(1, "branch", "pb/1", "/work/1"),
+        named(2, "dir", "", "/work/2"),
+        named(3, "unreadable", "", ""),
+        named(4, "branch-ask", "pb/4", "/work/4"),
+        named(5, "dir-ask", "", "/work/5"),
+        named(6, "unreadable-ask", "", ""),
+        named(7, "run", "pb/7", "/work/7"),
+    ];
+    let view = building(&patches[6]);
+    let (shell, tell, cx) = open(cx, None, patches);
+    say(&tell, Heard::Patch(Box::new(view)), cx);
+    let asks = [4, 5, 6].map(|n| ask_with(n, n, "permission", serde_json::json!({})));
+    say(&tell, Heard::Asks(asks.to_vec()), cx);
+
+    let slots: Vec<(String, f32)> = cx.update(|_, cx| {
+        let store = shell.read(cx).store.read(cx);
+        super::rows(store, &Scope::All { repo: None })
+            .iter()
+            .map(|row| match row {
+                ListRow::Repo(_) => ("repo-alpha".to_string(), row.height()),
+                ListRow::Patch { patch, .. } => (format!("patch-row-{}", patch.name), row.height()),
+            })
+            .collect()
+    });
+    let drawn: Vec<(String, f32)> = slots
+        .iter()
+        .map(|(id, _)| {
+            let bounds = bounds(cx, id.clone().leak()).expect("the row is drawn");
+            (id.clone(), f32::from(bounds.size.height))
+        })
+        .collect();
+
+    assert_eq!(slots.len(), 8);
+    assert_eq!(drawn, slots);
+}
+
+#[gpui::test]
+fn a_patches_widget_added_again_starts_at_the_top(cx: &mut TestAppContext) {
+    let patches: Vec<PatchSummary> = (1..=60)
+        .map(|n| row(n, "waiting", "alpha", n - 1))
+        .collect();
+    let oldest = patches[0].id;
+    let (shell, _tell, cx) = open(cx, None, patches);
+    shell.update(cx, |shell, cx| shell.pick(oldest, cx));
+    assert!(bounds(cx, "patch-row-patch-1").is_some(), "scrolled down");
+
+    shell.update_in(cx, |shell, window, cx| {
+        shell.remove_widget("patches", window, cx);
+        shell.go_home(cx);
+    });
+    cx.run_until_parked();
+    let id = shell.update_in(cx, |shell, window, cx| {
+        shell.add_widget(Kind::Patches, window, cx)
+    });
+
+    assert_eq!(id, "patches");
+    assert!(bounds(cx, "patch-row-patch-60").is_some(), "at the top");
+}
+
+#[gpui::test]
+fn a_reset_layout_starts_the_patch_list_at_the_top(cx: &mut TestAppContext) {
+    let patches: Vec<PatchSummary> = (1..=60)
+        .map(|n| row(n, "waiting", "alpha", n - 1))
+        .collect();
+    let oldest = patches[0].id;
+    let (shell, _tell, cx) = open(cx, None, patches);
+    shell.update(cx, |shell, cx| shell.pick(oldest, cx));
+    assert!(bounds(cx, "patch-row-patch-1").is_some(), "scrolled down");
+
+    shell.update(cx, |shell, cx| shell.go_home(cx));
+    cx.run_until_parked();
+    cx.dispatch_action(crate::menus::ResetLayout);
+
+    assert!(bounds(cx, "patch-row-patch-60").is_some(), "at the top");
+}
+
+#[gpui::test]
+fn reduce_motion_turned_on_in_an_active_window_stills_the_icon(cx: &mut TestAppContext) {
+    let (shell, _tell, cx) = open(cx, None, running(1));
+    let reduce = Rc::new(Cell::new(false));
+    let setting = reduce.clone();
+    shell.update_in(cx, |shell, window, cx| {
+        shell.follow_motion(window, cx, move || setting.get());
+    });
+    assert!(drawn_by_a_tick(cx) > 0, "the icon turns");
+
+    reduce.set(true);
+
+    // One tick notices the setting, and the frame already asked for is drawn.
+    drawn_by_a_tick(cx);
+    drawn_by_a_tick(cx);
+    assert_eq!(drawn_by_a_tick(cx), 0);
 }
