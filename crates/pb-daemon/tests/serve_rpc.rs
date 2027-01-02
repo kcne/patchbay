@@ -18481,3 +18481,41 @@ fn qa_a_headless_run_that_hears_a_stop_failure_exits_with_one_ask() {
     assert_eq!(fixture.ask_kinds(&patch).len(), 1);
     assert_eq!(events_of(&fixture, &patch, "RunExited"), 1);
 }
+
+#[test]
+fn qa_no_enter_is_repeated_into_a_second_permission_with_no_ask() {
+    let fixture = Fixture::new();
+    let asks = asks_permission_in_the_background(&fixture);
+    let mut request = publish_request();
+    request["tool_input"]["command"] = "git push --force".into();
+    let second = fixture.write_hook_lines("second", &[("permission-request", request)]);
+    let entered = fixture.root.join("calls").join("entered");
+    // Two background subagents ask; the second's hook gets no decision, so its
+    // dialog waits in the terminal. The Enter behind `continue` is lost.
+    run_cut_off(
+        &fixture,
+        DROPPED,
+        &format!(
+            "{asks}\nsleep 0.5\n{second} > /dev/null\nfails\n{}\n{}\nstty raw -echo\n\
+             perl -e 'sysread(STDIN, $c, 1); print $c' > {}",
+            notes_the_time(&fixture, "failed"),
+            takes_a_paste(&fixture),
+            entered.display()
+        ),
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "500,500,500");
+    let ask = client.ask_of(&patch);
+    eventually("the second has asked and the turn has failed", || {
+        (!noted_times(&fixture, "failed").is_empty()).then_some(())
+    });
+    or_panic(
+        answer_permission(&mut client, ask.id, "deny", None),
+        "ask.answer",
+    );
+
+    thread::sleep(Duration::from_millis(5000));
+
+    assert_eq!(pasted(&fixture), ["continue"]);
+    // An Enter alone grants the dialog; a pasted `continue` goes to the prompt.
+    assert_eq!(fs::read_to_string(&entered).unwrap_or_default(), "");
+}
