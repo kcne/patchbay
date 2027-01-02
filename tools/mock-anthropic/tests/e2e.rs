@@ -626,10 +626,10 @@ fn write_claude_config(home: &Path, repo: &Path) {
     ok(fs::write(home.join(".claude.json"), config.to_string()));
 }
 
-/// A binary `just e2e` built, beside this test's `deps` folder.
+/// A binary `just e2e` built, beside `mock-anthropic`'s own. Not found from this
+/// test's program: where Cargo puts that one changes between versions.
 fn binary(name: &str) -> PathBuf {
-    let test = ok(std::env::current_exe());
-    let built = some(test.parent().and_then(Path::parent), "the target folder").join(name);
+    let built = Path::new(env!("CARGO_BIN_EXE_mock-anthropic")).with_file_name(name);
     assert!(built.is_file(), "{} isn't built: run `just e2e`", name);
     built
 }
