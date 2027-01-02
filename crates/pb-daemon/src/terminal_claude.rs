@@ -723,7 +723,7 @@ impl TerminalClaude<'_> {
                 retry.cancel();
             }
             if !killed && !self.ending.asked() {
-                match retry.due(Instant::now(), self.taken_within, asking.get()) {
+                match retry.due(Instant::now(), self.taken_within, asking.dialog()) {
                     // One that ended is heard of next.
                     Step::Type => {
                         if let Err(error) = type_in(self.host, terminal, CONTINUE) {

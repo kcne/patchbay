@@ -8,6 +8,7 @@ use pb_harness::claude_code::{Recovery, api_error};
 use pb_proto::RunHookParams;
 
 use super::sent::{Due, SentComments};
+use crate::carry::Dialog;
 
 /// What the daemon types into a session an API error cut off.
 pub(super) const CONTINUE: &str = "continue";
@@ -126,10 +127,10 @@ impl Retry {
     }
 
     /// What is due at `now`, for a `continue` that gets `within` to be taken.
-    /// Nothing while `asking`, a permission or a question of the run waits:
-    /// an Enter would answer its dialog.
-    pub(super) fn due(&mut self, now: Instant, within: Duration, asking: bool) -> Step {
-        if asking {
+    /// Nothing while an ask of the run's waits, and no Enter beside a dialog
+    /// no ask tells of: it would answer it.
+    pub(super) fn due(&mut self, now: Instant, within: Duration, dialog: Dialog) -> Step {
+        if dialog == Dialog::Asked {
             if let State::Sent { sent, .. } = &mut self.state {
                 *sent = SentComments::typed(CONTINUE, now);
             }
@@ -143,14 +144,14 @@ impl Retry {
                 Step::Type
             }
             State::Sent { sent, said } => match sent.due(now, within) {
-                Due::Enter => Step::Enter,
+                Due::Enter if dialog == Dialog::None => Step::Enter,
                 Due::GiveUp => {
                     let why =
                         format!("claude didn't take `{CONTINUE}` after an API error ({said})");
                     self.state = State::Idle;
                     Step::GiveUp(GiveUp::Ask(why))
                 }
-                Due::Nothing => Step::Nothing,
+                Due::Enter | Due::Nothing => Step::Nothing,
             },
             _ => Step::Nothing,
         }
@@ -185,9 +186,9 @@ mod tests {
 
         retry.hear(&failed(), now);
 
-        assert_eq!(retry.due(now, WITHIN, false), Step::Nothing);
-        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Type);
-        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Nothing);
+        assert_eq!(retry.due(now, WITHIN, Dialog::None), Step::Nothing);
+        assert_eq!(retry.due(now + WAIT, WITHIN, Dialog::None), Step::Type);
+        assert_eq!(retry.due(now + WAIT, WITHIN, Dialog::None), Step::Nothing);
     }
 
     #[test]
@@ -197,7 +198,7 @@ mod tests {
 
         retry.cancel();
 
-        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Nothing);
+        assert_eq!(retry.due(now + WAIT, WITHIN, Dialog::None), Step::Nothing);
     }
 
     #[test]
@@ -207,7 +208,7 @@ mod tests {
 
         retry.hear(&hook("user-prompt-submit", ""), now);
 
-        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Nothing);
+        assert_eq!(retry.due(now + WAIT, WITHIN, Dialog::None), Step::Nothing);
     }
 
     #[test]
@@ -224,10 +225,10 @@ mod tests {
     fn a_continue_that_is_not_taken_gets_enter_again_then_an_ask() {
         let (mut retry, now) = (retry(), Instant::now());
         retry.hear(&failed(), now);
-        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Type);
+        assert_eq!(retry.due(now + WAIT, WITHIN, Dialog::None), Step::Type);
 
-        let entered = retry.due(now + WAIT + WITHIN / 2, WITHIN, false);
-        let gave_up = retry.due(now + WAIT + WITHIN, WITHIN, false);
+        let entered = retry.due(now + WAIT + WITHIN / 2, WITHIN, Dialog::None);
+        let gave_up = retry.due(now + WAIT + WITHIN, WITHIN, Dialog::None);
 
         assert_eq!(entered, Step::Enter);
         assert!(
@@ -241,8 +242,8 @@ mod tests {
         let (mut retry, now) = (retry(), Instant::now());
         retry.hear(&failed(), now);
 
-        let waiting = retry.due(now + WAIT, WITHIN, true);
-        let settled = retry.due(now + WAIT, WITHIN, false);
+        let waiting = retry.due(now + WAIT, WITHIN, Dialog::Asked);
+        let settled = retry.due(now + WAIT, WITHIN, Dialog::None);
 
         assert_eq!((waiting, settled), (Step::Nothing, Step::Type));
     }
@@ -251,12 +252,28 @@ mod tests {
     fn a_typed_continue_gets_no_enter_while_an_ask_waits() {
         let (mut retry, now) = (retry(), Instant::now());
         retry.hear(&failed(), now);
-        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Type);
+        assert_eq!(retry.due(now + WAIT, WITHIN, Dialog::None), Step::Type);
 
-        let waiting = retry.due(now + WAIT + WITHIN, WITHIN, true);
-        let settled = retry.due(now + WAIT + WITHIN, WITHIN, false);
+        let waiting = retry.due(now + WAIT + WITHIN, WITHIN, Dialog::Asked);
+        let settled = retry.due(now + WAIT + WITHIN, WITHIN, Dialog::None);
 
         // Its time to be taken starts over once the ask is settled.
         assert_eq!((waiting, settled), (Step::Nothing, Step::Nothing));
+    }
+
+    #[test]
+    fn beside_a_dialog_with_no_ask_continue_is_typed_but_gets_no_enter() {
+        let (mut retry, now) = (retry(), Instant::now());
+        retry.hear(&failed(), now);
+
+        let typed = retry.due(now + WAIT, WITHIN, Dialog::Unanswered);
+        let later = retry.due(now + WAIT + WITHIN / 2, WITHIN, Dialog::Unanswered);
+        let gave_up = retry.due(now + WAIT + WITHIN, WITHIN, Dialog::Unanswered);
+
+        assert_eq!((typed, later), (Step::Type, Step::Nothing));
+        assert!(
+            matches!(gave_up, Step::GiveUp(GiveUp::Ask(_))),
+            "{gave_up:?}"
+        );
     }
 }

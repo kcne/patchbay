@@ -218,6 +218,8 @@ impl CarriedPatch {
                                 }
                             }
                             Ok(None) => {
+                                // Claude Code asks in the terminal instead.
+                                asking.unanswered();
                                 let _ = call.reply.send(Ok(RunHookResult::new(None)));
                             }
                             Err(error) => {

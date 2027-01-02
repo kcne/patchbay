@@ -270,19 +270,42 @@ impl GatePassed {
     }
 }
 
-/// Whether a `permission` or `question` ask of the live run waits: its dialog
-/// may be on the terminal's screen, so nothing of Patchbay's own is typed
-/// there. The carry sets it.
+/// What of the live run's `permission` and `question` dialogs may be on its
+/// terminal's screen, where an Enter would answer one. The carry sets it.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Asking(Arc<AtomicBool>);
+pub(crate) struct Asking {
+    waits: Arc<AtomicBool>,
+    unanswered: Arc<AtomicBool>,
+}
+
+/// See [`Asking`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    None,
+    /// An ask of the run's waits in the queue.
+    Asked,
+    /// A hook got no decision, so no ask tells when its dialog is gone.
+    Unanswered,
+}
 
 impl Asking {
     pub(crate) fn set(&self, waits: bool) {
-        self.0.store(waits, Ordering::SeqCst);
+        self.waits.store(waits, Ordering::SeqCst);
     }
 
-    pub(crate) fn get(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+    /// For good: nothing says when that dialog is answered.
+    pub(crate) fn unanswered(&self) {
+        self.unanswered.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn dialog(&self) -> Dialog {
+        if self.waits.load(Ordering::SeqCst) {
+            Dialog::Asked
+        } else if self.unanswered.load(Ordering::SeqCst) {
+            Dialog::Unanswered
+        } else {
+            Dialog::None
+        }
     }
 }
 
