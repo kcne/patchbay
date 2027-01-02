@@ -31,7 +31,8 @@ pub enum HookEvent {
     /// Claude took a message: a turn of the Conductor's (D53) or of an
     /// interactive run's starts (D46).
     UserPromptSubmit,
-    /// An API error ended the Conductor's turn, with no `Stop` (D53).
+    /// An API error ended a turn of the Conductor's or of a run's, with no
+    /// `Stop` (D53).
     StopFailure,
     /// The Conductor's background hook: waits for its next milestone notes (D53).
     Wake,

@@ -18356,7 +18356,6 @@ fn asks_permission_in_the_background(fixture: &Fixture) -> String {
 }
 
 #[test]
-#[ignore = "qa: `continue` and its Enter go into an open permission dialog"]
 fn qa_continue_is_not_typed_into_a_permission_asked_after_the_error() {
     let fixture = Fixture::new();
     let asks = asks_permission_in_the_background(&fixture);
@@ -18376,7 +18375,6 @@ fn qa_continue_is_not_typed_into_a_permission_asked_after_the_error() {
 }
 
 #[test]
-#[ignore = "qa: `continue` and its Enter go into an open permission dialog"]
 fn qa_continue_is_not_typed_into_a_permission_asked_before_the_error() {
     let fixture = Fixture::new();
     let asks = asks_permission_in_the_background(&fixture);
@@ -18395,7 +18393,6 @@ fn qa_continue_is_not_typed_into_a_permission_asked_before_the_error() {
 }
 
 #[test]
-#[ignore = "qa: the ask says `continue` was tried 3 times when none was sent"]
 fn qa_an_ask_after_errors_a_person_took_over_claims_no_tries() {
     let fixture = Fixture::new();
     // Each error is followed by a message of the person's own, so the daemon

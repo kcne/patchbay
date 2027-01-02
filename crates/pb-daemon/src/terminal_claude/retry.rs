@@ -106,9 +106,10 @@ impl Retry {
             _ => return Some(GiveUp::Ask(on)),
         }
         let Some(wait) = self.waits.get(self.failed) else {
-            let tries = self.waits.len();
+            // Errors, not `continue`s sent: a person can have taken over.
+            let errors = self.failed + 1;
             return Some(GiveUp::Ask(format!(
-                "{on}, and `{CONTINUE}` didn't get past it in {tries} tries"
+                "{on}, error {errors} in a row with no turn finished"
             )));
         };
         self.failed += 1;
@@ -125,7 +126,15 @@ impl Retry {
     }
 
     /// What is due at `now`, for a `continue` that gets `within` to be taken.
-    pub(super) fn due(&mut self, now: Instant, within: Duration) -> Step {
+    /// Nothing while `asking`, a permission or a question of the run waits:
+    /// an Enter would answer its dialog.
+    pub(super) fn due(&mut self, now: Instant, within: Duration, asking: bool) -> Step {
+        if asking {
+            if let State::Sent { sent, .. } = &mut self.state {
+                *sent = SentComments::typed(CONTINUE, now);
+            }
+            return Step::Nothing;
+        }
         match &mut self.state {
             State::Waiting { until, said } if now >= *until => {
                 let said = std::mem::take(said);
@@ -176,9 +185,9 @@ mod tests {
 
         retry.hear(&failed(), now);
 
-        assert_eq!(retry.due(now, WITHIN), Step::Nothing);
-        assert_eq!(retry.due(now + WAIT, WITHIN), Step::Type);
-        assert_eq!(retry.due(now + WAIT, WITHIN), Step::Nothing);
+        assert_eq!(retry.due(now, WITHIN, false), Step::Nothing);
+        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Type);
+        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Nothing);
     }
 
     #[test]
@@ -188,7 +197,7 @@ mod tests {
 
         retry.cancel();
 
-        assert_eq!(retry.due(now + WAIT, WITHIN), Step::Nothing);
+        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Nothing);
     }
 
     #[test]
@@ -198,7 +207,7 @@ mod tests {
 
         retry.hear(&hook("user-prompt-submit", ""), now);
 
-        assert_eq!(retry.due(now + WAIT, WITHIN), Step::Nothing);
+        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Nothing);
     }
 
     #[test]
@@ -215,15 +224,39 @@ mod tests {
     fn a_continue_that_is_not_taken_gets_enter_again_then_an_ask() {
         let (mut retry, now) = (retry(), Instant::now());
         retry.hear(&failed(), now);
-        assert_eq!(retry.due(now + WAIT, WITHIN), Step::Type);
+        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Type);
 
-        let entered = retry.due(now + WAIT + WITHIN / 2, WITHIN);
-        let gave_up = retry.due(now + WAIT + WITHIN, WITHIN);
+        let entered = retry.due(now + WAIT + WITHIN / 2, WITHIN, false);
+        let gave_up = retry.due(now + WAIT + WITHIN, WITHIN, false);
 
         assert_eq!(entered, Step::Enter);
         assert!(
             matches!(gave_up, Step::GiveUp(GiveUp::Ask(_))),
             "{gave_up:?}"
         );
+    }
+
+    #[test]
+    fn nothing_is_sent_while_an_ask_waits() {
+        let (mut retry, now) = (retry(), Instant::now());
+        retry.hear(&failed(), now);
+
+        let waiting = retry.due(now + WAIT, WITHIN, true);
+        let settled = retry.due(now + WAIT, WITHIN, false);
+
+        assert_eq!((waiting, settled), (Step::Nothing, Step::Type));
+    }
+
+    #[test]
+    fn a_typed_continue_gets_no_enter_while_an_ask_waits() {
+        let (mut retry, now) = (retry(), Instant::now());
+        retry.hear(&failed(), now);
+        assert_eq!(retry.due(now + WAIT, WITHIN, false), Step::Type);
+
+        let waiting = retry.due(now + WAIT + WITHIN, WITHIN, true);
+        let settled = retry.due(now + WAIT + WITHIN, WITHIN, false);
+
+        // Its time to be taken starts over once the ask is settled.
+        assert_eq!((waiting, settled), (Step::Nothing, Step::Nothing));
     }
 }

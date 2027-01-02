@@ -28,9 +28,9 @@ use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
 use super::interrupt::{Interrupts, refuse_late};
 use super::review::Reviewed;
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, Ledger, RunEnd, RunRecording,
-    ShellEnd, Turn, TypeAsked, World, exit_code, symlink_under, take_point, take_restore_point,
-    within, write_handoff,
+    AgentRun, AgentSignal, Asking, CarriedPatch, EventSink, GatePassed, Ledger, RunEnd,
+    RunRecording, ShellEnd, Turn, TypeAsked, World, exit_code, symlink_under, take_point,
+    take_restore_point, within, write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -161,6 +161,8 @@ impl CarriedPatch {
         let (interrupt, passed) = (interrupts.asked.clone(), gate.clone());
         let typing = TypeAsked::default();
         let typed = typing.clone();
+        let asking = Asking::default();
+        let asked = asking.clone();
         let mut on = |signal| {
             let now = clock.now();
             match signal {
@@ -315,6 +317,8 @@ impl CarriedPatch {
                         Ok(None) => {}
                         Err(error) => failure = Some(error),
                     }
+                    // A `Tick` comes before the terminal types anything.
+                    asking.set(held.is_some());
                     if failure.is_none()
                         && let Some(live) = live.as_mut()
                     {
@@ -476,6 +480,7 @@ impl CarriedPatch {
                     gate: passed,
                     interrupt,
                     typing: typed,
+                    asking: asked,
                 },
                 &mut on,
             )),

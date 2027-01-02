@@ -175,6 +175,8 @@ pub(crate) struct AgentRun {
     pub(crate) interrupt: InterruptAsked,
     /// What to type into a terminal run's terminal as its next message.
     pub(crate) typing: TypeAsked,
+    /// Set while an ask of the run's waits.
+    pub(crate) asking: Asking,
 }
 
 /// One session run as a turn of the Conductor (D53).
@@ -265,6 +267,22 @@ impl GatePassed {
 
     pub(crate) fn stop_passed(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
+    }
+}
+
+/// Whether a `permission` or `question` ask of the live run waits: its dialog
+/// may be on the terminal's screen, so nothing of Patchbay's own is typed
+/// there. The carry sets it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Asking(Arc<AtomicBool>);
+
+impl Asking {
+    pub(crate) fn set(&self, waits: bool) {
+        self.0.store(waits, Ordering::SeqCst);
+    }
+
+    pub(crate) fn get(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
     }
 }
 

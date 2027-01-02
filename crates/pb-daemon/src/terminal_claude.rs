@@ -566,6 +566,7 @@ impl TerminalClaude<'_> {
             gate,
             interrupt,
             typing,
+            asking,
             ..
         } = run;
         let launched_on = self.transcript_of(&spec.cwd, session.as_str(), None);
@@ -722,7 +723,7 @@ impl TerminalClaude<'_> {
                 retry.cancel();
             }
             if !killed && !self.ending.asked() {
-                match retry.due(Instant::now(), self.taken_within) {
+                match retry.due(Instant::now(), self.taken_within, asking.get()) {
                     // One that ended is heard of next.
                     Step::Type => {
                         if let Err(error) = type_in(self.host, terminal, CONTINUE) {
@@ -1031,8 +1032,9 @@ mod tests {
 
     use super::*;
     use crate::carry::{
-        Carried, CarriedPatch, GatePassed, InterruptAsked, LiveAnswer, LiveCommands, LiveInterrupt,
-        Quiet, Refused, ResultLine, ShellDone, ShellEnd, ShellRun, ShellRuns, TypeAsked, World,
+        Asking, Carried, CarriedPatch, GatePassed, InterruptAsked, LiveAnswer, LiveCommands,
+        LiveInterrupt, Quiet, Refused, ResultLine, ShellDone, ShellEnd, ShellRun, ShellRuns,
+        TypeAsked, World,
     };
     use crate::hooks::{HookCall, RunToken, RunTokens};
     use crate::log::PatchLog;
@@ -1197,6 +1199,7 @@ mod tests {
                 gate: GatePassed::default(),
                 interrupt: InterruptAsked::default(),
                 typing: TypeAsked::default(),
+                asking: Asking::default(),
             }
         }
 
