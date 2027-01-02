@@ -45,7 +45,7 @@ mod interrupt;
 mod notes;
 mod review;
 
-pub(crate) use notes::{Kept, Queue};
+pub(crate) use notes::{Kept, Queue, of_a_child};
 
 pub(crate) use interrupt::run_not_live;
 
@@ -117,6 +117,8 @@ pub(crate) trait EventSink {
     fn event(&mut self, event: &PatchEvent);
     /// Something went wrong that doesn't stop the patch.
     fn warning(&mut self, text: &str);
+    /// A note for the Conductor of `parent`, the patch's parent (D53).
+    fn parent_note(&mut self, _parent: PatchId, _note: String) {}
 }
 
 /// A `next` ask's why, as D38 names it: `ended(success)`, `cap`, `failed(workdir)`…
@@ -818,11 +820,16 @@ impl CarriedPatch {
             self.apply(event);
             sink.event(event);
             made.extend(self.notes_of(event, &before, &mut |text| sink.warning(text)));
+            if let Some(parent) = self.state.parent()
+                && let Some(note) =
+                    self.parent_note_of(event, &before, &mut |text| sink.warning(text))
+            {
+                sink.parent_note(parent, note);
+            }
         }
         // At once: the Conductor may not look for a while.
         if !made.is_empty() {
-            notes::Queue::in_folder(&log.path().with_file_name("conductor"))
-                .update(|kept| kept.pending.extend(made));
+            Queue::beside(log.path()).add(made);
         }
         Ok(())
     }

@@ -32,19 +32,45 @@ impl RunToken {
     }
 }
 
-/// Whether the person hasn't typed since a milestone note woke a Conductor or
-/// it was reopened on its session: it may read then, but not act (D53). The
+/// Whether the person hasn't typed since a note woke a Conductor or it was
+/// reopened on its session: it may read then, but not act (D53). The
 /// Conductor's carry thread writes it, and its connections read it.
 #[derive(Debug, Clone, Default)]
-pub(crate) struct NoteWoken(Arc<AtomicBool>);
+pub(crate) struct NoteWoken {
+    woken: Arc<AtomicBool>,
+    by_child: Arc<AtomicBool>,
+}
 
 impl NoteWoken {
+    /// `false` says the person typed, which ends a child's hold too.
     pub(crate) fn set(&self, woken: bool) {
-        self.0.store(woken, Ordering::SeqCst);
+        self.woken.store(woken, Ordering::SeqCst);
+        if !woken {
+            self.by_child.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// A child patch's note woke it.
+    pub(crate) fn set_by_child(&self) {
+        self.by_child.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether a child patch's note holds it.
+    pub(crate) fn by_child(&self) -> bool {
+        self.by_child.load(Ordering::SeqCst)
+    }
+
+    /// What a Conductor reads that its own milestones don't hold: a child's
+    /// note still does.
+    pub(crate) fn held_by_children_only(&self) -> Self {
+        Self {
+            woken: Arc::default(),
+            by_child: Arc::clone(&self.by_child),
+        }
     }
 
     pub(crate) fn get(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.woken.load(Ordering::SeqCst) || self.by_child()
     }
 }
 

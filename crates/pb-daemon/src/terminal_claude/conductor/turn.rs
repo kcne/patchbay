@@ -151,6 +151,7 @@ impl Conductor<'_> {
                 Some(Event::Hook(call)) => {
                     self.notes.heard(&call.params);
                     let heard = note(open, &call.params);
+                    self.notes.keep_hold(open.woken.by_child());
                     if message.begins(heard) {
                         open.begins(on);
                         message = Message::Taken;

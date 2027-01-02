@@ -38,7 +38,7 @@ use super::tokens::Caller;
 use super::tokens::Tokens;
 use super::{diff, remote, rows, terminals};
 use crate::awake::Awake;
-use crate::carry::{CarriedPatch, LiveInterrupt, run_not_live};
+use crate::carry::{CarriedPatch, LiveInterrupt, Queue, run_not_live};
 use crate::hooks::{HookCall, RunToken};
 use crate::log::{LogError, PatchLog};
 use crate::start_checks::{OpenPatch, Taken};
@@ -139,6 +139,8 @@ pub(super) enum Inbox {
     Proceed(PatchId, Proceeding, Reply),
     /// A client names a patch.
     Rename(PatchRename, By, Reply),
+    /// A child of patch `0` made a note for its Conductor.
+    ParentNote(PatchId, String),
     /// A headless run's terminal started: its hooks go to `1`.
     IssueToken(RunToken, Caller, std::sync::mpsc::Sender<HookCall>),
     /// A terminal ended: its token stays known, its hooks are allowed.
@@ -380,6 +382,7 @@ enum Deferred {
     Rename(PatchId, Rename),
     Answer(Answer, AnswerReply),
     Terminal(TabCommand),
+    ParentNote(String),
 }
 
 /// What the land check's fetches found: the repos with no remote to fetch
@@ -627,6 +630,7 @@ pub(super) async fn keep(
             }
             Inbox::Interrupt(params, actor, reply) => registry.interrupt(params, actor, reply),
             Inbox::Rename(params, by, reply) => registry.rename(params, by, reply),
+            Inbox::ParentNote(parent, note) => registry.note_parent(parent, note),
             Inbox::Pause(patch, by, reply) => registry.pause(patch, by, reply),
             Inbox::Resume(patch, by, reply) => registry.resume(patch, by, reply),
             Inbox::Close(params, actor, reply) => registry.close(params, actor, reply),
@@ -650,7 +654,13 @@ pub(super) async fn keep(
             Inbox::Shutdown(done) => {
                 watcher.abort();
                 registry.stop().await;
-                refuse_unread(&mut inbox);
+                // Every actor has ended, so the notes' files are nobody else's.
+                // Those that waited for an actor's end came first.
+                let mut notes = registry.deferred_notes();
+                notes.extend(refuse_unread(&mut inbox));
+                for (parent, note) in notes {
+                    registry.keep_note(parent, note);
+                }
                 let _ = done.send(());
                 return;
             }
@@ -861,6 +871,49 @@ impl Registry {
                 message: format!("no such patch {patch}"),
                 data: None,
             })
+    }
+
+    /// Gets a child's note to `parent`'s Conductor: through its actor, which
+    /// owns the notes' file while it lives.
+    fn note_parent(&mut self, parent: PatchId, note: String) {
+        match self.live.get(&parent) {
+            Some(live) if live.pausing => self.defer(parent, Deferred::ParentNote(note)),
+            Some(live) => {
+                // The actor is already gone; its end is on its way here.
+                if let Err(mpsc::error::SendError(Command::Note(note))) =
+                    live.commands.send(Command::Note(note))
+                {
+                    self.defer(parent, Deferred::ParentNote(note));
+                }
+            }
+            None => self.keep_note(parent, note),
+        }
+    }
+
+    /// Takes the notes that still wait for their parent's actor to end.
+    fn deferred_notes(&mut self) -> Vec<(PatchId, String)> {
+        let mut notes = Vec::new();
+        for (parent, waiting) in &mut self.deferred {
+            for deferred in std::mem::take(waiting) {
+                match deferred {
+                    Deferred::ParentNote(note) => notes.push((*parent, note)),
+                    other => waiting.push(other),
+                }
+            }
+        }
+        notes
+    }
+
+    /// Writes a note for `parent`, which has no actor, unless it is closed or
+    /// forgotten: those get none.
+    fn keep_note(&self, parent: PatchId, note: String) {
+        let open = self
+            .patches
+            .get(&parent.to_string())
+            .is_some_and(|row| row.status != PatchStatus::Closed);
+        if open {
+            Queue::of_patch(&self.tools.data, parent).add([note]);
+        }
     }
 
     fn pause(&mut self, patch: PatchId, by: By, reply: Reply) {
@@ -1725,6 +1778,7 @@ impl Registry {
                 }
                 Deferred::Answer(answer, reply) => self.forward(patch, answer, reply),
                 Deferred::Terminal(command) => self.send_terminal(patch, command),
+                Deferred::ParentNote(note) => self.note_parent(patch, note),
             }
         }
     }
@@ -1827,16 +1881,20 @@ fn reap(tasks: &mut JoinSet<()>) {
     while tasks.try_join_next().is_some() {}
 }
 
-/// Answers what a check left in the inbox before the stop ended it.
-fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) {
+/// Answers what a check left in the inbox before the stop ended it, and gives
+/// back the notes for parents that were still there.
+fn refuse_unread(inbox: &mut mpsc::UnboundedReceiver<Inbox>) -> Vec<(PatchId, String)> {
+    let mut notes = Vec::new();
     while let Ok(message) = inbox.try_recv() {
         match message {
             Inbox::MainConductor(command) => command.refuse(shutting_down()),
             Inbox::CloseChecked(_, _, reply) => refuse(reply, shutting_down()),
             Inbox::Checked(_, reply) => drop(reply.send(Err(shutting_down()))),
+            Inbox::ParentNote(parent, note) => notes.push((parent, note)),
             _ => {}
         }
     }
+    notes
 }
 
 fn refuse(reply: Reply, error: RpcError) {
@@ -2830,5 +2888,172 @@ mod tests {
         assert_eq!(view.graph, None);
         let ids: Vec<_> = view.steps.iter().map(|step| step.id.as_str()).collect();
         assert_eq!(ids, ["session"]);
+    }
+
+    /// A listed patch whose log can't be read, for which no actor lasts.
+    fn unreadable(data: &Path, patch: PatchId) -> Found {
+        let log = PatchLog::create(data, patch).expect("log");
+        fs::write(log.path(), "no event\n").expect("garbage");
+        Found {
+            summary: PatchSummary {
+                id: patch,
+                name: "check".to_string(),
+                brief: String::new(),
+                repo: String::new(),
+                workdir: String::new(),
+                branch: String::new(),
+                title: None,
+                step: None,
+                run_state: None,
+                open_asks: 0,
+                status: PatchStatus::Running,
+                stuck: Some(Stuck {
+                    error: "unreadable".to_string(),
+                }),
+                status_since: jiff::Timestamp::UNIX_EPOCH,
+                remote_url: None,
+            },
+            asks: Vec::new(),
+            shape: Shape::default(),
+            workdir: None,
+            base: None,
+            carry: false,
+            landed: false,
+            unreadable_closed: None,
+        }
+    }
+
+    /// The notes that wait for `patch`'s Conductor.
+    fn waiting_notes(data: &Path, patch: PatchId) -> Vec<String> {
+        let folder = data.join("patches").join(patch.to_string());
+        Queue::in_folder(&folder.join("conductor")).read().pending
+    }
+
+    /// A child finishes while its parent is being paused and the daemon stops:
+    /// the note waits for the parent's actor, and a clean stop loses none.
+    #[test]
+    fn qa_a_childs_note_deferred_when_the_daemon_stops_is_kept() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, received) = mpsc::unbounded_channel();
+        let parent = PatchId::from_uuid(Uuid::new_v4());
+        let note = "[patchbay] patch 1 (docs) finished".to_string();
+        runtime().block_on(async {
+            let tools = bare(
+                data.path(),
+                inbox.clone(),
+                Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
+            )
+            .tools;
+            let (reply, _replied) = oneshot::channel();
+            let (done, stopped) = oneshot::channel();
+            // All there before the registry looks, so the pausing actor's end
+            // comes after the stop.
+            for message in [
+                Inbox::Pause(parent, By::Person, reply),
+                Inbox::ParentNote(parent, note.clone()),
+                Inbox::Shutdown(done),
+            ] {
+                assert!(inbox.send(message).is_ok());
+            }
+
+            keep(
+                vec![unreadable(data.path(), parent)],
+                HashMap::new(),
+                received,
+                tools,
+                Awake::new(None),
+            )
+            .await;
+            stopped.await.expect("stopped");
+        });
+
+        assert_eq!(waiting_notes(data.path(), parent), [note]);
+    }
+
+    /// The parent's actor can't start, say after a resume of a stuck patch: a
+    /// note it was sent meanwhile waits for the Conductor of the next one.
+    #[test]
+    fn qa_a_childs_note_sent_to_an_actor_that_cant_start_is_kept() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, _received) = mpsc::unbounded_channel();
+        let parent = PatchId::from_uuid(Uuid::new_v4());
+        let note = "[patchbay] patch 1 (docs) finished".to_string();
+        drop(unreadable(data.path(), parent));
+        runtime().block_on(async {
+            let registry = bare(
+                data.path(),
+                inbox,
+                Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
+            );
+            let tools = registry.tools.clone();
+            let (commands, received) = mpsc::unbounded_channel();
+            assert!(commands.send(Command::Note(note.clone())).is_ok());
+            let wake = commands.downgrade();
+
+            let ran = tokio::task::spawn_blocking(move || {
+                actor::run(parent, &tools, Ending::new(), received, wake, (None, false))
+            });
+
+            assert!(ran.await.expect("no panic").is_none());
+        });
+
+        assert_eq!(waiting_notes(data.path(), parent), [note]);
+    }
+
+    /// Notes left at a stop keep their order, those deferred before those
+    /// unread, beside what the file held; a closed or forgotten parent gets none.
+    #[test]
+    fn qa_notes_left_at_a_stop_are_kept_in_order_and_only_for_open_parents() {
+        let data = tempfile::tempdir().expect("data");
+        let (inbox, received) = mpsc::unbounded_channel();
+        let [parent, closed, forgotten] = [(); 3].map(|()| PatchId::from_uuid(Uuid::new_v4()));
+        let note = |n: u32| format!("[patchbay] patch {n} (docs) finished");
+        Queue::of_patch(data.path(), parent).update(|kept| {
+            kept.pending.push(note(0));
+            kept.held_by_child = true;
+        });
+        runtime().block_on(async {
+            let tools = bare(
+                data.path(),
+                inbox.clone(),
+                Arc::new(pb_pty::PtyHost::new(pb_pty::HostSettings::default())),
+            )
+            .tools;
+            let (reply, _replied) = oneshot::channel();
+            let (done, stopped) = oneshot::channel();
+            for message in [
+                Inbox::Pause(parent, By::Person, reply),
+                Inbox::ParentNote(parent, note(1)),
+                Inbox::ParentNote(closed, note(7)),
+                Inbox::ParentNote(parent, note(2)),
+                Inbox::Shutdown(done),
+                Inbox::ParentNote(parent, note(3)),
+                Inbox::ParentNote(closed, note(8)),
+                Inbox::ParentNote(forgotten, note(9)),
+            ] {
+                assert!(inbox.send(message).is_ok());
+            }
+            let mut ended = unreadable(data.path(), closed);
+            ended.summary.status = PatchStatus::Closed;
+
+            keep(
+                vec![unreadable(data.path(), parent), ended],
+                HashMap::new(),
+                received,
+                tools,
+                Awake::new(None),
+            )
+            .await;
+            stopped.await.expect("stopped");
+        });
+
+        assert_eq!(
+            waiting_notes(data.path(), parent),
+            [note(0), note(1), note(2), note(3)]
+        );
+        assert!(Queue::of_patch(data.path(), parent).read().held_by_child);
+        assert!(waiting_notes(data.path(), closed).is_empty());
+        let folder = data.path().join("patches").join(forgotten.to_string());
+        assert!(!folder.exists(), "a forgotten patch's folder came back");
     }
 }
