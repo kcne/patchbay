@@ -27,6 +27,7 @@ use std::path::{Path, PathBuf};
 use std::process::{self, Command};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use nix::errno::Errno;
 use pb_core::{Branch, CommitSha};
 
 use crate::cli::{
@@ -532,13 +533,26 @@ fn run_checkout_hook(at: &Path, commit: &str) -> Result<(), GitError> {
         path.push(":");
         path.push(inherited);
     }
-    let mut command = Command::new(&hook);
-    command
-        .args(hook_args)
-        .current_dir(at)
-        .env("PATH", path)
-        .env("GIT_PREFIX", "");
-    let output = match run(&mut command, &[]) {
+    let run_it = |mut command: Command| {
+        command
+            .args(hook_args)
+            .current_dir(at)
+            .env("PATH", &path)
+            .env("GIT_PREFIX", "");
+        run(&mut command, &[])
+    };
+    let started = match run_it(Command::new(&hook)) {
+        // A file without a `#!`, which git hands to `sh`. macOS does that by itself.
+        Err(GitError::GitMissing { source })
+            if source.raw_os_error() == Some(Errno::ENOEXEC as i32) =>
+        {
+            let mut shell = Command::new("/bin/sh");
+            shell.arg(&hook);
+            run_it(shell)
+        }
+        started => started,
+    };
+    let output = match started {
         Ok(output) => output,
         // It is the hook that could not be started, not git.
         Err(GitError::GitMissing { source }) => return Err(failed(source.to_string())),
