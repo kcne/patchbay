@@ -18347,3 +18347,140 @@ fn nothing_is_typed_into_a_run_that_was_interrupted() {
     thread::sleep(Duration::from_millis(2500));
     assert_eq!(pasted(&fixture), Vec::<String>::new());
 }
+
+/// A permission's hook, sent in the background as a subagent's is: it waits
+/// for its answer while the session's own turn is over.
+fn asks_permission_in_the_background(fixture: &Fixture) -> String {
+    let asks = fixture.write_hook_lines("permission", &[("permission-request", publish_request())]);
+    format!("({asks}) > /dev/null 2>&1 &")
+}
+
+#[test]
+#[ignore = "qa: `continue` and its Enter go into an open permission dialog"]
+fn qa_continue_is_not_typed_into_a_permission_asked_after_the_error() {
+    let fixture = Fixture::new();
+    let asks = asks_permission_in_the_background(&fixture);
+    run_cut_off(
+        &fixture,
+        DROPPED,
+        &format!("fails\n{asks}\n{}", takes_a_paste(&fixture)),
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "1500,1500,1500");
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.kind, pb_core::AskKind::Permission, "{ask:?}");
+
+    thread::sleep(Duration::from_millis(3000));
+
+    // An Enter grants a permission dialog.
+    assert_eq!(pasted(&fixture), Vec::<String>::new());
+}
+
+#[test]
+#[ignore = "qa: `continue` and its Enter go into an open permission dialog"]
+fn qa_continue_is_not_typed_into_a_permission_asked_before_the_error() {
+    let fixture = Fixture::new();
+    let asks = asks_permission_in_the_background(&fixture);
+    run_cut_off(
+        &fixture,
+        DROPPED,
+        &format!("{asks}\nsleep 1\nfails\n{}", takes_a_paste(&fixture)),
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "1500,1500,1500");
+    let ask = client.ask_of(&patch);
+    assert_eq!(ask.kind, pb_core::AskKind::Permission, "{ask:?}");
+
+    thread::sleep(Duration::from_millis(4000));
+
+    assert_eq!(pasted(&fixture), Vec::<String>::new());
+}
+
+#[test]
+#[ignore = "qa: the ask says `continue` was tried 3 times when none was sent"]
+fn qa_an_ask_after_errors_a_person_took_over_claims_no_tries() {
+    let fixture = Fixture::new();
+    // Each error is followed by a message of the person's own, so the daemon
+    // never sends one.
+    run_cut_off(
+        &fixture,
+        OVERLOADED,
+        "for i in 1 2 3 4; do\nfails\nsubmits again\ndone",
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "600000,600000,600000");
+
+    let ask = client.ask_of(&patch);
+
+    let told = format!("{:?} {:?}", ask.why, ask.text);
+    assert!(!told.contains("3 tries"), "no `continue` was sent: {told}");
+}
+
+#[test]
+fn qa_nothing_is_typed_into_a_run_that_was_paused() {
+    let fixture = Fixture::new();
+    run_cut_off(
+        &fixture,
+        OVERLOADED,
+        &format!(
+            "fails\n{}\n{}",
+            notes_the_time(&fixture, "failed"),
+            takes_a_paste(&fixture)
+        ),
+    );
+    let (_daemon, mut client, patch) = patch_in_a_terminal(&fixture, "1500,1500,1500");
+    eventually("the turn fails", || {
+        (!noted_times(&fixture, "failed").is_empty()).then_some(())
+    });
+
+    or_panic(client.pause(&patch), "patch.pause");
+
+    thread::sleep(Duration::from_millis(2500));
+    assert_eq!(pasted(&fixture), Vec::<String>::new());
+}
+
+#[test]
+fn qa_an_error_under_review_leaves_only_the_review_open() {
+    for error in [
+        ("rate_limit", "API Error: Rate limit reached"),
+        ("billing_error", "API Error: Credit balance is too low"),
+    ] {
+        let fixture = Fixture::new();
+        let succeed = WRITE_HANDOFF.replace("\"fail\"", "\"success\"");
+        // The person writes to the run while its review is open.
+        run_cut_off(
+            &fixture,
+            error,
+            &format!("{succeed}\nstops one\nsubmits more\nfails"),
+        );
+        let _daemon = fixture.serve_with(&[("PATCHBAY_RETRY_WAITS_MS", Path::new("50,50,50"))]);
+        let mut client = fixture.connect();
+        let flow = AGENT.replace("headless", "interactive") + "review = { by = \"human\" }\n";
+        let patch = or_panic(
+            client.start(fixture.start_params(&flow, "work")),
+            "patch.start",
+        );
+
+        eventually("the run exits", || {
+            (events_of(&fixture, &patch, "RunExited") == 1).then_some(())
+        });
+
+        assert_eq!(events_of(&fixture, &patch, "AskOpened"), 1, "{error:?}");
+        assert_eq!(client.ask_of(&patch).kind, pb_core::AskKind::Review);
+    }
+}
+
+#[test]
+fn qa_a_headless_run_that_hears_a_stop_failure_exits_with_one_ask() {
+    let fixture = Fixture::new();
+    run_cut_off(&fixture, OVERLOADED, "fails\nexit 1");
+    let _daemon = fixture.serve_with(&[("PATCHBAY_RETRY_WAITS_MS", Path::new("50,50,50"))]);
+    let mut client = fixture.connect();
+    let patch = or_panic(
+        client.start(fixture.start_params(AGENT, "work")),
+        "patch.start",
+    );
+
+    client.ask_of(&patch);
+
+    thread::sleep(Duration::from_millis(500));
+    assert_eq!(fixture.ask_kinds(&patch).len(), 1);
+    assert_eq!(events_of(&fixture, &patch, "RunExited"), 1);
+}
