@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use pb_core::Branch;
 
+use crate::UnfinishedWork;
+
 /// A git operation failed; the variants a caller acts on are named, the rest is [`GitError::Failed`].
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
@@ -66,6 +68,40 @@ pub enum GitError {
     RelativePath {
         /// The path given.
         path: PathBuf,
+    },
+    /// A path to keep in a set-aside worktree is not a plain path inside it.
+    #[error("`{}` can't be kept: name a path inside the workdir, not `.git`, `.patchbay` or `.work`", path.display())]
+    KeptPath {
+        /// The path given.
+        path: PathBuf,
+    },
+    /// The folder to set aside is not a linked worktree of the repo on the expected branch.
+    #[error("`{}` is not this branch's worktree", path.display())]
+    NotTheWorktree {
+        /// The folder.
+        path: PathBuf,
+    },
+    /// The worktree to set aside holds uncommitted files or a lock.
+    #[error("`{}` holds unfinished work", path.display())]
+    Unfinished {
+        /// The worktree.
+        path: PathBuf,
+        /// What setting it aside would lose.
+        work: Box<UnfinishedWork>,
+    },
+    /// The folder to take is not a set-aside worktree of the repo, or no longer a clean one.
+    #[error("`{}` is not a set-aside worktree", path.display())]
+    NotSetAside {
+        /// The folder.
+        path: PathBuf,
+    },
+    /// The record of how far setting a worktree aside or taking it got could not be written.
+    #[error("could not write `{}`: {source}", path.display())]
+    SetAsideRecord {
+        /// The file in the worktree's git dir.
+        path: PathBuf,
+        /// The I/O error.
+        source: std::io::Error,
     },
     /// The worktree's folder could not be created.
     #[error("could not create `{}`: {source}", path.display())]

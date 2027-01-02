@@ -144,10 +144,9 @@ struct Open {
     talk: Talk,
     /// Whether the person hasn't typed since a note woke it or it was reopened.
     woken: NoteWoken,
-    /// The first line of each wake handed to it whose own prompt hasn't come.
-    /// Claude Code keeps a wake until the turn under way ends, so a `Stop`
-    /// doesn't say it was taken.
-    wakes: Vec<String>,
+    /// Each wake handed to it whose own prompt hasn't come. Claude Code keeps
+    /// one until the turn under way ends, so a `Stop` doesn't say it was taken.
+    wakes: Vec<notes::Wake>,
     /// The turn the person last typed into, by its `prompt_id`.
     typed: Option<String>,
     /// The prompts of the cron jobs and `/loop` wakeups it ever made: each
@@ -318,8 +317,13 @@ impl Open {
         if is_notification(prompt) {
             // One taken into the turn the person typed into is part of it.
             let joins = turn.is_some() && turn == self.typed.as_deref();
-            if self.wakes_on(prompt) && !joins {
+            if let Some(wake) = self.wakes_on(prompt)
+                && !joins
+            {
                 self.woken.set(true);
+                if wake.of_child {
+                    self.woken.set_by_child();
+                }
             }
         } else if !is_loop_tick(prompt)
             && !is_sent_by_no_person(prompt)
@@ -659,17 +663,21 @@ impl<'a> Conductor<'a> {
         }
         let (sender, events) = channel();
         // A workflow's `[conductor]` prompt or skill may say what to do on a
-        // milestone, so its connections are never held by a note (D53).
+        // milestone, so its own notes never hold its connections (D53).
         let woken = NoteWoken::default();
         // `--resume` brings its cron jobs back, so a turn may start with nobody
         // there, and what the person typed before is over.
         woken.set(resume);
+        // Nor is a reopening the person typing, which a child's note waits for.
+        if self.notes.held_by_child() {
+            woken.set_by_child();
+        }
         let prompted = opening
             .prompt
             .as_ref()
             .is_some_and(|prompt| !prompt.trim().is_empty());
         let held = if prompted || opening.skill.is_some() {
-            NoteWoken::default()
+            woken.held_by_children_only()
         } else {
             woken.clone()
         };
@@ -895,10 +903,9 @@ impl<'a> Conductor<'a> {
         // session phase with no run live, it is what `patch.continue` would
         // record.
         self.notes.heard(&call.params);
-        if note(open, &call.params) != Heard::Message
-            || !ledger.carried.in_session()
-            || run_wanted(ledger)
-        {
+        let heard = note(open, &call.params);
+        self.notes.keep_hold(open.woken.by_child());
+        if heard != Heard::Message || !ledger.carried.in_session() || run_wanted(ledger) {
             let _ = call.reply.send(Ok(RunHookResult::new(None)));
             return Ok(false);
         }

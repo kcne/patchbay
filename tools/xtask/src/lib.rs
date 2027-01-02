@@ -3,6 +3,7 @@
 //! Each check is a pure function over [`workspace::Member`]s so it can be tested
 //! against fixtures; `main.rs` loads the real workspace and prints the result.
 
+pub mod check_draft;
 pub mod deps;
 pub mod gate;
 pub mod green;

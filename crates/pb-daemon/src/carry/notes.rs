@@ -1,13 +1,14 @@
 //! Milestone notes (D53): the lines a workflow phase's events make for the
 //! Conductor. Made as an event is recorded, never as the log is folded, so a
 //! restart tells nothing again. Kept in a file until the Conductor takes them,
-//! so a daemon that ends loses none.
+//! so a daemon that ends loses none. A patch with a parent also makes notes for
+//! its parent's Conductor: it asks, or it finished.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
-use pb_core::{AskKind, Driver, Milestone, PatchEvent, PhaseNumber, RunKey, Why};
+use pb_core::{AskKind, Driver, Milestone, PatchEvent, PatchId, PhaseNumber, RunKey, Why};
 use serde_json::{Value, json};
 
 use super::{CarriedPatch, why_text};
@@ -16,11 +17,20 @@ use super::{CarriedPatch, why_text};
 /// else the Conductor is told.
 const NOTE: &str = "[patchbay] ";
 
+/// What a child patch's note starts with, which its parent's Conductor keeps
+/// and is held by, whatever the phase and its `[conductor]` say.
+const CHILD: &str = "[patchbay] patch ";
+
+/// Whether `note` is a child patch's.
+pub(crate) fn of_a_child(note: &str) -> bool {
+    note.starts_with(CHILD)
+}
+
 /// How much of a handoff a note quotes.
 const QUOTED: usize = 2048;
 
-/// The file a patch's notes wait in, in its Conductor's folder. Only the
-/// patch's actor touches it.
+/// The file a patch's notes wait in, in its Conductor's folder. The patch's
+/// actor owns it while it lives; with none, the registry adds a child's notes.
 #[derive(Debug, Clone)]
 pub(crate) struct Queue {
     file: PathBuf,
@@ -33,6 +43,9 @@ pub(crate) struct Kept {
     pub(crate) pending: Vec<String>,
     /// Handed to one, and not yet told of.
     pub(crate) released: Vec<String>,
+    /// A child patch's was handed to one, and the person hasn't typed since.
+    /// Written only while it is so.
+    pub(crate) held_by_child: bool,
 }
 
 impl Queue {
@@ -40,6 +53,22 @@ impl Queue {
         Self {
             file: folder.join("notes.json"),
         }
+    }
+
+    /// That of the patch whose log is at `log`.
+    pub(crate) fn beside(log: &Path) -> Self {
+        Self::in_folder(&log.with_file_name("conductor"))
+    }
+
+    /// That of `patch`, in the daemon's `data` folder.
+    pub(crate) fn of_patch(data: &Path, patch: PatchId) -> Self {
+        let folder = data.join("patches").join(patch.to_string());
+        Self::in_folder(&folder.join("conductor"))
+    }
+
+    /// Adds `notes`, to be handed to a wake hook.
+    pub(crate) fn add(&self, notes: impl IntoIterator<Item = String>) {
+        self.update(|kept| kept.pending.extend(notes));
     }
 
     pub(crate) fn read(&self) -> Kept {
@@ -65,6 +94,7 @@ impl Queue {
         Kept {
             pending: list("pending"),
             released: list("released"),
+            held_by_child: kept["held_by_child"] == true,
         }
     }
 
@@ -73,13 +103,16 @@ impl Queue {
     pub(crate) fn update<T>(&self, change: impl FnOnce(&mut Kept) -> T) -> T {
         let mut kept = self.read();
         let out = change(&mut kept);
-        let text = json!({"pending": kept.pending, "released": kept.released}).to_string();
+        let mut text = json!({"pending": kept.pending, "released": kept.released});
+        if kept.held_by_child {
+            text["held_by_child"] = Value::Bool(true);
+        }
         let aside = self.file.with_extension("tmp");
         let written = match self.file.parent() {
             Some(folder) => fs::create_dir_all(folder),
             None => Ok(()),
         }
-        .and_then(|()| fs::write(&aside, text))
+        .and_then(|()| fs::write(&aside, text.to_string()))
         .and_then(|()| fs::rename(&aside, &self.file));
         if let Err(error) = written {
             tracing::warn!(
@@ -167,6 +200,50 @@ impl CarriedPatch {
             keep(Milestone::PhaseEnded, text);
         }
         notes
+    }
+
+    /// The note `event`, just applied, makes for the parent's Conductor.
+    pub(super) fn parent_note_of(
+        &self,
+        event: &PatchEvent,
+        before: &Before,
+        warn: &mut dyn FnMut(&str),
+    ) -> Option<String> {
+        let told = match event {
+            PatchEvent::AskOpened {
+                kind,
+                run,
+                why,
+                text,
+                ..
+            } => {
+                let note = self.ask_note(*kind, run.as_ref(), why.as_ref(), text);
+                note.strip_prefix(NOTE).unwrap_or(&note).to_string()
+            }
+            _ if self.phase_done && !before.phase_done => {
+                let mut told = "finished".to_string();
+                if let Some((run, handoff)) = self.last_handoff(warn) {
+                    // Which may be of an earlier phase.
+                    told.push_str(&format!("\nIts last handoff, from {run}:\n"));
+                    told.push_str(&quoted(&handoff));
+                }
+                told
+            }
+            _ => return None,
+        };
+        let summary = self.state.summary()?;
+        let name = summary.title.unwrap_or_else(|| summary.name.to_string());
+        Some(format!("{CHILD}{} ({name}) {told}", self.patch?))
+    }
+
+    /// The patch's newest valid handoff: its run and its text.
+    fn last_handoff(&self, warn: &mut dyn FnMut(&str)) -> Option<(&RunKey, String)> {
+        let (_, key, path) = self
+            .handoffs
+            .iter()
+            .filter_map(|(key, path)| Some((self.seqs.get(key)?, key, path.as_deref()?)))
+            .max_by_key(|(seq, ..)| *seq)?;
+        Some((key, self.handoff_text(path, warn)?))
     }
 
     /// `text`, if the phase's `[conductor]` lists `milestone`.

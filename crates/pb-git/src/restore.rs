@@ -19,6 +19,9 @@ use crate::cli::{exclude_handoffs, run};
 /// Files the user's repo doesn't track are left out above this size, unless overridden.
 const DEFAULT_SIZE_LIMIT: u64 = 10 * 1024 * 1024;
 
+/// The private index in the git dir; a subfolder's has a hash after it.
+pub(crate) const INDEX: &str = "patchbay-index";
+
 /// Every restore point's ref starts with this, then the patch: `refs/patchbay/<patch>/`.
 const RESTORE_REFS: &str = "refs/patchbay/";
 
@@ -215,11 +218,11 @@ impl RestoreRepo {
         }
         // Per subfolder too: a restore resets the whole index it uses.
         let index = if prefix.is_empty() {
-            own_git_dir.join("patchbay-index")
+            own_git_dir.join(INDEX)
         } else {
             let digest = Sha256::digest(prefix.as_bytes());
             let hash: String = digest.iter().take(6).map(|b| format!("{b:02x}")).collect();
-            own_git_dir.join(format!("patchbay-index-{hash}"))
+            own_git_dir.join(format!("{INDEX}-{hash}"))
         };
         Ok(Some(Self {
             workdir: workdir.to_path_buf(),

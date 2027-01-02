@@ -99,7 +99,8 @@ impl Fixture {
     /// [`Fixture::conductor`]'s script, which by default says nothing and
     /// stays until it is ended. A script that begins its session, as `claude`
     /// does at the first message, says so with `begins`; `submits` and
-    /// `stops` do it themselves.
+    /// `stops` do it themselves. `mkdir` claims `$m`, so two Conductors launched
+    /// at once, as after a restart, never share a number.
     fn fake(&self, body: &str) {
         let calls = self.root.join("calls");
         let ending = self.write_session_ending();
@@ -116,7 +117,7 @@ impl Fixture {
              for a in \"$@\"; do\n\
              if [ \"$a\" = --append-system-prompt ]; then\n\
              m=1\n\
-             while [ -e {calls}/conductor-$m ]; do m=$((m+1)); done\n\
+             until mkdir {calls}/launch-$m 2>/dev/null; do m=$((m+1)); done\n\
              sid=; prev=\n\
              for a in \"$@\"; do case \"$prev\" in --session-id|--resume) sid=$a;; esac; prev=$a; done\n\
              for a in \"$@\"; do printf '%s\\0' \"$a\"; done > {calls}/starting-$m\n\
@@ -18518,4 +18519,554 @@ fn qa_no_enter_is_repeated_into_a_second_permission_with_no_ask() {
     assert_eq!(pasted(&fixture), ["continue"]);
     // An Enter alone grants the dialog; a pasted `continue` goes to the prompt.
     assert_eq!(fs::read_to_string(&entered).unwrap_or_default(), "");
+}
+
+// A parent patch's Conductor hears of its children (#528, D53).
+
+/// A parent with `table` as its `[conductor]` lines, its one step done, and the
+/// child its Conductor started, whose shell step runs `child`. Neither gets
+/// notes of its own.
+fn parent_of(table: &str, child: &str) -> (Fixture, Daemon, Client, String, String) {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let table = format!("milestones = []\n{table}");
+    let parent = or_panic(
+        client.start(fixture.start_params(&conducted(&table, "true"), "plan it")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &parent, 1);
+    let mut conductor = fixture.as_conductor(&parent);
+    let params = fixture.start_params(&conducted("milestones = []\n", child), "one part");
+    let child = or_panic(conductor.start(params), "the child");
+    (fixture, daemon, client, parent, child)
+}
+
+/// The start of every note about `child`.
+fn about(child: &str) -> String {
+    format!("[patchbay] patch {child}")
+}
+
+#[test]
+fn a_parents_conductor_is_told_when_a_child_opens_an_ask() {
+    let (fixture, _daemon, mut client, _parent, child) = parent_of("", "exit 1");
+
+    let notes = fixture.notes_with("ask opened");
+
+    let ask = client.ask_of(&child).text.unwrap_or_default();
+    let said = notes
+        .lines()
+        .find(|line| line.contains("ask opened"))
+        .unwrap_or_default();
+    assert!(said.starts_with(&about(&child)), "{said}");
+    assert!(said.contains("ended(fail)"), "{said}");
+    assert!(
+        said.contains(ask.lines().next().unwrap_or_default()),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_parents_conductor_is_told_when_a_child_finishes() {
+    let (fixture, _daemon, _client, _parent, child) = parent_of("", "echo marker-$((40+2))");
+
+    let notes = fixture.notes_with("marker-42");
+
+    assert!(notes.contains(&about(&child)), "{notes}");
+    assert_eq!(notes.matches(" finished").count(), 1, "{notes}");
+}
+
+/// Also one whose workflow's `[conductor]` prompt leaves it unheld by its own
+/// milestones: acting on a child's note takes the person.
+#[test]
+fn a_childs_note_holds_the_parents_conductor() {
+    for table in ["", "prompt = \"closely\"\n"] {
+        let (fixture, _daemon, mut client, parent, child) = parent_of(table, "true");
+        fixture.notes_with(&about(&child));
+        let mut conductor = fixture.as_conductor(&parent);
+        let params = fixture.start_params(&shell_flow("true"), "another");
+
+        let error = conductor.refusal_of(Method::PatchStart(params));
+
+        assert!(error.message.contains("note"), "{table:?} {error:?}");
+        type_into_conductor(&fixture, &mut client, &parent, "go on");
+        started_by(&fixture, &parent, "another");
+    }
+}
+
+#[test]
+fn a_childs_note_waits_for_a_conductor_to_take_it() {
+    let release = tempfile::tempdir().expect("a folder");
+    let release = release.path().join("release");
+    let (fixture, _daemon, mut client, parent, child) = parent_of("", &until(&release));
+    or_panic(client.pause(&parent), "patch.pause");
+    or_panic(fs::write(&release, ""), "release");
+    wait_for_runs_done(&fixture, &mut client, &child, 1);
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+
+    or_panic(client.resume(&parent), "patch.resume");
+
+    fixture.notes_with(&about(&child));
+}
+
+#[test]
+fn a_closed_parent_gets_no_child_notes() {
+    let release = tempfile::tempdir().expect("a folder");
+    let release = release.path().join("release");
+    let (fixture, _daemon, mut client, parent, child) = parent_of("", &until(&release));
+    or_panic(
+        client.close(&parent, Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    or_panic(fs::write(&release, ""), "release");
+    wait_for_runs_done(&fixture, &mut client, &child, 1);
+    settle();
+
+    or_panic(client.reopen(&parent), "patch.reopen");
+
+    eventually("the Conductor is open again", || {
+        (fixture.conductor_launches() == 3).then_some(())
+    });
+    settle();
+    settle();
+    assert!(fixture.notes().is_empty(), "{:?}", fixture.notes());
+}
+
+/// The planning patch is a session, whose Conductor drops its own notes.
+#[test]
+fn a_session_parents_conductor_is_told_of_its_child() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = or_panic(
+        client.start(fixture.start_session("plan it")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &parent, 1);
+    let mut conductor = fixture.as_conductor(&parent);
+    let params = fixture.start_params(&conducted("milestones = []\n", "true"), "one part");
+
+    let child = or_panic(conductor.start(params), "the child");
+
+    fixture.notes_with(&about(&child));
+}
+
+/// How often the Conductor was told `child` finished.
+fn told_finished(fixture: &Fixture, child: &str) -> usize {
+    let notes = fixture.notes().join("\n");
+    notes
+        .lines()
+        .filter(|line| line.starts_with(&about(child)) && line.ends_with(" finished"))
+        .count()
+}
+
+/// The refusal that says a note holds `conductor`, if one does. Refused in any
+/// case, as no run is live.
+fn held_from_interrupting(conductor: &mut Client, patch: &str) -> bool {
+    let interrupt = Method::PatchInterrupt(PatchInterrupt::new(patch_id(patch), None));
+    let refused = conductor.refusal_of(interrupt);
+    refused.message.contains("milestone note")
+}
+
+/// The person types just as a child's note is handed over, so its turn comes
+/// after theirs: as `a_notes_turn_that_comes_after_the_persons_cannot_act`, on
+/// a Conductor whose workflow gave it a prompt.
+#[test]
+fn qa_a_childs_note_whose_turn_comes_after_the_persons_holds_a_prompted_conductor() {
+    for table in ["", "prompt = \"closely\"\n"] {
+        let release = tempfile::tempdir().expect("a folder");
+        let release = release.path().join("release");
+        let (fixture, _daemon, mut client, parent, child) = parent_of(table, &until(&release));
+        fixture.flag("mute", true);
+        or_panic(fs::write(&release, ""), "release");
+        let note = fixture.notes_with(&about(&child));
+        let mut conductor = fixture.as_conductor(&parent);
+        assert!(held_from_interrupting(&mut conductor, &parent), "{table:?}");
+
+        type_into_conductor(&fixture, &mut client, &parent, "what is next?");
+        eventually("the person's turn lifts the hold", || {
+            (!held_from_interrupting(&mut conductor, &parent)).then_some(())
+        });
+        settle();
+        let first = note.lines().next().unwrap_or_default();
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": format!("<task-notification> {first}")}),
+        );
+
+        assert!(
+            held_from_interrupting(&mut conductor, &parent),
+            "{table:?}: the child's note began this turn, not the person"
+        );
+    }
+}
+
+/// The hold lasts until the person types: reopening the Conductor is not that.
+#[test]
+fn qa_a_childs_note_still_holds_a_prompted_conductor_that_was_reopened() {
+    for table in ["", "prompt = \"closely\"\n"] {
+        let (fixture, _daemon, mut client, parent, child) = parent_of(table, "true");
+        fixture.notes_with(&about(&child));
+        settle();
+        assert!(held_from_interrupting(
+            &mut fixture.as_conductor(&parent),
+            &parent
+        ));
+        let token = fixture.root.join("calls").join(format!("token-{parent}"));
+        or_panic(client.pause(&parent), "patch.pause");
+        or_panic(fs::remove_file(token), "forget the token");
+
+        or_panic(client.resume(&parent), "patch.resume");
+
+        let mut conductor = fixture.as_conductor(&parent);
+        assert!(
+            held_from_interrupting(&mut conductor, &parent),
+            "{table:?}: nobody typed since the child's note"
+        );
+    }
+}
+
+/// A session phase's runs are the person's messages: the turn a child's note
+/// wakes is none of them, and a message sent during it waits for its own turn.
+#[test]
+fn qa_a_childs_notes_turn_is_no_run_of_a_session_parent() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = or_panic(
+        client.start(fixture.start_session("plan it")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &parent, 1);
+    let mut conductor = fixture.as_conductor(&parent);
+    fixture.flag("hold-woken", true);
+    let params = fixture.start_params(&conducted("milestones = []\n", "true"), "one part");
+    let child = or_panic(conductor.start(params), "the child");
+    fixture.notes_with(&about(&child));
+    settle();
+    assert_eq!(runs_done(&fixture, &parent), 1);
+    assert_eq!(client.listed(&parent).status, PatchStatus::Finished);
+
+    or_panic(client.follow_up(&parent, None, "now the docs"), "follow_up");
+    settle();
+    assert_eq!(runs_done(&fixture, &parent), 1, "its turn hasn't begun");
+    fixture.flag("hold-woken", false);
+
+    wait_for_runs_done(&fixture, &mut client, &parent, 2);
+    settle();
+    assert_eq!(runs_done(&fixture, &parent), 2);
+    assert_eq!(told_finished(&fixture, &child), 1);
+}
+
+#[test]
+fn qa_a_live_step_of_the_parent_doesnt_delay_a_childs_note() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let long = conducted("milestones = []\n", &until(&release));
+    let parent = or_panic(
+        client.start(fixture.start_params(&long, "plan it")),
+        "patch.start",
+    );
+    let mut conductor = fixture.as_conductor(&parent);
+    let params = fixture.start_params(&conducted("milestones = []\n", "exit 1"), "one part");
+    let child = or_panic(conductor.start(params), "the child");
+
+    let notes = fixture.notes_with("ask opened");
+
+    assert!(notes.starts_with(&about(&child)), "{notes}");
+    assert_eq!(runs_done(&fixture, &parent), 0, "the step is still live");
+    or_panic(fs::write(&release, ""), "release");
+}
+
+/// A note no Conductor took outlives the daemon, and one that was taken is not
+/// made again as the logs are replayed.
+#[test]
+fn qa_a_childs_note_kept_over_a_restart_is_told_once() {
+    let release = tempfile::tempdir().expect("a folder");
+    let release = release.path().join("release");
+    let (fixture, daemon, mut client, parent, child) = parent_of("", &until(&release));
+    or_panic(client.pause(&parent), "patch.pause");
+    or_panic(fs::write(&release, ""), "release");
+    wait_for_runs_done(&fixture, &mut client, &child, 1);
+    settle();
+    drop(client);
+    drop(daemon);
+    let daemon = fixture.serve();
+    let mut client = fixture.connect();
+    settle();
+    assert_eq!(told_finished(&fixture, &child), 0);
+
+    or_panic(client.resume(&parent), "patch.resume");
+    fixture.notes_with(&about(&child));
+    settle();
+    drop(client);
+    drop(daemon);
+    let _daemon = fixture.serve();
+    settle();
+    settle();
+    settle();
+
+    assert_eq!(told_finished(&fixture, &child), 1);
+}
+
+/// Children that finish together, each told of, once; what the person does to
+/// a finished one is no news.
+#[test]
+fn qa_each_of_several_children_is_told_of_once() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let release = fixture.root.join("release");
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let workflow = conducted("milestones = []\n", "true");
+    let parent = or_panic(
+        client.start(fixture.start_params(&workflow, "plan it")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &parent, 1);
+    let mut conductor = fixture.as_conductor(&parent);
+    let gated = conducted("milestones = []\n", &until(&release));
+    let children: Vec<String> = (0..4)
+        .map(|n| {
+            let params = fixture.start_params(&gated, &format!("part {n}"));
+            or_panic(conductor.start(params), "a child")
+        })
+        .collect();
+
+    or_panic(fs::write(&release, ""), "release");
+
+    for child in &children {
+        fixture.notes_with(&about(child));
+        wait_for_runs_done(&fixture, &mut client, child, 1);
+    }
+    or_panic(client.pause(&children[0]), "patch.pause");
+    or_panic(client.resume(&children[0]), "patch.resume");
+    or_panic(
+        client.close(&children[1], Resolution::Done, Cleanup::Keep, true),
+        "patch.close",
+    );
+    settle();
+    settle();
+    settle();
+    for child in &children {
+        assert_eq!(told_finished(&fixture, child), 1, "{:?}", fixture.notes());
+    }
+}
+
+/// A permission ask opens while the child's run is live, which goes on.
+#[test]
+fn qa_a_parents_conductor_is_told_of_a_childs_permission_ask() {
+    let (fixture, _daemon, mut client, parent, _) = parent_of("", "true");
+    let release = fixture.root.join("release");
+    fake_gated(&fixture, &release);
+    let mut conductor = fixture.as_conductor(&parent);
+    type_into_conductor(&fixture, &mut client, &parent, "start another");
+    let child = eventually("the person's turn may start a patch", || {
+        conductor.start(fixture.start_params(AGENT, "gate")).ok()
+    });
+    let hook = request_permission(worker(&fixture, 1));
+    let ask = client.ask_of(&child);
+
+    // The child's own Conductor is told of it too, in the same folder.
+    let said = eventually("the parent's Conductor is told of the ask", || {
+        let notes = fixture.notes().join("\n");
+        let mut of_child = notes
+            .lines()
+            .filter(|line| line.starts_with(&about(&child)));
+        of_child
+            .find(|line| line.contains("cargo publish"))
+            .map(str::to_string)
+    });
+    assert!(said.contains("ask opened: permission"), "{said}");
+    or_panic(
+        answer_permission(&mut client, ask.id, "allow", None),
+        "allow",
+    );
+    hook_reply(hook);
+    or_panic(fs::write(&release, ""), "release");
+}
+
+/// A child's hold on a prompted Conductor outlives the daemon.
+#[test]
+fn a_childs_note_still_holds_a_prompted_conductor_after_a_restart() {
+    let (fixture, daemon, client, parent, child) = parent_of("prompt = \"closely\"\n", "true");
+    fixture.notes_with(&about(&child));
+    settle();
+    let token = fixture.root.join("calls").join(format!("token-{parent}"));
+    drop(client);
+    drop(daemon);
+    or_panic(fs::remove_file(token), "forget the token");
+
+    let _daemon = fixture.serve();
+
+    let mut conductor = fixture.as_conductor(&parent);
+    assert!(held_from_interrupting(&mut conductor, &parent));
+}
+
+/// Once the person typed, a prompted Conductor is as free as ever, also after
+/// a reopening.
+#[test]
+fn a_prompted_conductor_the_person_typed_to_is_reopened_free() {
+    let (fixture, _daemon, mut client, parent, child) = parent_of("prompt = \"closely\"\n", "true");
+    fixture.notes_with(&about(&child));
+    settle();
+    type_into_conductor(&fixture, &mut client, &parent, "go on");
+    let mut conductor = fixture.as_conductor(&parent);
+    eventually("the person's turn lifts the hold", || {
+        (!held_from_interrupting(&mut conductor, &parent)).then_some(())
+    });
+    settle();
+    let token = fixture.root.join("calls").join(format!("token-{parent}"));
+    or_panic(client.pause(&parent), "patch.pause");
+    or_panic(fs::remove_file(token), "forget the token");
+
+    or_panic(client.resume(&parent), "patch.resume");
+
+    let mut conductor = fixture.as_conductor(&parent);
+    assert!(!held_from_interrupting(&mut conductor, &parent));
+}
+
+/// The run is what the `handoff` tool needs to read the rest, and tells an old
+/// handoff from a new one.
+#[test]
+fn a_childs_finished_note_names_the_run_whose_handoff_it_quotes() {
+    let (fixture, _daemon, _client, _parent, _child) = parent_of("", "echo marker-$((40+2))");
+
+    let notes = fixture.notes_with("marker-42");
+
+    assert!(
+        notes.contains(" finished\nIts last handoff, from p1/test#1:\n"),
+        "{notes}"
+    );
+}
+
+/// What a patch keeps of its notes.
+fn kept_notes(fixture: &Fixture, patch: &str) -> (PathBuf, Value) {
+    let folder = fixture.home.join("patches").join(patch);
+    let file = folder.join("conductor").join("notes.json");
+    let text = or_panic(fs::read_to_string(&file), "notes.json");
+    let kept = or_panic(serde_json::from_str(&text), "its JSON");
+    (file, kept)
+}
+
+/// A message sent from the app is the person's as much as one typed into the
+/// terminal, and nothing of the hold stays behind for a later Conductor.
+#[test]
+fn qa_a_message_sent_from_the_app_lifts_a_childs_hold() {
+    let fixture = Fixture::new();
+    fixture.note_taking("true");
+    fixture.noting_tokens();
+    let _daemon = fixture.serve();
+    let mut client = fixture.connect();
+    let parent = or_panic(
+        client.start(fixture.start_session("plan it")),
+        "patch.start",
+    );
+    wait_for_runs_done(&fixture, &mut client, &parent, 1);
+    let mut conductor = fixture.as_conductor(&parent);
+    let params = fixture.start_params(&conducted("milestones = []\n", "true"), "one part");
+    let child = or_panic(conductor.start(params), "the child");
+    fixture.notes_with(&about(&child));
+    settle();
+    assert!(held_from_interrupting(&mut conductor, &parent));
+    assert_eq!(kept_notes(&fixture, &parent).1["held_by_child"], true);
+
+    or_panic(client.follow_up(&parent, None, "now the docs"), "follow_up");
+
+    wait_for_runs_done(&fixture, &mut client, &parent, 2);
+    assert!(!held_from_interrupting(&mut conductor, &parent));
+    let (_, kept) = kept_notes(&fixture, &parent);
+    assert!(kept.get("held_by_child").is_none(), "{kept}");
+}
+
+/// What Claude Code submits by itself is not the person, for a child's hold on
+/// a prompted Conductor too, and a restart after it changes nothing.
+#[test]
+fn qa_a_prompt_nobody_typed_leaves_a_childs_hold_over_a_restart() {
+    let (fixture, daemon, client, parent, child) = parent_of("prompt = \"closely\"\n", "true");
+    fixture.notes_with(&about(&child));
+    settle();
+    let mut conductor = fixture.as_conductor(&parent);
+    for prompt in [
+        "Your claude.ai usage limit has reset. Go on.",
+        "<task-notification> the tests passed",
+    ] {
+        tells(
+            &mut conductor,
+            "user-prompt-submit",
+            serde_json::json!({"prompt": prompt}),
+        );
+        assert!(
+            held_from_interrupting(&mut conductor, &parent),
+            "{prompt:?}"
+        );
+    }
+    let token = fixture.root.join("calls").join(format!("token-{parent}"));
+    drop((client, conductor, daemon));
+    or_panic(fs::remove_file(token), "forget the token");
+
+    let _daemon = fixture.serve();
+
+    let mut conductor = fixture.as_conductor(&parent);
+    assert!(held_from_interrupting(&mut conductor, &parent));
+}
+
+/// One wake tells of a milestone of the parent's own first and of a child
+/// second, and its turn comes after the person's: its prompt is known by the
+/// first line, and the child's note still holds.
+#[test]
+fn qa_a_late_wake_that_begins_with_an_own_milestone_holds_for_the_child_in_it() {
+    let release = tempfile::tempdir().expect("a folder");
+    let release = release.path().join("release");
+    let (fixture, _daemon, mut client, parent, child) =
+        parent_of("prompt = \"closely\"\n", &until(&release));
+    let token = fixture.root.join("calls").join(format!("token-{parent}"));
+    or_panic(client.pause(&parent), "patch.pause");
+    or_panic(fs::remove_file(token), "forget the token");
+    or_panic(fs::write(&release, ""), "release");
+    let (file, mut kept) = eventually("the child's note is kept", || {
+        let file = fixture
+            .home
+            .join("patches")
+            .join(&parent)
+            .join("conductor")
+            .join("notes.json");
+        let kept: Value = serde_json::from_str(&fs::read_to_string(&file).ok()?).ok()?;
+        (!kept["pending"].as_array()?.is_empty()).then_some((file, kept))
+    });
+    let own = "[patchbay] phase 1 finished";
+    or_panic(kept["pending"].as_array_mut().ok_or("no list"), "pending").insert(0, own.into());
+    or_panic(fs::write(file, kept.to_string()), "an own note before it");
+    fixture.flag("mute", true);
+    or_panic(client.resume(&parent), "patch.resume");
+    let note = fixture.notes_with(&about(&child));
+    assert!(note.starts_with(own), "{note}");
+    let mut conductor = fixture.as_conductor(&parent);
+
+    type_into_conductor(&fixture, &mut client, &parent, "what is next?");
+    eventually("the person's turn lifts the hold", || {
+        (!held_from_interrupting(&mut conductor, &parent)).then_some(())
+    });
+    settle();
+    tells(
+        &mut conductor,
+        "user-prompt-submit",
+        serde_json::json!({"prompt": format!("<task-notification> {own}")}),
+    );
+
+    assert!(held_from_interrupting(&mut conductor, &parent));
+    assert_eq!(kept_notes(&fixture, &parent).1["held_by_child"], true);
 }

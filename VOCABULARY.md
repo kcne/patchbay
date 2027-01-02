@@ -56,6 +56,10 @@ Code: `SkillSource::Library`. _Avoid:_ skill store, marketplace.
 The shell command a shell step or a service runs.
 _Avoid:_ run, cmd, exec.
 
+**Drafted workflow**
+A workflow written for one issue, when no repo workflow fits its shape: `.work/pick/issue-<n>.toml`, which `/pick` writes and `patchbay start` takes by path. It keeps the **floor**, checked by `cargo xtask check-draft`: every path to the pull request passes `just gate` and then a **reviewer** (a route step copied from a repo workflow), and it brings no shell command of its own.
+Code: `check_draft`. _Avoid:_ custom workflow, generated workflow; review step for the reviewer.
+
 **Review**
 A setting on any step: its run isn't done until a person, or a judge, approves it on the **review page** (the handoffs, a diff per run, the checks' results). **Approve** finishes the run with its own outcome. **Changes** continues the same run with the comments as its next message, up to `rounds` when set (then it ends with `changes`), until approved when not; **Changes fresh** starts the step over in a new run with the comments as its note. `scope` is the run's diff or the whole phase's.
 Code: `review = { by, rounds, scope }`, `Review`, `ReviewAnswer::{Approve, Changes { fresh }}`, `ReviewRequested`. _Avoid:_ review step, gate.
@@ -173,7 +177,7 @@ The one harness session per daemon that belongs to no patch (D56): the chat for 
 Code: `by = "main-conductor"` (`By::MainConductor`), `conductor.open`, `conductor.close`, `ConductorClosed`, its events in `daemon.jsonl`. _Avoid:_ global conductor, root conductor, dispatcher, orchestrator (that one answers on its own).
 
 **Milestone note**
-A short line the daemon tells the Conductor when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. A hook of the Conductor's `claude` waits for them and wakes it: nothing is typed, and those that came together arrive together. A workflow's `[conductor]` table picks which it gets. After one wakes it, or after it is reopened on its session, the Conductor can't act on the patch until the person types, unless the patch's first workflow gave it a prompt or skill.
+A short line the daemon tells the Conductor when a step starts, a step finishes (with its outcome and handoff), an ask opens or a phase ends. A hook of the Conductor's `claude` waits for them and wakes it: nothing is typed, and those that came together arrive together. A workflow's `[conductor]` table picks which it gets. After one wakes it, or after it is reopened on its session, the Conductor can't act on the patch until the person types, unless the patch's first workflow gave it a prompt or skill. A parent patch's Conductor also gets a note when a child opens an ask or becomes finished: its `milestones` don't filter it, and it holds the Conductor until the person types, even with a prompt or skill, and also once reopened.
 Code: `milestones` in `[conductor]`, `patchbay hook wake`. _Avoid:_ notification (that is the macOS one), event (that is the log's), ping.
 
 **Patch title**
@@ -406,6 +410,10 @@ Code: `Git` (the port that creates them), `GitCli`, `FakeGit`. _Avoid:_ worktree
 **Base**
 The commit a worktree's branch was at when the worktree was created: the repo's HEAD for a new branch, the branch's own tip for one taken over (`reuse_branch`).
 Code: `Worktree::base`, a `CommitSha`. _Avoid:_ parent, origin.
+
+**Set-aside workdir**
+A finished patch's worktree that Patchbay kept for another branch: HEAD detached, no changes, and nothing untracked or ignored but the paths the repo names to keep, such as its build output. Setting it aside refuses uncommitted files and a lock; taking it writes only the files that differ, or every tracked file when a `.gitattributes` does.
+Code: `Git::set_aside_worktree`, `Git::take_worktree`, `GitError::NotSetAside`. _Avoid:_ warm folder, free folder, pooled or parked worktree.
 
 **Branch**
 A git branch, and only that. Each patch in a worktree gets `pb/<patch-name>`.

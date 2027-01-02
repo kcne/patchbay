@@ -29,6 +29,7 @@ use super::rows;
 use super::shell_tabs::{ShellTabs, TabCommand};
 use super::tokens::InboxTokens;
 use crate::answer_command::{self, deletes};
+use crate::carry::Queue as NoteQueue;
 use crate::carry::{
     Carried, CarriedPatch, EventSink, Ledger, LiveAnswer, LiveCommands, LiveInterrupt, Refused,
     World, run_not_live,
@@ -100,6 +101,8 @@ pub(super) enum Command {
     Rename(Rename),
     /// Open or close one of the patch's own terminals.
     Terminal(TabCommand),
+    /// Keep a child patch's note for the Conductor.
+    Note(String),
     /// The Conductor's hook or exit arrived, which the actor doesn't wait on
     /// the channel for.
     Wake,
@@ -131,13 +134,23 @@ impl Rename {
 struct Queue<'a> {
     commands: &'a mut mpsc::UnboundedReceiver<Command>,
     asked: Vec<Command>,
+    notes: NoteQueue,
 }
 
 impl Queue<'_> {
+    /// Holds `command` until it is done. A child's note is kept at once: a
+    /// long step mustn't delay it, nor a carry that fails lose it.
+    fn hold(&mut self, command: Command) {
+        match command {
+            Command::Note(note) => self.notes.add([note]),
+            other => self.asked.push(other),
+        }
+    }
+
     /// Everything asked so far, in order.
     fn take(&mut self) -> Vec<Command> {
         while let Ok(command) = self.commands.try_recv() {
-            self.asked.push(command);
+            self.hold(command);
         }
         mem::take(&mut self.asked)
     }
@@ -163,7 +176,7 @@ impl Queue<'_> {
         });
         match command {
             Ok(Some(command)) => {
-                self.asked.push(command);
+                self.hold(command);
                 true
             }
             Ok(None) => false,
@@ -365,8 +378,12 @@ pub(super) fn run(
         Err(error) => {
             let error = format!("{error:#}");
             // Nobody else answers what was asked of an actor that couldn't start.
-            commands.close();
-            while let Ok(command) = commands.try_recv() {
+            let mut left = Queue {
+                commands: &mut commands,
+                asked: Vec::new(),
+                notes: NoteQueue::of_patch(&tools.data, patch),
+            };
+            for command in left.close() {
                 fail(command, &error);
             }
             stuck(patch, error, &tools.inbox);
@@ -397,7 +414,8 @@ fn fail(command: Command, error: &str) {
             let _ = interrupt.reply.send(Err(failed(error)));
         }
         Command::Terminal(command) => command.refuse(failed(error)),
-        Command::Wake | Command::CheckLanded | Command::Stop => {}
+        // The queue kept a note as it took it.
+        Command::Note(_) | Command::Wake | Command::CheckLanded | Command::Stop => {}
     }
 }
 
@@ -513,6 +531,7 @@ fn carry(
     let queue = RefCell::new(Queue {
         commands,
         asked: Vec::new(),
+        notes: NoteQueue::beside(log.path()),
     });
     let tabs = ShellTabs {
         patch,
@@ -841,8 +860,8 @@ fn answer(
                 command.refuse(failed("the patch's actor couldn't take it"));
                 continue;
             }
-            // The carry loop saw it.
-            Command::Wake | Command::CheckLanded => continue,
+            // The carry loop saw it, and the queue kept a note.
+            Command::Note(_) | Command::Wake | Command::CheckLanded => continue,
             Command::Stop => {
                 next = Next::End;
                 continue;
@@ -1292,6 +1311,10 @@ impl EventSink for Reporting {
     fn warning(&mut self, text: &str) {
         warn!("patch {}: {text}", self.patch);
     }
+
+    fn parent_note(&mut self, parent: PatchId, note: String) {
+        let _ = self.inbox.send(Inbox::ParentNote(parent, note));
+    }
 }
 
 #[cfg(test)]
@@ -1316,6 +1339,7 @@ mod tests {
         let mut queue = Queue {
             commands: &mut commands,
             asked: vec![Command::Pause(By::Person, reply)],
+            notes: NoteQueue::in_folder(Path::new("/nonexistent")),
         };
 
         assert!(queue.wait(runtime.handle()));
@@ -1330,6 +1354,7 @@ mod tests {
             commands: &mut commands,
             // What `serve_terminals` left: everything but the terminals.
             asked: vec![Command::Pause(By::Person, reply)],
+            notes: NoteQueue::in_folder(Path::new("/nonexistent")),
         };
         // A shell tab asked for after that serving, before the answering.
         let (opened, _tab) = oneshot::channel();
@@ -1343,6 +1368,33 @@ mod tests {
             &queue.take()[..],
             [Command::Terminal(TabCommand::Open(_))]
         ));
+    }
+
+    /// Whatever ends the actor after that, the note is in its file.
+    #[test]
+    fn a_childs_note_is_kept_as_it_comes_off_the_channel() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("runtime");
+        let data = tempfile::tempdir().expect("data");
+        let notes = NoteQueue::in_folder(data.path());
+        let (client, mut commands) = mpsc::unbounded_channel();
+        let mut queue = Queue {
+            commands: &mut commands,
+            asked: Vec::new(),
+            notes: notes.clone(),
+        };
+
+        client
+            .send(Command::Note("waited for".into()))
+            .expect("send");
+        assert!(queue.wait(runtime.handle()));
+        assert_eq!(notes.read().pending, ["waited for"]);
+        client.send(Command::Note("taken".into())).expect("send");
+
+        assert!(queue.take().is_empty());
+        assert_eq!(notes.read().pending, ["waited for", "taken"]);
     }
     use crate::carry::Quiet;
     use crate::start_checks::branch;
