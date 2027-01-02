@@ -15,6 +15,7 @@ use nix::unistd::Pid;
 
 use pb_core::{Branch, CommitSha};
 
+use crate::aside;
 use crate::{Fetched, Git, GitError, HANDOFFS_EXCLUDE, Removed, UnfinishedWork, Worktree};
 
 /// The `git` binary on PATH. Blocking: an async caller wraps calls in `spawn_blocking`.
@@ -187,6 +188,27 @@ impl Git for GitCli {
         })
     }
 
+    fn set_aside_worktree(
+        &self,
+        repo: &Path,
+        at: &Path,
+        branch: &Branch,
+        keep_branch: bool,
+        kept: &[PathBuf],
+    ) -> Result<Option<PathBuf>, GitError> {
+        aside::set_aside(repo, at, branch, keep_branch, kept)
+    }
+
+    fn take_worktree(
+        &self,
+        repo: &Path,
+        branch: &Branch,
+        at: &Path,
+        reuse_branch: bool,
+    ) -> Result<Worktree, GitError> {
+        aside::take(repo, branch, at, reuse_branch)
+    }
+
     fn branch_exists(&self, repo: &Path, branch: &Branch) -> Result<bool, GitError> {
         branch_exists(repo, branch)
     }
@@ -278,9 +300,17 @@ impl Git for GitCli {
         if !git(at, &["rev-parse", "--git-dir"]).is_ok_and(|run| run.success) {
             return unfinished_work_git_forgot(repo, at, branch);
         }
+        // Only looks: by default a status locks the index and may write it, and a take
+        // that needs it at that moment would fail.
         let status = git_ok(
             at,
-            &["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+            &[
+                "--no-optional-locks",
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+            ],
         )?;
         let changed = changed_paths(&status);
         let (commits, tip) = commits_no_other_ref_has(at, branch, true)?;
@@ -380,14 +410,14 @@ fn roll_back_add(repo: &Path, branch: &Branch, at: &Path) {
 
 /// Where a branch to check out comes from.
 #[derive(Clone, Copy)]
-enum Source {
+pub(crate) enum Source {
     Local,
     /// Only on `origin`: a local branch tracks it.
     Origin,
 }
 
 /// Where `branch` can be checked out from, or why it can't be.
-fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
+pub(crate) fn source_of(repo: &Path, branch: &Branch) -> Result<Source, GitError> {
     if is_listed(repo, "refs/heads/", branch)? {
         return match checked_out_elsewhere(repo, branch) {
             Some(holder) => Err(GitError::BranchInUse {
@@ -441,7 +471,7 @@ fn same_but_for_case(a: &str, b: &str) -> bool {
 }
 
 /// The commit the local branch `branch` points at.
-fn tip_of(repo: &Path, branch: &Branch) -> Result<CommitSha, GitError> {
+pub(crate) fn tip_of(repo: &Path, branch: &Branch) -> Result<CommitSha, GitError> {
     let reference = format!("refs/heads/{}", branch.as_str());
     git_ok(repo, &["rev-parse", "--verify", &reference]).map(CommitSha::new)
 }
@@ -473,7 +503,7 @@ fn counted(rev_list: &str) -> (u32, Option<CommitSha>) {
 
 /// Deletes `branch` from `repo` unless another worktree has it checked out: then it is
 /// kept, and that worktree returned.
-fn delete_branch(repo: &Path, branch: &Branch) -> Result<Option<PathBuf>, GitError> {
+pub(crate) fn delete_branch(repo: &Path, branch: &Branch) -> Result<Option<PathBuf>, GitError> {
     git_ok(repo, &["worktree", "prune"])?;
     if !branch_exists(repo, branch)? {
         return Ok(None);
@@ -604,14 +634,14 @@ fn commits_no_other_ref_has(
 }
 
 /// One worktree `git worktree list --porcelain` printed.
-struct WorktreeEntry {
-    path: PathBuf,
+pub(crate) struct WorktreeEntry {
+    pub(crate) path: PathBuf,
     branch: Option<String>,
     /// `Some` when locked: the reason, empty when none was given.
-    locked: Option<String>,
+    pub(crate) locked: Option<String>,
     /// Whether `git worktree prune` would forget it: its folder is gone or no longer a
     /// worktree, and it isn't locked.
-    prunable: bool,
+    pub(crate) prunable: bool,
 }
 
 fn worktree_entries(repo: &Path) -> Vec<WorktreeEntry> {
@@ -653,7 +683,7 @@ fn as_git_prints(at: &Path) -> PathBuf {
     }
 }
 
-fn worktree_entry(repo: &Path, at: &Path) -> Option<WorktreeEntry> {
+pub(crate) fn worktree_entry(repo: &Path, at: &Path) -> Option<WorktreeEntry> {
     let wanted = as_git_prints(at);
     worktree_entries(repo)
         .into_iter()
@@ -667,16 +697,29 @@ fn lock_of(from: &Path, at: &Path) -> Result<Option<String>, GitError> {
 
 /// The worktree that has `branch` checked out, or is rebasing or bisecting it, if any.
 /// Where the disk folds case, one that has it under another spelling counts too.
-fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<WorktreeEntry> {
+pub(crate) fn checked_out_elsewhere(repo: &Path, branch: &Branch) -> Option<WorktreeEntry> {
+    holders(repo, branch).into_iter().next()
+}
+
+/// The worktree other than `at` that [`checked_out_elsewhere`] means, if any.
+pub(crate) fn held_by_another(repo: &Path, branch: &Branch, at: &Path) -> Option<WorktreeEntry> {
+    let own = as_git_prints(at);
+    holders(repo, branch)
+        .into_iter()
+        .find(|entry| entry.path != own && entry.path != at)
+}
+
+fn holders(repo: &Path, branch: &Branch) -> Vec<WorktreeEntry> {
     let folds = folds_case(repo);
     let is_it =
         |name: &str| name == branch.as_str() || (folds && same_but_for_case(name, branch.as_str()));
     worktree_entries(repo)
         .into_iter()
-        .find(|entry| match &entry.branch {
+        .filter(|entry| match &entry.branch {
             Some(on) => is_it(on),
             None => returns_to(repo, &entry.path, is_it),
         })
+        .collect()
 }
 
 /// Whether the detached worktree `at` goes back to the branch `is_it` accepts when its
@@ -757,14 +800,14 @@ fn without_credentials(url: &str) -> String {
 }
 
 /// What one `git` invocation printed.
-struct GitRun {
-    success: bool,
-    stdout: String,
-    stderr: String,
+pub(crate) struct GitRun {
+    pub(crate) success: bool,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 /// Runs `git -C <repo> <args>`; fails only when git can't be started.
-fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
+pub(crate) fn git<S: AsRef<OsStr>>(repo: &Path, args: &[S]) -> Result<GitRun, GitError> {
     let output = run(Command::new("git").arg("-C").arg(repo).args(args), &[])?;
     Ok(GitRun {
         success: output.status.success(),
@@ -860,7 +903,7 @@ fn run_killable(
 }
 
 /// Runs git and returns its trimmed stdout, or [`GitError::Failed`].
-fn git_ok(repo: &Path, args: &[&str]) -> Result<String, GitError> {
+pub(crate) fn git_ok(repo: &Path, args: &[&str]) -> Result<String, GitError> {
     let run = git(repo, args)?;
     if run.success {
         Ok(run.stdout)
@@ -922,7 +965,7 @@ fn finish_if_half_made(at: &Path, branch: &Branch) -> Result<(), GitError> {
     Ok(())
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
 }
 
@@ -1026,7 +1069,7 @@ fn default_branch_ref(repo: &Path) -> Result<String, GitError> {
     git_ok(repo, &["symbolic-ref", "--quiet", "HEAD"])
 }
 
-fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
+pub(crate) fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
     // `show-ref` fails the same way outside a repo, which isn't "no such branch".
     common_dir(repo)?;
     let reference = format!("refs/heads/{}", branch.as_str());
@@ -1036,7 +1079,7 @@ fn branch_exists(repo: &Path, branch: &Branch) -> Result<bool, GitError> {
 
 /// Maps a failed `git worktree add`. The pre-checks catch the usual causes;
 /// this covers a race with another process creating the branch or checking it out.
-fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitError {
+pub(crate) fn worktree_add_failed(branch: &Branch, args: &[&OsStr], stderr: String) -> GitError {
     // A racer that made the branch first fails us one of two ways, by how close the race was.
     let locked = format!(
         "cannot lock ref 'refs/heads/{}': reference already exists",
