@@ -449,6 +449,7 @@ impl Shell {
             cx.notify();
         });
         self.dock.panels.clear();
+        self.lists.clear();
         let dropped: Vec<String> = self.dock.rails.drain().map(|(id, _)| id).collect();
         for id in &dropped {
             self.let_go(id, cx);
@@ -787,6 +788,8 @@ impl Shell {
         cx: &mut Context<'_, Self>,
     ) {
         self.dock.widgets.retain(|widget| widget.id != id);
+        // The id can be given out again: the next list starts at its top.
+        self.lists.remove(id);
         if self.dock.rails.remove(id).is_some() {
             self.let_go(id, cx);
         }
