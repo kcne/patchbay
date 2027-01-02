@@ -199,6 +199,7 @@ impl CarriedPatch {
                     if asks && failure.is_some() {
                         // The run reports a failure once it ends: an ask held now
                         // would keep claude waiting on its hook until it times out.
+                        asking.unanswered();
                         let _ = call.reply.send(Ok(RunHookResult::new(None)));
                         return;
                     }
@@ -224,6 +225,7 @@ impl CarriedPatch {
                             }
                             Err(error) => {
                                 failure.get_or_insert(error);
+                                asking.unanswered();
                                 let _ = call.reply.send(Ok(RunHookResult::new(None)));
                             }
                         }
@@ -302,6 +304,7 @@ impl CarriedPatch {
                         // Nothing more is recorded; let a held hook go, no decision,
                         // so claude carries on and the run can end and report.
                         if let Some(held) = held.take() {
+                            asking.unanswered();
                             let _ = held.reply.send(Ok(RunHookResult::new(None)));
                         }
                         return;

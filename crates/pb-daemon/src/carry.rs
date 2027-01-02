@@ -175,7 +175,7 @@ pub(crate) struct AgentRun {
     pub(crate) interrupt: InterruptAsked,
     /// What to type into a terminal run's terminal as its next message.
     pub(crate) typing: TypeAsked,
-    /// Set while an ask of the run's waits.
+    /// Which of the run's dialogs may be on its terminal's screen.
     pub(crate) asking: Asking,
 }
 
