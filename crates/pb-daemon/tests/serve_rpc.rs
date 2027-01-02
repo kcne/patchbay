@@ -18462,7 +18462,7 @@ fn qa_a_parents_conductor_is_told_of_a_childs_permission_ask() {
     or_panic(fs::write(&release, ""), "release");
 }
 
-/// As above, by a daemon that restarts.
+/// A child's hold on a prompted Conductor outlives the daemon.
 #[test]
 fn a_childs_note_still_holds_a_prompted_conductor_after_a_restart() {
     let (fixture, daemon, client, parent, child) = parent_of("prompt = \"closely\"\n", "true");
