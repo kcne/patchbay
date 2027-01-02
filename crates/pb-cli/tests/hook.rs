@@ -530,3 +530,19 @@ fn a_stop_failure_hook_goes_to_the_daemon_as_run_hook() {
     assert_eq!(seen[1]["params"]["event"], "stop-failure");
     assert_eq!(seen[1]["params"]["payload"], payload);
 }
+
+#[test]
+fn the_help_says_a_runs_turn_ends_with_stop_failure_too() {
+    let output = or_panic(
+        Command::new(env!("CARGO_BIN_EXE_patchbay"))
+            .args(["hook", "--help"])
+            .output(),
+        "patchbay hook --help",
+    );
+
+    let help = text(&output.stdout);
+    assert!(
+        help.contains("a turn of the Conductor's or of a run's"),
+        "{help}"
+    );
+}

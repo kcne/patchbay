@@ -405,7 +405,8 @@ pub enum PatchCommand {
     LimitReached {
         key: RunKey,
         terminal: TerminalId,
-        resets_at: Timestamp,
+        /// None where the harness tells none.
+        resets_at: Option<Timestamp>,
         restore_point: Option<CommitSha>,
         ask: AskId,
         now: Timestamp,
@@ -918,7 +919,7 @@ pub enum Why {
     /// The run's terminal ended before it was done.
     Exited,
     /// A usage limit the harness won't wait out (#156).
-    Limit { resets_at: Timestamp },
+    Limit { resets_at: Option<Timestamp> },
     /// The run's turn ended without a valid handoff (#49).
     NoReport,
     /// The daemon couldn't make a want of this kind true. Named by its kind,
@@ -2217,7 +2218,7 @@ impl PatchState {
         &self,
         key: &RunKey,
         terminal: TerminalId,
-        resets_at: Timestamp,
+        resets_at: Option<Timestamp>,
         restore_point: &Option<CommitSha>,
         ask: AskId,
         now: Timestamp,

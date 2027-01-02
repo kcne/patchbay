@@ -514,12 +514,20 @@ enum StoredSpawnedBy {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 enum StoredWhy {
-    Ended { outcome: Outcome },
+    Ended {
+        outcome: Outcome,
+    },
     Cap {},
     Exited {},
-    Limit { resets_at: Timestamp },
+    Limit {
+        /// Always written, `null` when the harness told none.
+        #[serde(deserialize_with = "Option::deserialize")]
+        resets_at: Option<Timestamp>,
+    },
     NoReport {},
-    Failed { want: StoredWantKind },
+    Failed {
+        want: StoredWantKind,
+    },
     Reopened {},
 }
 

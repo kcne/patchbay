@@ -127,7 +127,10 @@ pub(crate) fn why_text(why: &Why) -> String {
         Why::Ended(outcome) => format!("ended({outcome})"),
         Why::Cap => "cap".to_string(),
         Why::Exited => "exited".to_string(),
-        Why::Limit { resets_at } => format!("limit, resets {resets_at}"),
+        Why::Limit {
+            resets_at: Some(at),
+        } => format!("limit, resets {at}"),
+        Why::Limit { resets_at: None } => "limit".to_string(),
         Why::NoReport => "no report".to_string(),
         Why::Failed(want) => format!("failed({want})"),
         Why::Reopened => "reopened".to_string(),
@@ -174,6 +177,8 @@ pub(crate) struct AgentRun {
     pub(crate) interrupt: InterruptAsked,
     /// What to type into a terminal run's terminal as its next message.
     pub(crate) typing: TypeAsked,
+    /// Which of the run's dialogs may be on its terminal's screen.
+    pub(crate) asking: Asking,
 }
 
 /// One session run as a turn of the Conductor (D53).
@@ -267,6 +272,45 @@ impl GatePassed {
     }
 }
 
+/// What of the live run's `permission` and `question` dialogs may be on its
+/// terminal's screen, where an Enter would answer one. The carry sets it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Asking {
+    waits: Arc<AtomicBool>,
+    unanswered: Arc<AtomicBool>,
+}
+
+/// See [`Asking`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Dialog {
+    None,
+    /// An ask of the run's waits in the queue.
+    Asked,
+    /// A hook got no decision, so no ask tells when its dialog is gone.
+    Unanswered,
+}
+
+impl Asking {
+    pub(crate) fn set(&self, waits: bool) {
+        self.waits.store(waits, Ordering::SeqCst);
+    }
+
+    /// For good: nothing says when that dialog is answered.
+    pub(crate) fn unanswered(&self) {
+        self.unanswered.store(true, Ordering::SeqCst);
+    }
+
+    pub(crate) fn dialog(&self) -> Dialog {
+        if self.waits.load(Ordering::SeqCst) {
+            Dialog::Asked
+        } else if self.unanswered.load(Ordering::SeqCst) {
+            Dialog::Unanswered
+        } else {
+            Dialog::None
+        }
+    }
+}
+
 /// What happens while `claude` runs.
 #[derive(Debug)]
 pub(crate) enum AgentSignal {
@@ -277,6 +321,8 @@ pub(crate) enum AgentSignal {
     Spawned,
     /// A `stream-json` line Patchbay uses.
     Stream(Signal),
+    /// A terminal run's turn hit a usage limit, which told no reset time.
+    LimitReached,
     /// What the terminal showed, newline included: Claude's text, a tool
     /// call's line, a line of stderr; or a terminal's raw bytes.
     Shown(Vec<u8>),

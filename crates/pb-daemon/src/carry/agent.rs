@@ -28,9 +28,9 @@ use super::harness_ask::{HeldAsk, HookWorld, asks_the_person, says_a_tool_ran};
 use super::interrupt::{Interrupts, refuse_late};
 use super::review::Reviewed;
 use super::{
-    AgentRun, AgentSignal, CarriedPatch, EventSink, GatePassed, Ledger, RunEnd, RunRecording,
-    ShellEnd, Turn, TypeAsked, World, exit_code, symlink_under, take_point, take_restore_point,
-    within, write_handoff,
+    AgentRun, AgentSignal, Asking, CarriedPatch, EventSink, GatePassed, Ledger, RunEnd,
+    RunRecording, ShellEnd, Turn, TypeAsked, World, exit_code, symlink_under, take_point,
+    take_restore_point, within, write_handoff,
 };
 use crate::log::PatchLog;
 use crate::skills::{run_plugin_dir, skill_folder, skill_of, write_run_plugin};
@@ -144,7 +144,8 @@ impl CarriedPatch {
         }
         let mut spawned = false;
         let mut failure: Option<anyhow::Error> = None;
-        let mut limit: Option<Timestamp> = None;
+        // Whether the run hit a usage limit, and its reset time if told.
+        let mut limit: Option<Option<Timestamp>> = None;
         let clock = world.clock;
         let events = &mut *world.events;
         let recordings = world.recordings;
@@ -160,6 +161,8 @@ impl CarriedPatch {
         let (interrupt, passed) = (interrupts.asked.clone(), gate.clone());
         let typing = TypeAsked::default();
         let typed = typing.clone();
+        let asking = Asking::default();
+        let asked = asking.clone();
         let mut on = |signal| {
             let now = clock.now();
             match signal {
@@ -196,6 +199,7 @@ impl CarriedPatch {
                     if asks && failure.is_some() {
                         // The run reports a failure once it ends: an ask held now
                         // would keep claude waiting on its hook until it times out.
+                        asking.unanswered();
                         let _ = call.reply.send(Ok(RunHookResult::new(None)));
                         return;
                     }
@@ -215,10 +219,13 @@ impl CarriedPatch {
                                 }
                             }
                             Ok(None) => {
+                                // Claude Code asks in the terminal instead.
+                                asking.unanswered();
                                 let _ = call.reply.send(Ok(RunHookResult::new(None)));
                             }
                             Err(error) => {
                                 failure.get_or_insert(error);
+                                asking.unanswered();
                                 let _ = call.reply.send(Ok(RunHookResult::new(None)));
                             }
                         }
@@ -297,6 +304,7 @@ impl CarriedPatch {
                         // Nothing more is recorded; let a held hook go, no decision,
                         // so claude carries on and the run can end and report.
                         if let Some(held) = held.take() {
+                            asking.unanswered();
                             let _ = held.reply.send(Ok(RunHookResult::new(None)));
                         }
                         return;
@@ -314,6 +322,8 @@ impl CarriedPatch {
                         Ok(None) => {}
                         Err(error) => failure = Some(error),
                     }
+                    // A `Tick` comes before the terminal types anything.
+                    asking.set(held.is_some());
                     if failure.is_none()
                         && let Some(live) = live.as_mut()
                     {
@@ -452,7 +462,11 @@ impl CarriedPatch {
                     }
                 }
                 AgentSignal::Stream(Signal::LimitReached { resets_at }) => {
-                    limit = Some(resets_at);
+                    limit = Some(Some(resets_at));
+                    return;
+                }
+                AgentSignal::LimitReached => {
+                    limit = Some(None);
                     return;
                 }
                 _ => return,
@@ -471,6 +485,7 @@ impl CarriedPatch {
                     gate: passed,
                     interrupt,
                     typing: typed,
+                    asking: asked,
                 },
                 &mut on,
             )),

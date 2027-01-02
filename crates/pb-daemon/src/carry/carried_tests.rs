@@ -765,6 +765,92 @@ fn a_log_that_fails_mid_run_lets_every_permission_hook_go() {
     assert_eq!(agents.heard, [("second", true), ("first", true)]);
 }
 
+/// An agent run whose patch's log goes read-only before it asks for a
+/// permission: `after_a_failure` has its session's start fail to record
+/// first, so the run already failed when the hook comes. Notes which dialog
+/// the terminal is told may be on its screen.
+struct AsksWithAReadOnlyLog {
+    data: PathBuf,
+    after_a_failure: bool,
+    dialog: Option<crate::carry::Dialog>,
+}
+
+impl crate::carry::AgentRuns for AsksWithAReadOnlyLog {
+    fn run(
+        &mut self,
+        run: crate::carry::AgentRun,
+        on: &mut dyn FnMut(crate::carry::AgentSignal),
+    ) -> crate::carry::AgentDone {
+        use std::os::unix::fs::PermissionsExt;
+        on(crate::carry::AgentSignal::Spawned);
+        for entry in fs::read_dir(self.data.join("patches")).expect("patches") {
+            let log = entry.expect("entry").path().join("log.jsonl");
+            fs::set_permissions(&log, fs::Permissions::from_mode(0o444)).expect("read-only");
+        }
+        if self.after_a_failure {
+            on(crate::carry::AgentSignal::Stream(
+                pb_harness::claude_code::Signal::SessionStarted {
+                    session: pb_core::SessionId::new("s".to_owned()).expect("session"),
+                    version: "2.0.0".to_owned(),
+                },
+            ));
+        }
+        let (reply, _answer) = tokio::sync::oneshot::channel();
+        on(crate::carry::AgentSignal::Hook(crate::hooks::HookCall {
+            params: pb_proto::RunHookParams::new(
+                pb_core::HarnessId::ClaudeCode,
+                "permission-request",
+                serde_json::json!({
+                    "session_id": "s",
+                    "tool_name": "Bash",
+                    "tool_input": {"command": "cargo publish"},
+                    "cwd": "/tmp",
+                    "permission_mode": "default",
+                }),
+            ),
+            reply,
+        }));
+        self.dialog = Some(run.asking.dialog());
+        crate::carry::AgentDone {
+            end: ShellEnd::Exit(0),
+        }
+    }
+}
+
+fn dialog_of_a_hook_a_failed_log_lets_go(after_a_failure: bool) -> Option<crate::carry::Dialog> {
+    let tmp = tempfile::tempdir().expect("temp dir");
+    let dir = tmp.path().canonicalize().expect("canonical");
+    let mut agents = AsksWithAReadOnlyLog {
+        data: dir.join("data"),
+        after_a_failure,
+        dialog: None,
+    };
+
+    let (carried, _, _) = carry_one_step_result(
+        &dir,
+        "kind = \"agent\"\nharness = \"claude-code\"",
+        &mut Passes,
+        &mut agents,
+    );
+
+    assert!(carried.is_err(), "the log failed");
+    agents.dialog
+}
+
+#[test]
+fn a_permission_whose_ask_cant_be_recorded_leaves_an_unanswered_dialog() {
+    let dialog = dialog_of_a_hook_a_failed_log_lets_go(false);
+
+    assert_eq!(dialog, Some(crate::carry::Dialog::Unanswered));
+}
+
+#[test]
+fn a_permission_after_the_run_failed_leaves_an_unanswered_dialog() {
+    let dialog = dialog_of_a_hook_a_failed_log_lets_go(true);
+
+    assert_eq!(dialog, Some(crate::carry::Dialog::Unanswered));
+}
+
 /// The text of the one recording in `recordings`' last frame.
 fn last_frame_text(recordings: &Path) -> String {
     use base64::Engine;
