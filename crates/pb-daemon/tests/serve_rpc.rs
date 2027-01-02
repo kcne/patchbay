@@ -99,7 +99,8 @@ impl Fixture {
     /// [`Fixture::conductor`]'s script, which by default says nothing and
     /// stays until it is ended. A script that begins its session, as `claude`
     /// does at the first message, says so with `begins`; `submits` and
-    /// `stops` do it themselves.
+    /// `stops` do it themselves. `mkdir` claims `$m`, so two Conductors launched
+    /// at once, as after a restart, never share a number.
     fn fake(&self, body: &str) {
         let calls = self.root.join("calls");
         let ending = self.write_session_ending();
@@ -116,7 +117,7 @@ impl Fixture {
              for a in \"$@\"; do\n\
              if [ \"$a\" = --append-system-prompt ]; then\n\
              m=1\n\
-             while [ -e {calls}/conductor-$m ]; do m=$((m+1)); done\n\
+             until mkdir {calls}/launch-$m 2>/dev/null; do m=$((m+1)); done\n\
              sid=; prev=\n\
              for a in \"$@\"; do case \"$prev\" in --session-id|--resume) sid=$a;; esac; prev=$a; done\n\
              for a in \"$@\"; do printf '%s\\0' \"$a\"; done > {calls}/starting-$m\n\
